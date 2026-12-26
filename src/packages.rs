@@ -55,7 +55,7 @@ pub fn install(id: &str) -> Result<(), String> {
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
             let url = format!(
-                "https://github.com/vnenapravo7-source/Orbit/releases/download/v0.2.0/{file}"
+                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/f629daa785e5ca93e9746082cedc55fe3175d287/{file}"
             );
             if !Command::new(curl)
                 .creation_flags(0x08000000)
@@ -66,6 +66,12 @@ pub fn install(id: &str) -> Result<(), String> {
                     "--proto-redir",
                     "=https",
                     "-fsSL",
+                    "--retry",
+                    "2",
+                    "--retry-max-time",
+                    "35",
+                    "--connect-timeout",
+                    "10",
                     "--max-time",
                     "40",
                     "--max-filesize",
@@ -78,9 +84,7 @@ pub fn install(id: &str) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .success()
             {
-                return Err(format!(
-                    "Нет доступа к {file} в GitHub Releases. Проверьте сеть."
-                ));
+                return Err(format!("Нет доступа к {file} на GitHub. Проверьте сеть."));
             }
         }
         verify(&tmp, id)?;

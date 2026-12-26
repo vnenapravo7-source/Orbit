@@ -17,6 +17,7 @@ type Status = Result<(), String>;
 enum Event {
     Read(String, Output),
     Install(String),
+    Progress(usize, usize, String),
 }
 struct State {
     db: Store,
@@ -182,14 +183,21 @@ impl State {
                     && packages::expected(m.0).is_some()
                     && (!installed(m.0) || !self.active(m.0))
             })
-            .map(|m| m.0)
+            .map(|m| (m.0, m.1))
             .collect();
         ui.set_downloading(true);
         ui.set_status("Установка отдельных пакетов с проверкой SHA-256…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let mut failed = vec![];
-            for id in ids {
+            let total = ids.len();
+            for (index, (id, name)) in ids.into_iter().enumerate() {
+                if tx
+                    .send(Event::Progress(index + 1, total, name.into()))
+                    .is_err()
+                {
+                    return;
+                }
                 if let Err(e) = packages::install(id) {
                     failed.push(format!("{id} · {e}"))
                 }
@@ -426,6 +434,13 @@ impl State {
         self.tick += 1;
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Progress(n, total, name) => {
+                    if ui.get_page().is_empty() || ui.get_page() == "active" {
+                        ui.set_status(
+                            format!("Установка {n} из {total} · {name} · проверка SHA-256").into(),
+                        );
+                    }
+                }
                 Event::Install(msg) => {
                     ui.set_downloading(false);
                     self.catalog(ui);
