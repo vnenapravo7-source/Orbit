@@ -8,12 +8,38 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+const MAX: u64 = 32 * 1024 * 1024;
+pub fn size(id: &str) -> String {
+    let bytes = include_str!("../packages.sizes")
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|x| x.0 == id)
+        .and_then(|(_, n)| n.parse::<u64>().ok())
+        .unwrap_or_default();
+    if bytes >= 1048576 {
+        format!("{:.2} МиБ", bytes as f32 / 1048576.)
+    } else {
+        format!("{} КиБ", bytes.div_ceil(1024))
+    }
+}
+fn decompress(packed: &[u8]) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(packed)
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Повреждён сжатый модуль".to_owned())?;
+    if bytes.len() as u64 > MAX {
+        return Err("Превышен размер пакета".into());
+    }
+    Ok(bytes)
+}
 const MANIFEST: &str = include_str!("../packages.sha256");
 pub fn root() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("OrbitHub")
 }
 pub fn module(id: &str) -> PathBuf {
-    root().join("v0.2.0").join(format!("{id}.exe"))
+    root().join("v0.3.0").join(format!("{id}.exe"))
 }
 pub fn expected(id: &str) -> Option<&'static str> {
     if !available(id) {
@@ -41,21 +67,19 @@ pub fn install(id: &str) -> Result<(), String> {
     if verify(&dest, id).is_ok() {
         return Ok(());
     }
-    let file = format!("{id}.exe");
-    let local = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("packages")
-        .join(&file);
     fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = dest.with_extension(format!("{}.part", std::process::id()));
+    let archive = tmp.with_extension("gz");
     let result = (|| {
-        if local.is_file() {
-            fs::copy(local, &tmp).map_err(|e| e.to_string())?;
+        let fetched;
+        let packed = if let Some(data) = embedded(id) {
+            data
         } else {
+            let file = format!("{id}.exe.gz");
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
             let url = format!(
-                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/f629daa785e5ca93e9746082cedc55fe3175d287/{file}"
+                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.3.0/{file}"
             );
             if !Command::new(curl)
                 .creation_flags(0x08000000)
@@ -79,23 +103,33 @@ pub fn install(id: &str) -> Result<(), String> {
                     &url,
                     "-o",
                 ])
-                .arg(&tmp)
+                .arg(&archive)
                 .status()
                 .map_err(|e| e.to_string())?
                 .success()
             {
                 return Err(format!("Нет доступа к {file} на GitHub. Проверьте сеть."));
             }
+            fetched = fs::read(&archive).map_err(|e| e.to_string())?;
+            &fetched[..]
+        };
+        let raw = decompress(packed)?;
+        if format!("{:x}", Sha256::digest(&raw)) != expected(id).unwrap() {
+            return Err(format!("Не совпадает SHA-256 · {id}"));
         }
+        fs::write(&tmp, raw).map_err(|e| e.to_string())?;
         verify(&tmp, id)?;
         fs::rename(&tmp, &dest).map_err(|e| e.to_string())
     })();
+    if archive.exists() {
+        let _ = fs::remove_file(archive);
+    }
     if result.is_err() && tmp.exists() {
         let _ = fs::remove_file(tmp);
     }
     result
 }
-fn command(id: &str) -> Result<Command, String> {
+pub fn command(id: &str) -> Result<Command, String> {
     let path = module(id);
     verify(&path, id)?;
     let mut cmd = Command::new(path);
@@ -128,7 +162,7 @@ pub fn query(id: &str, r: Request) -> Output {
         .map_err(|e| e.to_string())?;
     serde_json::from_slice::<Output>(&b).map_err(|_| format!("{id} · нет ответа модуля"))?
 }
-pub fn start(id: &str, dark: bool, limit: i32) -> Result<Child, String> {
+pub fn start(id: &str, dark: bool, limit: i32, audio: bool) -> Result<Child, String> {
     let mut cmd = command(id)?;
     if id == "audio" {
         cmd.arg(
@@ -141,6 +175,14 @@ pub fn start(id: &str, dark: bool, limit: i32) -> Result<Child, String> {
         )
         .stdin(Stdio::piped());
     } else {
+        cmd.env_remove("ORBIT_AUDIO")
+            .env_remove("ORBIT_AUDIO_SHA256");
+        if id == "voice" && audio {
+            cmd.env("ORBIT_AUDIO", module("audio")).env(
+                "ORBIT_AUDIO_SHA256",
+                expected("audio").ok_or("Нет модуля звука")?,
+            );
+        }
         cmd.arg(std::process::id().to_string())
             .arg(if dark { "dark" } else { "light" });
     }
@@ -157,22 +199,23 @@ pub fn show(id: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn stop(mut c: Child) {
-    if c.stdin.take().is_none() {
-        use windows::{
-            core::HSTRING,
-            Win32::{Foundation::CloseHandle, System::Threading::*},
-        };
-        let name = HSTRING::from(format!(r"Local\Orbit02-stop-{}", c.id()));
-        unsafe {
-            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
-                let _ = SetEvent(event);
-                let _ = CloseHandle(event);
-            }
-        }
-    }
-    for _ in 0..50 {
+    let mut needs_event = c.stdin.take().is_none();
+    for attempt in 0..100 {
         if let Ok(Some(_)) = c.try_wait() {
             return;
+        }
+        if needs_event && attempt % 5 == 0 {
+            use windows::{
+                core::HSTRING,
+                Win32::{Foundation::CloseHandle, System::Threading::*},
+            };
+            let name = HSTRING::from(format!(r"Local\Orbit03-stop-{}", c.id()));
+            unsafe {
+                if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
+                    needs_event = SetEvent(event).is_err();
+                    let _ = CloseHandle(event);
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -197,5 +240,21 @@ mod tests {
         fs::write(&p, b"bad").unwrap();
         assert!(verify(&p, "audio").is_err());
         fs::remove_file(p).unwrap();
+    }
+}
+
+#[test]
+fn corrupt_gzip() {
+    assert!(decompress(b"not gzip").is_err());
+}
+#[cfg(all(test, feature = "offline"))]
+#[test]
+fn check_embedded() {
+    for m in CATALOG {
+        let data = decompress(embedded(m.0).unwrap()).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(data)),
+            expected(m.0).unwrap()
+        );
     }
 }

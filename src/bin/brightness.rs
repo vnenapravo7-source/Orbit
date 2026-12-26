@@ -1,10 +1,10 @@
 use hub::core::*;
-use std::{
-    io::Read,
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+#[path = "brightness/identity.rs"]
+mod identity;
+#[path = "brightness/panels.rs"]
+mod panels;
+use identity::*;
+use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 use windows::{
     core::BOOL,
     Win32::{Devices::Display::*, Foundation::*, Graphics::Gdi::*},
@@ -13,7 +13,7 @@ unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) 
     (*(p.0 as *mut Vec<HMONITOR>)).push(h);
     BOOL(1)
 }
-unsafe fn screens(req: &Request) -> Output {
+unsafe fn screens(req: &Request, all: &[Screen], internal: &[String]) -> Output {
     let mut handles: Vec<HMONITOR> = vec![];
     let mut list = vec![];
     EnumDisplayMonitors(
@@ -30,10 +30,7 @@ unsafe fn screens(req: &Request) -> Output {
         if !GetMonitorInfoW(h, &mut info.monitorInfo).as_bool() {
             continue;
         }
-        let port = String::from_utf16_lossy(&info.szDevice)
-            .trim_end_matches('\0')
-            .trim_start_matches(r"\\.\")
-            .to_owned();
+        let source = wide(&info.szDevice);
         let mut count = 0;
         if GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut count).is_err() || count == 0 {
             continue;
@@ -45,29 +42,50 @@ unsafe fn screens(req: &Request) -> Output {
         let mut failed = false;
         for (i, m) in monitors.iter().enumerate() {
             let desc = m.szPhysicalMonitorDescription;
-            let name = String::from_utf16_lossy(&desc)
-                .trim_end_matches('\0')
-                .to_string();
+            let name = wide(&desc);
             let mut d = DISPLAY_DEVICEW {
                 cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
                 ..Default::default()
             };
-            let ok = EnumDisplayDevicesW(
+            let id = if EnumDisplayDevicesW(
                 windows::core::PCWSTR(info.szDevice.as_ptr()),
                 i as u32,
                 &mut d,
-                0,
+                EDD_GET_DEVICE_INTERFACE_NAME,
             )
-            .as_bool();
-            let ident = String::from_utf16_lossy(&d.DeviceID)
-                .trim_end_matches('\0')
-                .to_owned();
-            let model = if ok {
-                ident.split('\\').nth(1).unwrap_or(&name)
+            .as_bool()
+            {
+                instance(&wide(&d.DeviceID))
+            } else {
+                String::new()
+            };
+            let fallback;
+            let screen = if let Some(s) = resolve(all, &source, &id, count) {
+                s
+            } else {
+                // An unmatched target cannot establish serial uniqueness across the topology.
+                fallback = Screen {
+                    serial: None,
+                    ..Screen::new(source.clone(), id, String::new())
+                };
+                &fallback
+            };
+            if !screen.id.is_empty() && internal.contains(&screen.id) {
+                continue;
+            }
+            let key = if screen.id.is_empty() {
+                format!("ddc:{source}:{i}")
+            } else {
+                screen.key(all)
+            };
+            let mut label = screen.label(if name.is_empty() {
+                "Монитор"
             } else {
                 &name
-            };
-            let key = format!("{port}|{ident}|{i}");
+            });
+            if count > 1 {
+                label.push_str(&format!(" · {}", i + 1))
+            }
             let (mut low, mut cur, mut high) = (0, 0, 0);
             let dev = m.hPhysicalMonitor;
             if GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) == 0 || high <= low {
@@ -86,12 +104,7 @@ unsafe fn screens(req: &Request) -> Output {
                 }
             }
             let pct = (cur.saturating_sub(low) as f64 * 100. / (high - low) as f64).round() as i32;
-            list.push(Item(
-                key,
-                format!("{model}  ·  {port}  ·  {name}"),
-                pct,
-                false,
-            ))
+            list.push(Item(key, label, pct, false))
         }
         DestroyPhysicalMonitors(&monitors).map_err(|e| e.to_string())?;
         if failed {
@@ -100,97 +113,156 @@ unsafe fn screens(req: &Request) -> Output {
     }
     Ok(list)
 }
-fn ps(code: &str) -> Result<String, String> {
-    let root = std::env::var("SystemRoot").map_err(|e| e.to_string())?;
-    let mut child = Command::new(format!(
-        r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"
-    ))
-    .creation_flags(0x08000000)
-    .args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &format!(
-            "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;{code}"
-        ),
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()
-    .map_err(|e| e.to_string())?;
-    let mut stream = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        stream.read_to_string(&mut buf).map(|_| buf)
-    });
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            if !status.success() {
-                return Err("Windows не предоставила данные".into());
-            }
-            return reader
-                .join()
-                .map_err(|_| "Ошибка чтения")?
-                .map_err(|e| e.to_string());
-        }
-        if start.elapsed() > Duration::from_secs(3) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Истекло время ожидания Windows".into());
-        }
-        std::thread::sleep(Duration::from_millis(40))
-    }
-}
-fn brightness(req: &Request) -> Output {
-    let external = unsafe { screens(req) }?;
-    let mut rows = external;
 
-    let script = r#"$ids=Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue
-foreach($m in $ids){if($m.Active){$n=-join ($m.UserFriendlyName | Where-Object {$_} | ForEach-Object {[char]$_}); if($n){"name|$($m.InstanceName)|$n"}}}
-$screens=Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue
-foreach($s in $screens){if($s.Active){"$($s.CurrentBrightness)|$($s.InstanceName)"}}"#;
-    if req.key.starts_with("panel:") && req.action == "set" {
-        let instance = req.key.trim_start_matches("panel:").replace('\'', "''");
-        ps(&format!(
-            r#"$m=@(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods | Where-Object {{$_.Active -and $_.InstanceName -eq '{instance}'}})
-if($m.Count -ne 1){{throw 'Display disconnected'}}
-Invoke-CimMethod -InputObject $m[0] -MethodName WmiSetBrightness -Arguments @{{Timeout=[uint32]0;Brightness=[byte]{}}}"#,
-            req.value.clamp(0, 100)
-        ))?;
+fn resolve<'a>(all: &'a [Screen], source: &str, id: &str, count: u32) -> Option<&'a Screen> {
+    let mut matching = all.iter().filter(|s| s.source.eq_ignore_ascii_case(source));
+    if !id.is_empty() {
+        return matching.find(|s| s.id == id);
     }
-    match ps(script) {
-        Ok(s) => {
-            for line in s.lines() {
-                if let Some((instance, model)) =
-                    line.strip_prefix("name|").and_then(|v| v.split_once('|'))
-                {
-                    if let Some(code) = instance.split('\\').nth(1) {
-                        for row in rows.iter_mut().filter(|r| r.1.starts_with(code)) {
-                            row.1 =
-                                format!("{model}  ·  {}", row.0.split('|').next().unwrap_or(code));
-                        }
-                    }
-                    continue;
-                }
-                if let Some((n, id)) = line.split_once('|') {
-                    if let Ok(level) = n.parse() {
-                        rows.push(Item(
-                            format!("panel:{id}"),
-                            format!("Встроенный экран · {id}"),
-                            level,
-                            false,
-                        ))
-                    }
-                }
+    let only = matching.next()?;
+    (count == 1 && matching.next().is_none()).then_some(only)
+}
+
+fn panel_id(instance: &str) -> String {
+    instance
+        .rsplit_once('_')
+        .filter(|(_, suffix)| suffix.parse::<u32>().is_ok())
+        .map_or(instance, |(id, _)| id)
+        .to_ascii_uppercase()
+}
+
+fn brightness(req: &Request) -> Output {
+    let mut all = unsafe { topology() };
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let folder = std::path::PathBuf::from(local).join("OrbitHub/duplicate-edid");
+        if let Err(e) = remember_duplicates(&mut all, &folder) {
+            eprintln!("Не удалось проверить повторяющиеся EDID: {e}");
+            // Fail closed on ambiguous identities if the cache cannot be read.
+            for screen in &mut all {
+                screen.serial = None;
             }
         }
-        Err(e) if rows.is_empty() => return Err(e),
-        Err(_) => {}
+    }
+    let panels = panels::read(req);
+    let mut rows = vec![];
+    let mut internal = vec![];
+    if let Ok(entries) = &panels {
+        for (instance, value) in entries {
+            let id = panel_id(instance);
+            let label = all.iter().find(|s| s.id == id).map_or_else(
+                || {
+                    format!(
+                        "Встроенный экран · {}",
+                        id.split('\\').nth(1).unwrap_or("LCD")
+                    )
+                },
+                |s| s.label("Встроенный экран"),
+            );
+            internal.push(id);
+            rows.push(Item(format!("panel:{instance}"), label, *value, false));
+        }
+    }
+    let external = unsafe { screens(req, &all, &internal) }?;
+    if let Err(e) = panels {
+        use windows::Win32::System::Wmi::{WBEM_E_INVALID_CLASS, WBEM_E_NOT_SUPPORTED};
+        let missing_provider =
+            [WBEM_E_INVALID_CLASS.0, WBEM_E_NOT_SUPPORTED.0].contains(&e.code().0);
+        if (external.is_empty() && !missing_provider)
+            || (req.action == "set" && req.key.starts_with("panel:"))
+        {
+            return Err(e.to_string());
+        }
+    }
+    rows.extend(external);
+    if req.action == "set" && !rows.iter().any(|r| r.0 == req.key) {
+        return Err("Монитор отключён или не поддерживает регулировку яркости".into());
     }
     Ok(rows)
 }
 
 fn main() {
     worker(|req| brightness(&req))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn screen(port: u8, serial: &str) -> Screen {
+        Screen {
+            source: format!(r"\\.\DISPLAY{port}"),
+            id: format!(r"DISPLAY\DEL1234\{port}"),
+            model: "DELL U2723QE".into(),
+            serial: Some(serial.into()),
+        }
+    }
+    #[test]
+    fn matching_uses_complete_instance_including_uid() {
+        let path = instance(r"\\?\DISPLAY#del1234#5&c&0&UID1#{abc}");
+        assert_eq!(path, panel_id(r"DISPLAY\DEL1234\5&C&0&UID1_0"));
+        assert_ne!(path, panel_id(r"DISPLAY\DEL1234\5&C&0&UID10_0"));
+    }
+    #[test]
+    fn cloned_sources_require_exact_target() {
+        let mut all = [screen(1, "AB"), screen(2, "CD")];
+        all[1].source = all[0].source.clone();
+        let source = &all[0].source;
+        assert_eq!(
+            resolve(&all, source, &all[1].id, 2)
+                .unwrap()
+                .serial
+                .as_deref(),
+            Some("CD")
+        );
+        assert!(resolve(&all, source, "", 2).is_none());
+        assert!(resolve(&all, source, "wrong", 1).is_none());
+    }
+    #[test]
+    fn identical_models_keep_identity_when_moved() {
+        let all = [screen(1, "AB"), screen(2, "CD")];
+        let moved = [screen(3, "CD"), screen(4, "AB")];
+        assert_eq!(all[0].key(&all), moved[1].key(&moved));
+        assert_ne!(all[0].key(&all), all[1].key(&all));
+        assert_ne!(all[0].label(""), all[1].label(""));
+    }
+    #[test]
+    fn duplicate_serial_uses_device_path() {
+        let all = [screen(1, "AB"), screen(2, "AB")];
+        assert_ne!(all[0].key(&all), all[1].key(&all));
+    }
+
+    #[test]
+    fn same_edid_keeps_key_after_unplug_rename_and_reorder() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-edid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut both = [screen(1, "AB"), screen(2, "AB")];
+        remember_duplicates(&mut both, &dir).unwrap();
+        let key = both[1].key(&both);
+        assert_ne!(key, both[0].key(&both));
+        let mut remaining = [screen(2, "AB")];
+        remaining[0].model = "Renamed".into();
+        remaining[0].source = r"\\.\DISPLAY1".into();
+        remember_duplicates(&mut remaining, &dir).unwrap();
+        assert_eq!(key, remaining[0].key(&remaining));
+        assert_ne!(both[1].label(""), remaining[0].label(""));
+        let mut reconnected = [screen(2, "AB"), screen(1, "AB"), screen(3, "CD")];
+        remember_duplicates(&mut reconnected, &dir).unwrap();
+        assert_eq!(key, reconnected[0].key(&reconnected));
+        assert_eq!(reconnected[2].key(&reconnected), "ddc:DEL1234:CD");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn model_and_source_are_not_stable_ids() {
+        let mut all = [screen(1, "AB")];
+        let key = all[0].key(&all);
+        all[0].model = "Office".into();
+        all[0].source = r"\\.\DISPLAY9".into();
+        assert_eq!(all[0].key(&all), key);
+        assert_eq!(all[0].label(""), "Office · Экран 9");
+    }
 }

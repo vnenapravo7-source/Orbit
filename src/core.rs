@@ -9,7 +9,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "audio",
         "Звук",
-        "Автогромкость, устройства и эквалайзер",
+        "Автогромкость, эквалайзер и шумодав",
         "Sonar Wale Sound Lock",
     ),
     Module(
@@ -21,13 +21,13 @@ pub const CATALOG: &[Module] = &[
     Module(
         "brightness",
         "Яркость",
-        "Управление экранами",
+        "Экраны, связанная яркость и панель трея",
         "Monitorian DDC",
     ),
     Module(
         "preview",
         "Быстрый просмотр",
-        "Текст и изображения по пробелу",
+        "Пробел · PDF, текст, фото, аудио и видео",
         "QuickLook",
     ),
     Module(
@@ -39,7 +39,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "convert",
         "Конвертер",
-        "Ctrl + перетаскивание · PNG, JPG, BMP, GIF",
+        "Ctrl + перетаскивание · 6 форматов",
         "Filee",
     ),
     Module(
@@ -58,22 +58,37 @@ pub const CATALOG: &[Module] = &[
     Module(
         "pets",
         "Питомцы",
-        "Персонажи и погоня за курсором",
+        "Импорт питомцев и следование за курсором",
         "Codex Pets Cat Cursor",
     ),
-    Module("history", "История", "Журнал пиков CPU", "AppControl"),
-    Module("tasks", "Процессы", "Поиск, CPU, память и потоки", "Argus"),
+    Module(
+        "history",
+        "История",
+        "Запуски, завершения и нагрузка",
+        "AppControl",
+    ),
+    Module(
+        "tasks",
+        "Процессы",
+        "Дерево, CPU, порты и открытые файлы",
+        "Argus",
+    ),
     Module(
         "cooling",
         "Охлаждение",
-        "Температуры и обороты · чтение",
+        "Датчики и предпросмотр кривых",
         "Fan Control",
     ),
-    Module("home", "Умный дом", "Устройства и сценарии", "Яндекс"),
+    Module(
+        "home",
+        "Умный дом",
+        "Устройства, комнаты и сценарии",
+        "Яндекс",
+    ),
     Module(
         "wall",
         "Обои",
-        "Анимированный ASCII-фон",
+        "ASCII-сцены на разных мониторах",
         "AsciiLive frame-rust",
     ),
     Module(
@@ -85,7 +100,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "trace",
         "Плавность",
-        "Разбор скачков времени кадра из CSV",
+        "FPS и скачки времени кадра · CSV",
         "Stuttometer ETW",
     ),
 ];
@@ -95,12 +110,12 @@ pub fn available(id: &str) -> bool {
 pub struct Store(pub Connection);
 impl Store {
     pub fn init(db: Connection) -> rusqlite::Result<Self> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS prefs(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL); PRAGMA user_version=1;")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS prefs_v03(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL); PRAGMA user_version=1;")?;
         Ok(Self(db))
     }
     pub fn enabled(&self, id: &str) -> rusqlite::Result<bool> {
         self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM prefs WHERE id=? AND enabled=1)",
+            "SELECT EXISTS(SELECT 1 FROM prefs_v03 WHERE id=? AND enabled=1)",
             [id],
             |r| r.get(0),
         )
@@ -109,8 +124,10 @@ impl Store {
         if !available(id) {
             return Err(rusqlite::Error::InvalidParameterName(id.into()));
         }
-        self.0
-            .execute("INSERT OR REPLACE INTO prefs VALUES (?,?)", params![id, on])?;
+        self.0.execute(
+            "INSERT OR REPLACE INTO prefs_v03 VALUES (?,?)",
+            params![id, on],
+        )?;
         Ok(())
     }
 }
@@ -152,4 +169,33 @@ mod tests {
             assert!(ids.insert(m.0));
         }
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Profile {
+    pub bands: [i32; 5],
+    pub hz: [i32; 5],
+    pub q: [i32; 5],
+    pub preamp: i32,
+    pub denoise: i32,
+    pub bypass: bool,
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            bands: [0; 5],
+            hz: [60, 250, 1000, 4000, 12000],
+            q: [10; 5],
+            preamp: 0,
+            denoise: 100,
+            bypass: false,
+        }
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Stream {
+    pub source: String,
+    pub target: String,
+    pub mode: String,
+    pub profile: Profile,
 }

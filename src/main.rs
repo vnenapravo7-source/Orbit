@@ -8,18 +8,24 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+mod displays;
+mod effects;
 mod packages;
 mod platform;
-slint::slint! {export {Hub,Card,Device} from "src/app.slint";}
+mod webp;
+slint::slint! {export {Hub,Card,Device,BrightPanel} from "src/app.slint";}
 use packages::{installed, module};
 use std::sync::mpsc::{channel, Receiver, Sender};
 type Status = Result<(), String>;
 enum Event {
+    Hardware(String, Output),
+    Stream(u64, Option<String>),
     Read(String, Output),
     Install(String),
     Progress(usize, usize, String),
 }
 struct State {
+    fly: BrightPanel,
     db: Store,
     workers: HashMap<String, Child>,
     tx: Sender<Event>,
@@ -29,6 +35,8 @@ struct State {
     cache: HashMap<String, Vec<Item>>,
     eq: String,
     tick: u64,
+    serial: u64,
+    last_profile: Option<(String, String, std::time::Instant)>,
 }
 fn native(id: &str) -> bool {
     matches!(id, "audio" | "battery" | "brightness")
@@ -56,7 +64,16 @@ fn rows(ui: &Hub, items: &[Item], db: &Store) {
                 .unwrap_or(false),
         })
         .collect();
-    ui.set_devices(Rc::new(VecModel::from(data)).into());
+    let current = ui.get_devices();
+    if current.row_count() != data.len() {
+        ui.set_devices(Rc::new(VecModel::from(data)).into());
+    } else {
+        for (i, d) in data.into_iter().enumerate() {
+            if current.row_data(i).as_ref() != Some(&d) {
+                current.set_row_data(i, d);
+            }
+        }
+    }
 }
 fn enqueue(q: &mut VecDeque<Request>, r: Request) {
     if r.action == "set" || r.action == "prefer" {
@@ -113,6 +130,7 @@ impl State {
                 id: m.0.into(),
                 title: m.1.into(),
                 info: m.2.into(),
+                size: packages::size(m.0).into(),
                 active: on,
                 installed: installed(m.0),
                 ready: packages::expected(m.0).is_some(),
@@ -131,7 +149,7 @@ impl State {
             }
             self.request(ui, id, Request::default());
         } else {
-            let c = packages::start(id, ui.get_dark(), 0)?;
+            let c = packages::start(id, ui.get_dark(), 0, self.active("audio"))?;
             self.workers.insert(id.into(), c);
         }
         Ok(())
@@ -142,7 +160,7 @@ impl State {
         }
         ui.set_guarded(false);
         if on {
-            let c = packages::start("audio", false, ui.get_ceiling())?;
+            let c = packages::start("audio", false, ui.get_ceiling(), false)?;
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
@@ -229,8 +247,10 @@ impl State {
             m.map_or(
                 match id {
                     "active" => "Включённые",
-                    "about" => "Orbit   0.2",
+                    "about" => "Orbit   0.3",
                     "eq" => "Эквалайзер",
+                    "display" => "Настройка экрана",
+                    "hardware" => "Драйвер устройства",
                     _ => "Каталог",
                 },
                 |m| m.1,
@@ -269,6 +289,11 @@ impl State {
                     return Err("Пакет не установлен".into());
                 }
                 let on = !self.active(key);
+                if on && platform::old_version() {
+                    return Err(
+                        "Сначала выйдите из старой версии Orbit через её значок в трее.".into(),
+                    );
+                }
                 self.db.set(key, on).map_err(err)?;
                 if on {
                     if let Err(e) = self.launch(ui, key) {
@@ -280,11 +305,19 @@ impl State {
                         packages::stop(c)
                     }
                     if key == "audio" {
+                        self.stop_stream(ui);
+                        if let Some(voice) = self.workers.remove("voice") {
+                            packages::stop(voice);
+                            self.launch(ui, "voice")?;
+                        }
                         if ui.get_audio_key() {
                             let _ = platform::audio_hotkey(false);
                             ui.set_audio_key(false);
                         }
                         ui.set_guarded(false)
+                    }
+                    if key == "brightness" {
+                        let _ = self.fly.hide();
                     }
                     self.cache.remove(key);
                     if let Some(q) = self.busy.get_mut(key) {
@@ -315,49 +348,69 @@ impl State {
                 self.catalog(ui);
                 ui.set_status("Модуль удалён".into());
             }
-            "guard" if self.active("audio") => self.guard(ui, !ui.get_guarded())?,
+            "guard" if self.active("audio") && !platform::old_version() => {
+                self.guard(ui, !ui.get_guarded())?
+            }
             "limit" => {
                 ui.set_ceiling(value);
                 self.save("limit", value)?;
                 if ui.get_guarded() {
-                    self.guard(ui, true)?
+                    use std::io::Write;
+                    let stdin = self
+                        .workers
+                        .get_mut("audio")
+                        .and_then(|c| c.stdin.as_mut())
+                        .ok_or("Автогромкость остановлена")?;
+                    writeln!(stdin, "{value}").map_err(err)?;
                 }
+            }
+            "panel" => self.panel(ui)?,
+            "sync" => {
+                ui.set_sync(!ui.get_sync());
+                self.fly.set_sync(ui.get_sync());
+                self.save("sync", ui.get_sync() as i32)?;
+            }
+            "display" => self.display_settings(ui, key)?,
+            "apply-display" => self.apply_display(ui)?,
+            "screen" | "set" if action == "screen" || page == "brightness" => {
+                self.display_command(ui, key, value)
             }
             "sound" => platform::settings(),
-            "eq" => {
-                self.eq = key.into();
-                let text = ui
-                    .get_devices()
-                    .iter()
-                    .find(|d| d.key == key)
-                    .map(|d| d.title)
-                    .unwrap_or_default();
-                ui.set_eq_title(text);
-                ui.set_gains(
-                    Rc::new(VecModel::from(
-                        (0..5)
-                            .map(|i| self.pref(&format!("{key}/{i}"), 0))
-                            .collect::<Vec<_>>(),
-                    ))
-                    .into(),
-                );
-                self.go(ui, "eq")?
+            "eq" => self.edit(ui, key)?,
+            "hardware" => self.hardware(ui, key, value)?,
+            "back-eq" => {
+                self.go(ui, "eq")?;
+                self.eq_status(ui);
             }
-            "gain" => ui
-                .get_gains()
-                .set_row_data(key.parse::<usize>().map_err(err)?, value),
-            "save" => {
-                for (i, v) in ui.get_gains().iter().enumerate() {
-                    self.save(&format!("{}/{i}", self.eq), v)?
-                }
-                self.export_eq()?;
-                ui.set_status(
-                    "Профили обновлены. Подключите Orbit-EQ.txt через Include в Equalizer APO."
-                        .into(),
+            "gain" | "freq" | "width" | "preamp" | "noise" | "bypass" | "preset" => {
+                self.adjust(ui, action, key, value)?
+            }
+            "stream" => self.stream(ui, key)?,
+            "licenses" => {
+                let file = packages::root().join("ThirdParty-0.3.0.txt");
+                let data = flate2::read::GzDecoder::new(
+                    &include_bytes!("../assets/ThirdParty.txt.gz")[..],
                 );
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg(packages::root())
-                    .spawn();
+                std::io::copy(
+                    &mut std::io::Read::take(data, 4_194_304),
+                    &mut std::fs::File::create(&file).map_err(err)?,
+                )
+                .map_err(err)?;
+                let system =
+                    std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?);
+                let mut child = std::process::Command::new(system.join("System32/notepad.exe"))
+                    .arg(file)
+                    .spawn()
+                    .map_err(err)?;
+                std::thread::spawn(move || child.wait());
+            }
+            "recordings" => {
+                let path = packages::root().join("Recordings");
+                std::fs::create_dir_all(&path).map_err(err)?;
+                std::process::Command::new("explorer.exe")
+                    .arg(path)
+                    .spawn()
+                    .map_err(err)?;
             }
             "prefer" => {
                 let flow = if key.starts_with("out:") { "out" } else { "in" };
@@ -385,13 +438,9 @@ impl State {
                     self.request(ui, "audio", Request::default());
                 }
             }
-            "set" | "mute" | "screen" => self.request(
+            "set" | "mute" => self.request(
                 ui,
-                if action == "screen" {
-                    "brightness"
-                } else {
-                    page.as_str()
-                },
+                page.as_str(),
                 Request {
                     action: if action == "mute" { "mute" } else { "set" }.into(),
                     key: key.into(),
@@ -402,38 +451,50 @@ impl State {
         }
         Ok(())
     }
-    fn export_eq(&self) -> Status {
-        let mut config = String::new();
-        let mut q = self
-            .db
-            .0
-            .prepare(
-                "SELECT DISTINCT substr(id,1,length(id)-2) FROM settings WHERE id LIKE 'out:%/0'",
-            )
-            .map_err(err)?;
-        for record in q.query_map([], |r| r.get::<_, String>(0)).map_err(err)? {
-            let key = record.map_err(err)?;
-            let Some(guid) = key.split(".{").last().and_then(|s| s.strip_suffix('}')) else {
-                continue;
-            };
-            if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-                continue;
-            }
-            let gains: Vec<_> = (0..5)
-                .map(|i| self.pref(&format!("{key}/{i}"), 0))
-                .collect();
-            config+=&format!("Device: {{{guid}}}\r\nPreamp: {} dB\r\nGraphicEQ: 60 {}; 250 {}; 1000 {}; 4000 {}; 12000 {}\r\n",-gains.iter().max().copied().unwrap_or(0).max(0),gains[0],gains[1],gains[2],gains[3],gains[4]);
-        }
-        if config.is_empty() {
-            return Err("Нет идентификатора устройства для APO".into());
-        }
-        config += "Device: all\r\n";
-        std::fs::write(packages::root().join("Orbit-EQ.txt"), config).map_err(err)
-    }
     fn tick(&mut self, ui: &Hub) {
         self.tick += 1;
+        if self
+            .last_profile
+            .as_ref()
+            .is_some_and(|x| x.2.elapsed() >= Duration::from_millis(220))
+        {
+            if let Err(e) = self.flush_profile() {
+                ui.set_status(e.into());
+            }
+        }
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Hardware(key, res) => {
+                    ui.set_driver_busy(false);
+                    if self.eq != key || ui.get_page() != "hardware" {
+                        continue;
+                    }
+                    match res {
+                        Ok(items) if !items.is_empty() => {
+                            rows(ui, &items, &self.db);
+                            ui.set_status("Параметры записываются в драйвер и остаются после выхода из Orbit.".into());
+                        }
+                        result => {
+                            rows(ui, &[], &self.db);
+                            let reason =
+                                result.err().map(|e| format!(" · {e}")).unwrap_or_default();
+                            ui.set_status(format!("Драйвер не предоставил этот регулятор{reason}. Доступна встроенная обработка Orbit.").into());
+                        }
+                    }
+                }
+                Event::Stream(token, line) => {
+                    if self.serial != token {
+                        continue;
+                    }
+                    if let Some(text) = line {
+                        ui.set_status(text.into());
+                    } else {
+                        self.stop_stream(ui);
+                        if !ui.get_status().starts_with("Ошибка") {
+                            ui.set_status("Обработка завершена".into());
+                        }
+                    }
+                }
                 Event::Progress(n, total, name) => {
                     if ui.get_page().is_empty() || ui.get_page() == "active" {
                         ui.set_status(
@@ -452,7 +513,10 @@ impl State {
                         continue;
                     }
                     let msg = match res {
-                        Ok(items) => {
+                        Ok(mut items) => {
+                            if id == "brightness" {
+                                displays::names(&self.db, &mut items);
+                            }
                             let msg = if items.is_empty() {
                                 match id.as_str() {
                                     "battery" => {
@@ -462,7 +526,7 @@ impl State {
                                     _ => "Нет активных аудиоустройств.",
                                 }
                             } else {
-                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Правый клик по Orbit в трее открывает быстрое управление.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
+                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Левый клик по Orbit в трее открывает ползунки.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
                             };
                             if id == "battery" {
                                 let alerts = low_batteries(&mut self.low, &items);
@@ -501,6 +565,10 @@ impl State {
                             e
                         }
                     };
+                    if id == "brightness" {
+                        self.fly.set_message(msg.as_str().into());
+                        self.update_panel();
+                    }
                     if ui.get_page() == id.as_str() {
                         ui.set_status(msg.into())
                     }
@@ -514,7 +582,9 @@ impl State {
             let dead: Vec<_> = self
                 .workers
                 .iter_mut()
-                .filter_map(|(id, c)| matches!(c.try_wait(), Ok(Some(_))).then(|| id.clone()))
+                .filter_map(|(id, c)| {
+                    (id != "stream" && matches!(c.try_wait(), Ok(Some(_)))).then(|| id.clone())
+                })
                 .collect();
             for id in dead {
                 self.workers.remove(&id);
@@ -549,9 +619,25 @@ impl State {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--decode-webp") {
+        return webp::decode();
+    }
     if platform::existing() {
         return Ok(());
     }
+    let software = std::env::args_os().any(|arg| arg == "--software");
+    match run_ui(software) {
+        Err(err) if !software && err.is::<slint::PlatformError>() => {
+            // A platform can only be selected once per process.
+            std::process::Command::new(std::env::current_exe()?)
+                .arg("--software")
+                .spawn()?;
+            Ok(())
+        }
+        result => result,
+    }
+}
+fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(packages::root())?;
     let db = Store::init(rusqlite::Connection::open(
         packages::root().join("orbit-v2.db"),
@@ -562,9 +648,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.0.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,value INTEGER NOT NULL)",
     )?;
+    db.0.execute_batch(
+        "CREATE TABLE IF NOT EXISTS profiles(device TEXT PRIMARY KEY,data TEXT NOT NULL)",
+    )?;
+    db.0.execute_batch(
+        "CREATE TABLE IF NOT EXISTS names(device TEXT PRIMARY KEY,name TEXT NOT NULL)",
+    )?;
+    let mut backend = slint::BackendSelector::new().backend_name("winit".into());
+    if software {
+        backend = backend.renderer_name("software".into());
+    }
+    backend
+        .with_winit_custom_application_handler(platform::IdleGuard::default())
+        .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
+        .select()?;
     let ui = Hub::new()?;
+    // The WGL surface can be allocated at the minimum size on the first frame.
+    // Present again after the initial DPI and client-area resize have settled.
+    let first = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(90), move || {
+        if let Some(ui) = first.upgrade() {
+            ui.window().request_redraw();
+        }
+    });
+    ui.set_offline(cfg!(feature = "offline"));
     let (tx, rx) = channel();
+    let fly = BrightPanel::new()?;
+    displays::connect(&ui, &fly);
     let mut s = State {
+        fly,
         db,
         workers: HashMap::new(),
         tx,
@@ -574,16 +686,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cache: HashMap::new(),
         eq: String::new(),
         tick: 0,
+        serial: 0,
+        last_profile: None,
     };
+    ui.set_sync(s.pref("sync", 0) != 0);
+    ui.set_step(s.pref("step", 5));
     ui.set_dark(s.pref("dark", 0) != 0);
     ui.set_ceiling(s.pref("limit", 50));
     s.go(&ui, "")?;
+    if platform::old_version() {
+        ui.set_status(
+            "В трее запущена старая версия Orbit. Выйдите из неё перед включением модулей.".into(),
+        );
+    }
     let state = Rc::new(RefCell::new(s));
     let tray = platform::tray(&ui, state.clone());
     {
         let mut s = state.borrow_mut();
         for m in CATALOG {
-            if s.active(m.0) {
+            if s.active(m.0) && !platform::old_version() {
                 if let Err(e) = s.launch(&ui, m.0) {
                     ui.set_status(e.into());
                     s.db.set(m.0, false)?
@@ -623,17 +744,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
     );
-    if tray.is_ok() {
+    let result = if tray.is_ok() {
         ui.window()
             .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
-        ui.show()?;
-        slint::run_event_loop_until_quit()?
+        ui.show().and_then(|_| slint::run_event_loop_until_quit())
     } else {
-        ui.run()?
-    }
-    for (_, c) in state.borrow_mut().workers.drain() {
-        packages::stop(c)
-    }
+        ui.run()
+    };
+    let saved = state.borrow_mut().flush_profile();
+    std::thread::scope(|scope| {
+        for (_, c) in state.borrow_mut().workers.drain() {
+            scope.spawn(move || packages::stop(c));
+        }
+    });
+    saved?;
+    result?;
     Ok(())
 }
 

@@ -7,6 +7,10 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Threading.Tasks;
 using System.Windows.Automation;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Reflection;
+using Media = System.Windows.Media;
 class Tool : Orbit
 {
     [DllImport("user32.dll")]
@@ -33,10 +37,18 @@ class Tool : Orbit
                                           BackColor = Surface,
                                           ForeColor = Ink,
                                           BorderStyle = BorderStyle.None };
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int SHOpenWithDialog(IntPtr parent, ref OpenAs info);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct OpenAs { public string path, kind; public int flags; }
+    Process decoder;
+    int page, pages;
+    Button previous, next;
     bool held;
     int generation;
     int index;
     string[] files = {};
+    object explorer;
     IntPtr origin;
     protected override void StartModule()
     {
@@ -45,40 +57,92 @@ class Tool : Orbit
         KeyPreview = true;
         Controls.Add(text);
         Controls.Add(picture);
-        KeyDown += (s, e) =>
-        {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Escape)
-            {
-                held = true;
-                Hide();
-                SetForegroundWindow(origin);
-                e.SuppressKeyPress = true;
-            }
-            else if ((e.KeyCode == Keys.Right || e.KeyCode == Keys.Left) && files.Length > 0)
-            {
-                index = (index + files.Length + (e.KeyCode == Keys.Right ? 1 : -1)) % files.Length;
-                LoadFile(files[index]);
-                e.SuppressKeyPress = true;
-            }
-        };
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+        bar.Controls.Add(ButtonFor("Открыть в…", delegate {
+            if (files.Length == 0) return;
+            var options = new OpenAs { path = files[index], flags = 4 };
+            int hr = SHOpenWithDialog(Handle, ref options);
+            if (hr != unchecked((int)0x800704C7)) Marshal.ThrowExceptionForHR(hr);
+        }));
+        previous = ButtonFor("← Страница", () => Turn(-1));
+        next = ButtonFor("Страница →", () => Turn(1));
+        bar.Controls.Add(previous);
+        bar.Controls.Add(next);
+        Controls.Add(bar);
+        MinimumSize = new Size(540, 300);
         VisibleChanged += delegate
         {
             if (!Visible)
             {
                 generation++;
                 Clear();
+                explorer = null;
                 files = new string[0];
             }
         };
         Every(32, Tick);
     }
+    protected override bool ProcessCmdKey(ref Message message, Keys key)
+    {
+        if (key == Keys.Space || key == Keys.Escape)
+        {
+            // Ignore auto-repeat from the Space that opened the viewer.
+            if (key == Keys.Space && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
+            held = true;
+            Hide();
+            SetForegroundWindow(origin);
+            return true;
+        }
+        if (pages > 1 && (key == Keys.PageUp || key == Keys.PageDown))
+        {
+            Turn(key == Keys.PageUp ? -1 : 1);
+            return true;
+        }
+        if (files.Length > 1 && (key == Keys.Left || key == Keys.Right))
+        {
+            int target = (index + files.Length + (key == Keys.Right ? 1 : -1)) % files.Length;
+            try
+            {
+                dynamic view = explorer;
+                dynamic folder = view.Folder;
+                if (!String.Equals((string)folder.Self.Path, Path.GetDirectoryName(files[target]),
+                                   StringComparison.OrdinalIgnoreCase)) return true;
+                dynamic item = folder.ParseName(Path.GetFileName(files[target]));
+                if (item == null || !Local(files[target])) return true;
+                // Select, deselect others, scroll into view and focus the file.
+                view.SelectItem(item, 1 | 4 | 8 | 16);
+                index = target;
+                LoadFile(files[index]);
+            }
+            catch (COMException e) { Text = e.Message; }
+            catch (IOException e) { Text = e.Message; }
+            catch (UnauthorizedAccessException e) { Text = e.Message; }
+            return true;
+        }
+        return base.ProcessCmdKey(ref message, key);
+    }
     void Clear()
     {
+        var worker = decoder;
+        decoder = null;
+        if (worker != null)
+        {
+            try { if (!worker.HasExited) worker.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception error) { if (!worker.HasExited) Warn(error.Message); }
+        }
+        if (picture.IsDisposed) return;
         var prev = picture.Image;
         picture.Image = null;
         if (prev != null)
             prev.Dispose();
-        text.Clear();
+        if (!text.IsDisposed) text.Clear();
+    }
+    protected override void StopModule() { generation++; Clear(); }
+    void Turn(int delta)
+    {
+        if (files.Length != 0 && page + delta >= 0 && page + delta < pages)
+            LoadFile(files[index], page + delta);
     }
     protected override void Open()
     {
@@ -101,10 +165,12 @@ class Tool : Orbit
         try
         {
             var focused = AutomationElement.FocusedElement;
-            if (focused == null || focused.Current.ControlType != ControlType.ListItem || focused.Current.IsPassword)
+            if (focused == null || (focused.Current.ControlType != ControlType.ListItem &&
+                focused.Current.ControlType != ControlType.DataItem) || focused.Current.IsPassword)
                 return;
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
             string path = null;
+            dynamic document = null;
             foreach (dynamic w in shell.Windows())
             {
                 if ((long)w.HWND != h.ToInt64())
@@ -114,10 +180,13 @@ class Tool : Orbit
                     continue;
                 if (path != null)
                     return;
+                document = w.Document;
                 path = selection.Item(0).Path;
             }
-            if (path == null || GetForegroundWindow() != h || path.StartsWith(@"\\") || !File.Exists(path))
+            if (path == null || GetForegroundWindow() != h || !Local(path) || !File.Exists(path))
                 return;
+            if (Visible && files.Length > 0 && files[index] == path) { Hide(); return; }
+            explorer = document;
             origin = h;
             files = new[] { path };
             index = 0;
@@ -128,6 +197,7 @@ class Tool : Orbit
                          try
                          {
                              var names = Directory.EnumerateFiles(Path.GetDirectoryName(path))
+                                             .Where(n => (File.GetAttributes(n) & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
                                              .Take(3000)
                                              .OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase)
                                              .ToArray();
@@ -149,6 +219,9 @@ class Tool : Orbit
                          }
                      });
         }
+        catch (IOException e) { Text = e.Message; }
+        catch (UnauthorizedAccessException e) { Text = e.Message; }
+        catch (InvalidOperationException) { return; }
         catch (ElementNotAvailableException)
         {
             return;
@@ -158,7 +231,7 @@ class Tool : Orbit
             Text = e.Message;
         }
     }
-    async void LoadFile(string path)
+    async void LoadFile(string path, int number = 0)
     {
         int version = ++generation;
         Clear();
@@ -167,28 +240,281 @@ class Tool : Orbit
         text.Visible = true;
         text.Text = "Открываю…";
         Reveal();
+        page = number;
+        pages = 0;
+        previous.Visible = next.Visible = false;
+        Process child = null;
+        bool done = false;
         try
         {
-            object content = await Task.Run<object>(() => Read(path));
-            if (generation != version)
+
+            var start = new ProcessStartInfo(Application.ExecutablePath,
+                (Environment.GetCommandLineArgs().ElementAtOrDefault(1) ?? "0") + " --decode " + Process.GetCurrentProcess().Id + " " + number + " \"" + path + "\"") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            decoder = child = Process.Start(start);
+            bool first = true;
+            using (var input = new BinaryReader(child.StandardOutput.BaseStream))
             {
-                if (content is Image)
-                    ((Image)content).Dispose();
-                return;
+                while (generation == version)
+                {
+                    var read = Task.Run(() => Receive(input));
+                    if (first)
+                    {
+                        first = false;
+                        if (await Task.WhenAny(read, Task.Delay(30000)) != read && version == generation)
+                        {
+                            if (!child.HasExited) child.Kill();
+                            try
+                            {
+                                var late = await read as Image;
+                                if (late != null) late.Dispose();
+                            }
+                            catch (IOException) { /* Decoder was stopped before the first frame. */ }
+                            throw new TimeoutException("Декодер не ответил за 30 с.");
+                        }
+                    }
+                    var data = await read;
+                    if (generation != version)
+                    {
+                        if (data is Image) ((Image)data).Dispose();
+                        return;
+                    }
+                    if (data == null) { done = true; break; }
+                    if (data is string)
+                    {
+                        text.Text = (string)data;
+                        picture.Visible = false;
+                        text.Visible = true;
+                        continue;
+                    }
+                    var frame = (Bitmap)data;
+                    var old = picture.Image;
+                    picture.Image = frame;
+                    if (old != null) old.Dispose();
+                    picture.Visible = true;
+                    text.Visible = false;
+                    pages = (int)frame.Tag;
+                    if (pages > 1)
+                    {
+                        Text = Path.GetFileName(path) + "   ·   " + (page + 1) + " / " + pages;
+                        previous.Visible = next.Visible = true;
+                        previous.Enabled = page > 0;
+                        next.Enabled = page + 1 < pages;
+                    }
+                }
             }
-            if (content is Image)
-            {
-                picture.Image = (Image)content;
-                picture.Visible = true;
-                text.Visible = false;
-            }
-            else
-                text.Text = (string)content;
         }
         catch (Exception e)
         {
             if (version == generation)
-                text.Text = e.Message;
+            {
+                text.Visible = true;
+                picture.Visible = false;
+                text.Text = "Просмотр недоступен. " + e.Message;
+            }
+        }
+        finally
+        {
+            if (decoder == child && child != null)
+            {
+                decoder = null;
+                if (!done && !child.HasExited)
+                {
+                    try { child.Kill(); }
+                    catch (InvalidOperationException) { /* The process exited concurrently. */ }
+                    catch (System.ComponentModel.Win32Exception e) { if (!child.HasExited) Warn(e.Message); }
+                }
+            }
+            if (child != null) child.Dispose();
+        }
+    }
+    static bool Local(string path)
+    {
+        return path.Length > 3 && path[1] == ':' && path[2] == '\\' && path.IndexOf(':', 2) < 0 &&
+            new DriveInfo(path.Substring(0, 3)).DriveType != DriveType.Network &&
+            (File.GetAttributes(path) & (FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0;
+    }
+    // Only bounded, uncompressed BGRA frames cross the process boundary.
+    static object Receive(BinaryReader input)
+    {
+        int width = input.ReadInt32();
+        if (width == -1) return null;
+        if (width == 0)
+        {
+            int length = input.ReadInt32();
+            if (length < 0 || length > 1024 * 1024) throw new InvalidDataException();
+            return Encoding.UTF8.GetString(input.ReadBytes(length));
+        }
+        int height = input.ReadInt32(), count = input.ReadInt32();
+        if (width < 1 || height < 1 || (long)width * height > 32000000) throw new InvalidDataException();
+        int size = width * height * 4;
+        var pixels = input.ReadBytes(size);
+        if (pixels.Length != size) throw new EndOfStreamException();
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb) { Tag = count };
+        var bits = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, bitmap.PixelFormat);
+        try { Marshal.Copy(pixels, 0, bits.Scan0, size); }
+        finally { bitmap.UnlockBits(bits); }
+        return bitmap;
+    }
+    static void Message(BinaryWriter output, string message)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(message);
+        output.Write(0);
+        output.Write(bytes.Length);
+        output.Write(bytes);
+        output.Flush();
+    }
+    static void Send(BinaryWriter output, Bitmap image, int count)
+    {
+        using (image)
+        {
+            var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly,
+                                      PixelFormat.Format32bppPArgb);
+            try
+            {
+                var bytes = new byte[image.Width * image.Height * 4];
+                Marshal.Copy(bits.Scan0, bytes, 0, bytes.Length);
+                output.Write(image.Width);
+                output.Write(image.Height);
+                output.Write(count);
+                output.Write(bytes);
+            }
+            finally { image.UnlockBits(bits); }
+        }
+    }
+    public static bool RunDecoder(string[] args)
+    {
+        if (args.Length != 5 || args[1] != "--decode") return false;
+        try
+        {
+            using (var owner = Process.GetProcessById(int.Parse(args[2])))
+            using (var output = new BinaryWriter(Console.OpenStandardOutput()))
+            {
+                owner.Exited += delegate { Environment.Exit(0); };
+                owner.EnableRaisingEvents = true;
+                string path = args[4];
+                try
+                {
+                    if (!Local(path)) throw new IOException("Требуется локальный файл.");
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    if (ext == ".pdf") Pdf(output, path, int.Parse(args[3]));
+                    else if (new[] { ".mp3", ".wav", ".mp4", ".m4a", ".mov" }.Contains(ext))
+                        Play(output, path, ext);
+                    else
+                    {
+                        object result = Read(path);
+                        if (result is Bitmap) Send(output, (Bitmap)result, 0);
+                        else Message(output, (string)result);
+                    }
+                }
+                catch (Exception e) { Message(output, "Просмотр недоступен. " + e.GetBaseException().Message); }
+                output.Write(-1);
+            }
+        }
+        catch (IOException) { return true; } // Viewer closed the pipe.
+        catch (ArgumentException) { return true; } // Owner exited before startup.
+        return true;
+    }
+    static Type Runtime(string name)
+    {
+        return Type.GetType("Windows." + name + ", Windows, ContentType=WindowsRuntime", true);
+    }
+    static object WaitFor(object operation, Type type)
+    {
+        var extensions = Type.GetType("System.WindowsRuntimeSystemExtensions, System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089", true);
+        var method = extensions.GetMethods().First(m => m.Name == "AsTask" && m.GetParameters().Length == 1 &&
+            m.GetGenericArguments().Length == (type == null ? 0 : 1));
+        if (type != null) method = method.MakeGenericMethod(type);
+        var task = (Task)method.Invoke(null, new[] { operation });
+        task.GetAwaiter().GetResult();
+        return type == null ? null : task.GetType().GetProperty("Result").GetValue(task);
+    }
+    // Rasterize one page using Windows.Data.Pdf. No browser, script engine or active links.
+    static void Pdf(BinaryWriter output, string path, int number)
+    {
+        var storage = Runtime("Storage.StorageFile");
+        var pdf = Runtime("Data.Pdf.PdfDocument");
+        var file = WaitFor(storage.GetMethod("GetFileFromPathAsync").Invoke(null, new object[] { path }), storage);
+        var load = pdf.GetMethods().First(m => m.Name == "LoadFromFileAsync" && m.GetParameters().Length == 1);
+        dynamic document = WaitFor(load.Invoke(null, new[] { file }), pdf);
+        dynamic page = document.GetPage((uint)number);
+        dynamic stream = Activator.CreateInstance(Runtime("Storage.Streams.InMemoryRandomAccessStream"));
+        using ((IDisposable)page)
+        using ((IDisposable)stream)
+        {
+            dynamic options = Activator.CreateInstance(Runtime("Data.Pdf.PdfPageRenderOptions"));
+            double w = page.Size.Width, h = page.Size.Height;
+            if (!(w > 0 && h > 0)) throw new InvalidDataException();
+            options.DestinationWidth = (uint)Math.Max(1, 1800 * w / Math.Max(w, h));
+            options.DestinationHeight = (uint)Math.Max(1, 1800 * h / Math.Max(w, h));
+            WaitFor((object)page.RenderToStreamAsync(stream, options), null);
+            stream.Seek(0UL);
+            dynamic reader = Activator.CreateInstance(Runtime("Storage.Streams.DataReader"), new object[] { stream });
+            using ((IDisposable)reader)
+            {
+                uint size = checked((uint)stream.Size);
+                if (size > 32000000) throw new InvalidDataException();
+                WaitFor((object)reader.LoadAsync(size), typeof(uint));
+                var bytes = new byte[size];
+                reader.ReadBytes(bytes);
+                using (var buffer = new MemoryStream(bytes))
+                using (var image = Image.FromStream(buffer))
+                    Send(output, new Bitmap(image), (int)document.PageCount);
+            }
+        }
+    }
+    static void Play(BinaryWriter output, string path, string ext)
+    {
+        // Reject playlists, URLs and mislabelled files before invoking the platform codec.
+        byte[] header = new byte[12];
+        using (var file = File.OpenRead(path))
+            if (file.Read(header, 0, 12) != 12) throw new InvalidDataException();
+        string magic = Encoding.ASCII.GetString(header);
+        bool valid = ext == ".wav" ? magic.StartsWith("RIFF") && magic.EndsWith("WAVE")
+                   : ext == ".mp3" ? magic.StartsWith("ID3") || (header[0] == 255 && (header[1] & 224) == 224)
+                   : magic.Substring(4, 4) == "ftyp";
+        if (!valid) throw new InvalidDataException("Неизвестный контейнер.");
+        var player = new Media.MediaPlayer();
+        using (var timer = new System.Windows.Forms.Timer { Interval = 50 })
+        {
+            player.MediaFailed += (s, e) => { Message(output, e.ErrorException.Message); Application.ExitThread(); };
+            player.MediaEnded += delegate { Message(output, "Воспроизведение завершено"); Application.ExitThread(); };
+            player.MediaOpened += delegate {
+                int w = player.NaturalVideoWidth, h = player.NaturalVideoHeight;
+                if (w == 0 || h == 0)
+                {
+                    timer.Interval = 500;
+                    timer.Tick += delegate { Message(output, "▶   " + Path.GetFileName(path) + "\r\n" +
+                        player.Position.ToString(@"hh\:mm\:ss")); };
+                }
+                else
+                {
+                    double scale = Math.Min(1, 800.0 / Math.Max(w, h));
+                    w = Math.Max(1, (int)(w * scale));
+                    h = Math.Max(1, (int)(h * scale));
+                    var visual = new Media.DrawingVisual();
+                    using (var dc = visual.RenderOpen()) dc.DrawVideo(player, new System.Windows.Rect(0, 0, w, h));
+                    var frame = new Media.Imaging.RenderTargetBitmap(w, h, 96, 96, Media.PixelFormats.Pbgra32);
+                    var bytes = new byte[w * h * 4];
+                    timer.Tick += delegate {
+                        frame.Render(visual);
+                        frame.CopyPixels(bytes, w * 4, 0);
+                        output.Write(w);
+                        output.Write(h);
+                        output.Write(0);
+                        output.Write(bytes);
+                        output.Flush();
+                    };
+                }
+                timer.Start();
+            };
+            try
+            {
+                player.Open(new Uri(path, UriKind.Absolute));
+                player.Play();
+                Application.Run();
+            }
+            finally { timer.Stop(); player.Close(); }
         }
     }
     static object Read(string p)
@@ -196,6 +522,11 @@ class Tool : Orbit
         var file = new FileInfo(p);
         switch (file.Extension.ToLowerInvariant())
         {
+        case ".cs":
+        case ".yaml":
+        case ".yml":
+        case ".markdown":
+        case ".cpp":
         case ".txt":
         case ".md":
         case ".log":
@@ -214,11 +545,15 @@ class Tool : Orbit
                 var buf = new char[131072];
                 return new string(buf, 0, reader.ReadBlock(buf, 0, buf.Length));
             }
+        case ".webp":
+            if (file.Length > 32 * 1024 * 1024) throw new IOException("WebP больше 32 МБ");
+            return DecodeWebP(File.ReadAllBytes(p));
         case ".jpg":
         case ".jpeg":
         case ".gif":
         case ".png":
         case ".bmp":
+        case ".tif":
         case ".tiff":
             if (file.Length > 48 * 1024 * 1024)
                 throw new IOException("Изображение больше 48 МБ");

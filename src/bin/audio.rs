@@ -1,3 +1,9 @@
+#[path = "audio/dsp.rs"]
+mod dsp;
+#[path = "audio/hardware.rs"]
+mod hardware;
+#[path = "audio/stream.rs"]
+mod stream;
 use hub::core::*;
 use windows::{
     core::{Interface, PWSTR},
@@ -173,12 +179,18 @@ impl Drop for Track {
         }
     }
 }
-unsafe fn guard(e: &IMMDeviceEnumerator, cap: f32) -> Win<()> {
-    use std::io::Read;
+unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
+    use std::io::BufRead;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = std::io::stdin().read(&mut [0u8]);
-        let _ = tx.send(());
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let Ok(value) = line.parse::<i32>() else {
+                break;
+            };
+            if tx.send(value.clamp(5, 100) as f32 / 100.).is_err() {
+                break;
+            }
+        }
     });
     let mut active: HashMap<String, Track> = HashMap::new();
     let mut outputs = Vec::new();
@@ -236,17 +248,19 @@ unsafe fn guard(e: &IMMDeviceEnumerator, cap: f32) -> Win<()> {
             }
         }
         tick = (tick + 1) % 40;
-        if !matches!(
-            rx.recv_timeout(Duration::from_millis(25)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ) {
-            break;
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(level) => cap = level,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     Ok(())
 }
 unsafe fn run(r: Request) -> Win<Vec<Item>> {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    if r.action.starts_with("hw:") {
+        return hardware::probe(&e, &r);
+    }
     if r.action == "guard" {
         guard(&e, r.value.clamp(5, 100) as f32 / 100.)?;
         Ok(vec![])
@@ -258,6 +272,11 @@ unsafe fn run(r: Request) -> Win<Vec<Item>> {
     }
 }
 fn main() {
+    let voice = std::env::args().nth(1).as_deref() == Some("voice");
+    if voice || std::env::args().nth(1).as_deref() == Some("stream") {
+        stream::main(&std::env::args().nth(2).unwrap_or_default(), voice);
+        return;
+    }
     worker(|r| unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
             .ok()

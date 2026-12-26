@@ -1,6 +1,11 @@
-use hidapi::{HidApi, HidDevice};
+#[path = "battery/history.rs"]
+mod history;
+use hidapi::{DeviceInfo, HidApi, HidDevice};
 use hub::core::*;
+use sha2::{Digest, Sha256};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use windows::Win32::Devices::Bluetooth::*;
 use windows::{
     core::{GUID, PCWSTR},
     Win32::{
@@ -8,6 +13,44 @@ use windows::{
         Foundation::DEVPROPKEY,
     },
 };
+fn address(key: &str) -> Option<u64> {
+    key.split(['\\', '_', '&']).find_map(|s| {
+        if s.len() == 12 {
+            u64::from_str_radix(s, 16).ok().filter(|v| *v != 0)
+        } else {
+            None
+        }
+    })
+}
+unsafe fn connected(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &str) -> bool {
+    if key.starts_with("BTHENUM") {
+        if let Some(addr) = address(key) {
+            let mut device = BLUETOOTH_DEVICE_INFO {
+                dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+                ..Default::default()
+            };
+            device.Address.Anonymous.ullLong = addr;
+            if BluetoothGetDeviceInfo(None, &mut device) == 0 {
+                return device.fConnected.as_bool();
+            }
+        }
+    }
+    let mut value = [0u8];
+    let mut kind = DEVPROPTYPE::default();
+    SetupDiGetDevicePropertyW(
+        set,
+        info,
+        &DEVPKEY_DeviceContainer_IsConnected,
+        &mut kind,
+        Some(&mut value),
+        None,
+        0,
+    )
+    .is_ok()
+        && kind == DEVPROP_TYPE_BOOLEAN
+        && value[0] != 0
+}
+
 unsafe fn bluetooth() -> windows::core::Result<Vec<Item>> {
     let set = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_ALLCLASSES)?;
     let mut out = vec![];
@@ -20,7 +63,11 @@ unsafe fn bluetooth() -> windows::core::Result<Vec<Item>> {
         pid: 2,
     };
     for i in 0.. {
-        if SetupDiEnumDeviceInfo(set, i, &mut info).is_err() {
+        if let Err(e) = SetupDiEnumDeviceInfo(set, i, &mut info) {
+            if e.code() != windows::Win32::Foundation::ERROR_NO_MORE_ITEMS.to_hresult() {
+                SetupDiDestroyDeviceInfoList(set)?;
+                return Err(e);
+            }
             break;
         }
         let mut id = [0; 512];
@@ -41,11 +88,12 @@ unsafe fn bluetooth() -> windows::core::Result<Vec<Item>> {
         {
             continue;
         }
-        let mut name = "Bluetooth".to_string();
+        let mut name = "Устройство".to_string();
         for p in [DEVPKEY_Device_FriendlyName, DEVPKEY_Device_DeviceDesc] {
             let mut data = [0u8; 512];
             if SetupDiGetDevicePropertyW(set, &info, &p, &mut kind, Some(&mut data), None, 0)
                 .is_ok()
+                && kind == DEVPROP_TYPE_STRING
             {
                 name = String::from_utf16_lossy(
                     &data
@@ -57,10 +105,12 @@ unsafe fn bluetooth() -> windows::core::Result<Vec<Item>> {
                 break;
             }
         }
+        let live = connected(set, &info, &key);
+        let name = format!("{name} · Bluetooth");
         out.push(Item(
             key,
-            format!("{name} · Bluetooth"),
-            pct[0] as i32,
+            name,
+            if live { pct[0] as i32 } else { -1 },
             false,
         ))
     }
@@ -110,8 +160,10 @@ fn compx(b: &[u8], id: u8) -> Option<i32> {
     Some(b[6] as i32)
 }
 fn wl(b: &[u8]) -> Option<i32> {
-    b.windows(8)
-        .find(|s| matches!(s[0], 0xa1 | 0xa2) && s[3..6] == [2, 0, 0x83] && s[7] <= 100)
+    b.strip_prefix(&[0])
+        .unwrap_or(b)
+        .get(..8)
+        .filter(|s| matches!(s[0], 0xa1 | 0xa2) && s[3..6] == [2, 0, 0x83] && s[7] <= 100)
         .map(|s| s[7] as i32)
 }
 fn beast(d: &HidDevice) -> Option<i32> {
@@ -148,112 +200,249 @@ fn yogo(d: &HidDevice) -> Option<i32> {
         }
     })
 }
-fn hid() -> Output {
-    let api = HidApi::new().map_err(|e| e.to_string())?;
-    let mut out = vec![];
-    let mut seq = 0;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Beast,
+    Yogo,
+    Kick,
+    Lamzu,
+    Compx,
+    Graphite,
+}
+fn model(i: &DeviceInfo) -> Option<Model> {
+    let product = i
+        .product_string()
+        .unwrap_or("")
+        .to_ascii_uppercase()
+        .replace([' ', '-'], "");
+    Some(match (i.vendor_id(), i.product_id(), i.usage_page()) {
+        (0x36a7, 0xa860, 0xffff) => Model::Beast,
+        (0x373b, _, 0xff60) if product.contains("YOGO75") && i.usage() == 0x61 => Model::Yogo,
+        (0x19f5, 0x3247, 12) if i.usage() == 1 && product.contains("KICK75") => Model::Kick,
+        (0x3554, 0xf50d | 0xf510, 0xff00..=0xffff) => Model::Lamzu,
+        (0x25a7, 0xfa7c, 0xff01) if i.interface_number() == 1 => Model::Compx,
+        (0x10d6, 0x4801, _) => Model::Graphite,
+        _ => return None,
+    })
+}
+
+// Windows assigns separate HID paths to top-level collections on the same receiver.
+fn receiver(path: &str) -> String {
+    let path = path.to_ascii_lowercase();
+    let Some((head, tail)) = path.split_once("&col") else {
+        return path;
+    };
+    let Some((col, instance)) = tail.split_once('#') else {
+        return path;
+    };
+    if col.len() != 2 || u8::from_str_radix(col, 16).is_err() {
+        return path;
+    }
+    let id = instance.split('#').next().unwrap_or_default();
+    let Some((stem, num)) = id.rsplit_once('&') else {
+        return path;
+    };
+    if num.len() != 4 || u16::from_str_radix(num, 16).is_err() {
+        return path;
+    }
+    format!("{head}#{stem}")
+}
+
+fn measure(api: &HidApi, i: &DeviceInfo, m: Model) -> Option<i32> {
+    if m == Model::Graphite {
+        return None;
+    }
+    let d = i.open_device(api).ok()?;
     let mut query = [0; 17];
     query[0] = 8;
     query[1] = 4;
     query[16] = 0x49;
-    for i in api.device_list() {
-        let product = i
-            .product_string()
-            .unwrap_or("")
-            .to_ascii_uppercase()
-            .replace([' ', '-'], "");
-        let device = || i.open_device(&api).ok();
-        let (name, level) = match (i.vendor_id(), i.product_id(), i.usage_page()) {
-            (0x36a7, 0xa860, 0xffff) => {
-                seq += 1;
-                (
-                    format!("WLmouse Beast G · USB {seq}"),
-                    device().as_ref().and_then(beast),
-                )
+    match m {
+        Model::Beast => beast(&d),
+        Model::Yogo => yogo(&d),
+        Model::Kick => listen(&d, |b| match b {
+            [3, n, 3] if *n <= 100 => Some(*n as i32),
+            [3, _, 4] => Some(-2),
+            _ => None,
+        }),
+        Model::Lamzu if has(&d, 8) && d.write(&query).ok() == Some(17) => {
+            listen(&d, |b| compx(b, 8))
+        }
+        Model::Compx => {
+            let id = receiver(&i.path().to_string_lossy());
+            let mut peers = api.device_list().filter(|j| {
+                j.vendor_id() == 0x25a7
+                    && j.product_id() == 0xfa7c
+                    && j.usage_page() == 0xff02
+                    && j.interface_number() == 1
+                    && receiver(&j.path().to_string_lossy()) == id
+            });
+            let tx = peers.next()?;
+            if peers.next().is_some() {
+                return None;
             }
-            (0x373b, _, 0xff60) if product.contains("YOGO75") && i.usage() == 0x61 => {
-                ("ATK YOGO 75 Pro".into(), device().as_ref().and_then(yogo))
+            let tx = tx.open_device(api).ok()?;
+            if !has(&tx, 8) || !has(&d, 9) {
+                return None;
             }
-            (0x19f5, 0x3247, 12) if i.usage() == 1 && product.contains("KICK75") => (
-                "NuPhy Kick75".into(),
-                device().and_then(|d| {
-                    listen(&d, |b| match b {
-                        [3, n, 3] if *n <= 100 => Some(*n as i32),
-                        [3, _, 4] => Some(-2),
-                        _ => None,
-                    })
-                }),
-            ),
-            (0x3554, 0xf50d | 0xf510, 0xff00..=0xffff) => {
-                let Some(d) = device() else { continue };
-                if !has(&d, 8) {
-                    continue;
-                }
-                (
-                    "Lamzu Atlantis".into(),
-                    if d.write(&query).ok() == Some(17) {
-                        listen(&d, |b| compx(b, 8))
-                    } else {
-                        None
-                    },
-                )
-            }
-            (0x25a7, 0xfa7c, 0xff01) if i.interface_number() == 1 => {
-                let mut peers = api.device_list().filter(|j| {
-                    j.vendor_id() == 0x25a7
-                        && j.product_id() == 0xfa7c
-                        && j.usage_page() == 0xff02
-                        && j.interface_number() == 1
-                });
-                let Some(tx) = peers.next() else { continue };
-                if peers.next().is_some() {
-                    continue;
-                }
-                let (Some(rx), Ok(tx)) = (device(), tx.open_device(&api)) else {
-                    continue;
-                };
-                if !has(&tx, 8) || !has(&rx, 9) {
-                    continue;
-                }
-                (
-                    "CompX · 2,4 ГГц".into(),
-                    if tx.send_feature_report(&query).is_ok() {
-                        listen(&rx, |b| compx(b, 9))
-                    } else {
-                        None
-                    },
-                )
-            }
-            _ => continue,
-        };
-        out.push(Item(
-            i.path().to_string_lossy().into(),
-            name,
-            level.unwrap_or(-1),
-            false,
-        ))
+            tx.send_feature_report(&query).ok()?;
+            listen(&d, |b| compx(b, 9))
+        }
+        _ => None,
     }
+}
+
+fn hid() -> Output {
+    let api = Arc::new(HidApi::new().map_err(|e| e.to_string())?);
+    let mut groups = std::collections::BTreeMap::<String, Vec<_>>::new();
+    for i in api.device_list() {
+        if let Some(m) = model(i) {
+            groups
+                .entry(receiver(&i.path().to_string_lossy()))
+                .or_default()
+                .push((i.clone(), m));
+        }
+    }
+    let mut out = vec![];
+    let (send, recv) = mpsc::channel();
+    for (path, devices) in groups {
+        let m = devices[0].1;
+        let hash = format!("{:x}", Sha256::digest(path.as_bytes()));
+        let id = &hash[..5];
+        let title = match m {
+            Model::Beast => format!("WLmouse Beast G · USB {id}"),
+            Model::Yogo => "ATK YOGO 75 Pro · HID".into(),
+            Model::Kick => "NuPhy Kick75 · QMK".into(),
+            Model::Lamzu => "Lamzu Atlantis OG V2 PRO · HID".into(),
+            Model::Compx => format!("CompX · 2,4 ГГц {id}"),
+            Model::Graphite => "IO Graphite 2 FE · не поддерживается".into(),
+        };
+        let index = out.len();
+        out.push(Item(format!("hid:{hash}"), title, -1, false));
+        if m == Model::Graphite {
+            continue;
+        }
+        let api = api.clone();
+        let send = send.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let result = devices.iter().find_map(|(i, m)| measure(&api, i, *m));
+                let _ = send.send((index, result));
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    drop(send);
+    // A blocked feature report must not hold up the other receivers. The worker
+    // process exits after one scan, closing outstanding handles.
+    collect_readings(
+        &mut out,
+        &recv,
+        Instant::now() + Duration::from_millis(1300),
+    );
     Ok(out)
 }
-fn main() {
-    worker(|_| {
-        let bt = std::thread::spawn(|| unsafe { bluetooth() });
-        let usb = hid();
-        let radio = bt.join().map_err(|_| "Bluetooth")?;
-        match (usb, radio) {
-            (Ok(mut a), Ok(b)) => {
-                a.extend(b);
-                Ok(a)
+
+fn collect_readings(
+    out: &mut [Item],
+    recv: &mpsc::Receiver<(usize, Option<i32>)>,
+    deadline: Instant,
+) {
+    while let Ok((index, result)) =
+        recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        out[index].2 = result.unwrap_or(-1)
+    }
+}
+
+fn scan() -> Output {
+    let (send, recv) = mpsc::channel();
+    for reader in [hid as fn() -> Output, || unsafe {
+        bluetooth().map_err(|e| e.to_string())
+    }] {
+        let tx = send.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(reader());
+        });
+    }
+    drop(send);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut rows = vec![];
+    let mut errors = vec![];
+    for _ in 0..2 {
+        match recv.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(items)) => rows.extend(items),
+            Ok(Err(e)) => errors.push(e),
+            Err(_) => {
+                errors.push("Источник заряда не ответил".into());
+                break;
             }
-            (Ok(a), Err(_)) | (Err(_), Ok(a)) if !a.is_empty() => Ok(a),
-            (Err(e), _) => Err(e),
-            (_, Err(e)) => Err(e.to_string()),
         }
-    })
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Err(e) = history::update(&mut rows) {
+        eprintln!("История заряда: {e}");
+        errors.push(e);
+    }
+    if rows.is_empty() && !errors.is_empty() {
+        return Err(errors.join(" · "));
+    }
+    Ok(rows)
+}
+
+fn main() {
+    worker(|_| scan())
 }
 #[test]
 fn validate() {
     assert_eq!(wl(&[0, 0xa1, 0, 0, 2, 0, 0x83, 0, 67]), Some(67));
     assert_eq!(wl(&[0xa1, 0, 0, 2, 0, 0x83, 0, 255]), None);
+    assert_eq!(wl(&[1, 0xa1, 0, 0, 2, 0, 0x83, 0, 67]), None);
     assert_eq!(compx(&[0; 17], 9), None);
+    let mut packet = [0u8; 17];
+    packet[0] = 9;
+    packet[1] = 4;
+    packet[6] = 35;
+    packet[16] = 0x55 - 9 - 4 - 35;
+    assert_eq!(compx(&packet, 9), Some(35));
+    packet[6] = 34;
+    assert_eq!(compx(&packet, 9), None);
+}
+#[test]
+fn distinct_receivers_share_only_their_own_collections() {
+    let rx = receiver(r"hid#vid_25a7&pid_fa7c&mi_01&col01#7&abcd&0&0000#{guid}");
+    assert_eq!(
+        rx,
+        receiver(r"HID#VID_25A7&PID_FA7C&MI_01&COL02#7&abcd&0&0001#{guid}")
+    );
+    assert_ne!(
+        rx,
+        receiver(r"hid#vid_25a7&pid_fa7c&mi_01&col01#7&abce&0&0000#{guid}")
+    );
+}
+#[test]
+fn bluetooth_instance() {
+    assert_eq!(
+        address(r"BTHENUM\DEV_AABBCCDDEEFF\7&fa&0"),
+        Some(0xaabbccddeeff)
+    );
+    assert_eq!(address(r"BTHENUM\DEV_000000000000\7&fa&0"), None);
+}
+
+#[test]
+fn silent_receiver_does_not_discard_successful_readings() {
+    let (sender, receiver) = mpsc::channel();
+    let mut rows = [
+        Item("a".into(), "A".into(), -1, false),
+        Item("b".into(), "B".into(), -1, false),
+    ];
+    sender.send((1, Some(64))).unwrap();
+    // A keeps its sender open but returns nothing before the deadline.
+    collect_readings(
+        &mut rows,
+        &receiver,
+        Instant::now() + Duration::from_millis(10),
+    );
+    assert_eq!((rows[0].2, rows[1].2), (-1, 64));
+    sender.send((0, Some(25))).unwrap();
+    assert_eq!(rows[0].2, -1);
 }

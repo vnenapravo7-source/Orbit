@@ -9,6 +9,24 @@ use windows::{
 };
 thread_local! {static ROOT:std::cell::RefCell<Option<slint::Weak<crate::Hub>>>=const{std::cell::RefCell::new(None)};}
 unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_APP + 1 {
+        let page = match wp.0 {
+            1 => "audio",
+            2 => "battery",
+            3 => "brightness",
+            _ => return LRESULT(0),
+        };
+        ROOT.with(|r| {
+            if let Some(weak) = r.borrow().as_ref() {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let _ = ui.show();
+                    ui.window().set_minimized(false);
+                    ui.invoke_nav(page.into());
+                });
+            }
+        });
+        return LRESULT(0);
+    }
     if msg == WM_HOTKEY && wp.0 == 1 {
         ROOT.with(|r| {
             if let Some(ui) = r.borrow().as_ref().and_then(|v| v.upgrade()) {
@@ -24,8 +42,12 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = menu(h, &ui);
                     return;
                 }
-                let _ = ui.show();
-                ui.window().set_minimized(false);
+                if wp.0 == 1 {
+                    ui.invoke_action("panel".into(), "".into(), 0);
+                } else {
+                    let _ = ui.show();
+                    ui.window().set_minimized(false);
+                }
             }
         });
         return LRESULT(0);
@@ -43,7 +65,7 @@ impl Drop for Tray {
 }
 pub fn existing() -> bool {
     unsafe {
-        if let Ok(h) = FindWindowW(w!("OrbitHub_Tray_v1"), None) {
+        if let Ok(h) = FindWindowW(w!("OrbitHub_Tray_v03"), None) {
             return PostMessageW(Some(h), WM_APP, WPARAM(0), LPARAM(WM_LBUTTONUP as isize)).is_ok();
         }
         false
@@ -55,7 +77,7 @@ pub fn tray(ui: &crate::Hub, state: App) -> windows::core::Result<Tray> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(handler),
             hInstance: instance,
-            lpszClassName: w!("OrbitHub_Tray_v1"),
+            lpszClassName: w!("OrbitHub_Tray_v03"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -219,7 +241,7 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
     unsafe {
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: FindWindowW(w!("OrbitHub_Tray_v1"), None)?,
+            hWnd: FindWindowW(w!("OrbitHub_Tray_v03"), None)?,
             uID: 1,
             uFlags: NIF_INFO,
             dwInfoFlags: NIIF_WARNING,
@@ -242,7 +264,7 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
 pub fn audio_hotkey(enabled: bool) -> windows::core::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
-        let h = FindWindowW(w!("OrbitHub_Tray_v1"), None)?;
+        let h = FindWindowW(w!("OrbitHub_Tray_v03"), None)?;
         if enabled {
             RegisterHotKey(
                 Some(h),
@@ -253,5 +275,60 @@ pub fn audio_hotkey(enabled: bool) -> windows::core::Result<()> {
         } else {
             UnregisterHotKey(Some(h), 1)
         }
+    }
+}
+
+pub fn old_version() -> bool {
+    unsafe { FindWindowW(w!("OrbitHub_Tray_v1"), None).is_ok() }
+}
+
+// Some drivers repeatedly wake the event loop with no window events.
+// Back off only after a burst of empty wakes, and never past a timer deadline.
+use slint::winit_030::{winit, CustomApplicationHandler, EventResult};
+#[derive(Default)]
+pub struct IdleGuard(u8);
+impl CustomApplicationHandler for IdleGuard {
+    fn window_event(
+        &mut self,
+        _: &winit::event_loop::ActiveEventLoop,
+        _: winit::window::WindowId,
+        _: Option<&winit::window::Window>,
+        _: Option<&slint::Window>,
+        _: &winit::event::WindowEvent,
+    ) -> EventResult {
+        self.0 = 0;
+        EventResult::Propagate
+    }
+    fn new_events(
+        &mut self,
+        _: &winit::event_loop::ActiveEventLoop,
+        cause: winit::event::StartCause,
+    ) -> EventResult {
+        use std::time::{Duration, Instant};
+        if let winit::event::StartCause::WaitCancelled {
+            start,
+            requested_resume,
+        } = cause
+        {
+            let budget = requested_resume.map_or(Duration::from_millis(25), |at| {
+                at.saturating_duration_since(Instant::now())
+            });
+            if start.elapsed() < Duration::from_millis(1) && !budget.is_zero() {
+                self.0 = self.0.saturating_add(1);
+                if self.0 > 4 {
+                    unsafe {
+                        let _ = MsgWaitForMultipleObjectsEx(
+                            None,
+                            budget.as_millis().clamp(1, 25) as u32,
+                            QS_ALLINPUT,
+                            MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS(0),
+                        );
+                    }
+                }
+                return EventResult::Propagate;
+            }
+        }
+        self.0 = 0;
+        EventResult::Propagate
     }
 }

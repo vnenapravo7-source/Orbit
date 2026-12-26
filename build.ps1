@@ -13,7 +13,8 @@ try {
         "/reference:$path"
     }
     function Build-ManagedModule($kind, $outFile, $sources) {
-        & $compiler /nologo /noconfig /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources
+        $defines = if ($outFile -like "*preview.exe") { "/define:PREVIEW" } else { "/define:ORBIT" }
+        & $compiler /nologo /noconfig $defines /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources
         if ($LASTEXITCODE) { throw "Compilation failed for $outFile" }
     }
     New-Item -ItemType Directory -Force dist\packages | Out-Null
@@ -28,6 +29,20 @@ try {
         Build-ManagedModule winexe "dist\packages\$id.exe" @('modules\Common.cs',$file.FullName)
         $ids += $id
     }
+    New-Item -ItemType Directory -Force dist\compressed | Out-Null
+    $sizes = foreach ($id in ($ids | Sort-Object)) {
+        $path = "dist\compressed\$id.exe.gz"
+        $src = [IO.File]::OpenRead((Resolve-Path "dist\packages\$id.exe").Path)
+        try {
+            $out = [IO.File]::Create((Join-Path $PWD $path))
+            try {
+                $gz = [IO.Compression.GZipStream]::new($out, [IO.Compression.CompressionLevel]::Optimal)
+                try { $src.CopyTo($gz) } finally { $gz.Dispose() }
+            } finally { $out.Dispose() }
+        } finally { $src.Dispose() }
+        "$id $((Get-Item $path).Length)"
+    }
+    Set-Content -Path packages.sizes -Value $sizes -Encoding Ascii
     $manifest = foreach ($id in ($ids | Sort-Object)) {
         $hash = (Get-FileHash "dist\packages\$id.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $id.exe"
@@ -36,8 +51,11 @@ try {
     cargo build --locked --target $target --target-dir target --release --bin hub
     if ($LASTEXITCODE) { throw 'Orbit build failed' }
     Copy-Item "$bin\hub.exe" dist\Orbit.exe
+    cargo build --locked --target $target --target-dir target --release --features offline --bin hub
+    if ($LASTEXITCODE) { throw 'Offline build failed' }
+    Copy-Item "$bin\hub.exe" dist\Orbit-Full.exe
     if ($Test) {
-        cargo test --locked --target $target --target-dir target --release
+        cargo test --locked --features offline --target $target --target-dir target --release
         if ($LASTEXITCODE) { throw 'Native checks failed' }
         Build-ManagedModule exe 'target\Checks.exe' @('tests\Modules.cs')
         & .\target\Checks.exe
