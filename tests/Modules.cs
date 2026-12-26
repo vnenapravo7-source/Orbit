@@ -59,6 +59,13 @@ class Checks {
             CheckUtilities(dir);
             var p=Path.Combine(dir,"sample.png");
             using(var bmp=new Bitmap(24,16))bmp.Save(p,System.Drawing.Imaging.ImageFormat.Png);
+            var export=Path.Combine(dir,"capture.png");
+            var pixels=File.ReadAllBytes(p);
+            Call("capture","WritePng",pixels,export);
+            try{Call("capture","WritePng",new byte[]{0},export);throw new Exception("overwrite capture");}
+            catch(TargetInvocationException ex){Check(ex.InnerException is IOException &&
+                Directory.GetFiles(dir,"*.part").Length==0 && File.ReadAllBytes(export).Length==pixels.Length,
+                "capture atomic PNG without overwrite");}
             using(var view=(Bitmap)Call("preview","Read",p))Check(view.Height==16,"preview PNG");
             Call("convert","ConvertFiles",new[]{p},"JPG");
             using(var jpg=Image.FromFile(Path.ChangeExtension(p,"orbit.jpg")))Check(jpg.Width==24,"convert JPEG");

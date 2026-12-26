@@ -17,7 +17,7 @@ class Tool : Orbit
     }
     protected override void StartModule()
     {
-        Text = "Orbit · Перетащите на формат";
+        Text = "sTools · Перетащите на формат";
         TopMost = true;
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
         StartPosition = FormStartPosition.Manual;

@@ -66,7 +66,7 @@ sealed class VoiceInput : Stream
         var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(data);
         object rows;
         if (result == null || !result.TryGetValue("Ok", out rows) || !(rows is System.Collections.IEnumerable))
-            throw new IOException("Не удалось получить список входов Orbit.");
+            throw new IOException("Не удалось получить список входов sTools.");
         var inputs = new List<Endpoint>();
         foreach (var row in ((System.Collections.IEnumerable)rows).OfType<System.Collections.IList>())
         {
@@ -74,7 +74,7 @@ sealed class VoiceInput : Stream
             var id = row[0] as string;
             if (id == null || !id.StartsWith("in:", StringComparison.Ordinal) || id.Length <= 3 ||
                 id.Contains('"') || id.EndsWith("\\") || id.Any(Char.IsControl)) continue;
-            inputs.Add(new Endpoint { Id = id, Name = "Orbit · " + row[1] });
+            inputs.Add(new Endpoint { Id = id, Name = "sTools · " + row[1] });
         }
         return inputs.ToArray();
     }
@@ -146,7 +146,7 @@ class Tool : Orbit
         ForeColor = Ink, ScrollBars = ScrollBars.Vertical };
     readonly Label status = new Label { Dock = DockStyle.Top, Height = 60 };
     readonly CheckBox hold = new CheckBox { Text = "Удерживать Ctrl + Alt + D для записи", Dock = DockStyle.Top, Height = 38 };
-    readonly NotifyIcon indicator = new NotifyIcon { Icon = SystemIcons.Information, Text = "Orbit · идёт запись · Ctrl + Alt + X отменяет" };
+    readonly NotifyIcon indicator = new NotifyIcon { Icon = SystemIcons.Information, Text = "sTools · идёт запись · Ctrl + Alt + X отменяет" };
     readonly ComboBox inputs = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
         ForeColor = Ink, BackColor = Surface };
     readonly NumericUpDown noise = new NumericUpDown { Minimum = 0, Maximum = 100, Value = 50, Width = 75,
@@ -216,7 +216,7 @@ class Tool : Orbit
         if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ORBIT_AUDIO")))
         {
             var processing = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40 };
-            processing.Controls.Add(new Label { Text = "Шумоподавление Orbit, %", AutoSize = true, Anchor = AnchorStyles.Left });
+            processing.Controls.Add(new Label { Text = "Шумоподавление sTools, %", AutoSize = true, Anchor = AnchorStyles.Left });
             processing.Controls.Add(noise);
             Controls.Add(processing);
             LoadInputs();
@@ -324,7 +324,7 @@ class Tool : Orbit
                 if (cancelled || e.Cancelled) { text.Clear(); status.Text = "Запись отменена."; return; }
                 if (failed)
                 {
-                    status.Text = "Аудиопоток Orbit прерван. Проверьте микрофон и разрешения Windows.";
+                    status.Text = "Аудиопоток sTools прерван. Проверьте микрофон и разрешения Windows.";
                     Reveal();
                     return;
                 }

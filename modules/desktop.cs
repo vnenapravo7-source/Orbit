@@ -22,10 +22,10 @@ class Tool : Orbit
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
     void Device(string label, int id)
     {
-        Add("Orbit · " + label, delegate {
-            var h = FindWindow("OrbitHub_Tray_v03", null);
+        Add("sTools · " + label, delegate {
+            var h = FindWindow("sTools_Tray_v031", null);
             if (h == IntPtr.Zero || !PostMessage(h, 0x8001, new IntPtr(id), IntPtr.Zero))
-                Warn("Окно Orbit недоступно");
+                Warn("Окно sTools недоступно");
         });
     }
     delegate bool Visit(IntPtr hwnd, IntPtr data);
@@ -46,7 +46,7 @@ class Tool : Orbit
         FormBorderStyle = FormBorderStyle.None;
         TopMost = true;
         ShowInTaskbar = false;
-        Text = "Orbit · Окна";
+        Text = "sTools · Окна";
         StartPosition = FormStartPosition.Manual;
         KeyPreview = true;
         KeyDown += (s, e) => {
@@ -153,7 +153,7 @@ class Tool : Orbit
             System.Threading.EventWaitHandle signal;
             if (!System.Threading.EventWaitHandle.TryOpenExisting(IpcPrefix + module, out signal)) continue;
             signal.Dispose();
-            Add("Orbit · " + module, delegate {
+            Add("sTools · " + module, delegate {
                 using (var open = System.Threading.EventWaitHandle.OpenExisting(IpcPrefix + module)) open.Set();
             });
         }

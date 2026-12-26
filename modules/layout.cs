@@ -21,7 +21,7 @@ class Tool : Orbit
     protected override void StartModule()
     {
         Hotkey(Keys.L, Fix);
-        Text = "Orbit · Раскладка выделения   Ctrl + Alt + L";
+        Text = "sTools · Раскладка выделения   Ctrl + Alt + L";
         Padding = new Padding(12);
         var input = new TextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical,
                                   ForeColor = Ink, BackColor = Surface, MaxLength = 32000 };

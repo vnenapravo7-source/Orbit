@@ -23,6 +23,7 @@ class Tool : Orbit
     {
         Hotkey(Keys.S, RegionShot);
         Hotkey(Keys.F, delegate { Take(SystemInformation.VirtualScreen); });
+        Hotkey(Keys.M, delegate { Take(Screen.FromPoint(Cursor.Position).Bounds); });
         Hotkey(Keys.W, delegate {
             RECT r;
             var target = GetForegroundWindow();
@@ -45,31 +46,72 @@ class Tool : Orbit
             using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(box.Left, box.Top, 0, 0, box.Size);
         }
         catch { bmp.Dispose(); throw; }
-        Save(bmp);
+        Edit(bmp);
+    }
+    void Edit(Bitmap image)
+    {
+        busy=true;
+        try
+        {
+            var bounds=Screen.FromPoint(Cursor.Position).WorkingArea;
+            using (image)
+            using (var editor=new ShotEditor(image,bounds,Surface.GetBrightness()<.5))
+            {
+                if (editor.ShowDialog()!=DialogResult.OK) return;
+                Save(editor.Result,editor.SaveFile);
+            }
+        }
+        finally { busy=false; }
+    }
+    static void CopyResult(Bitmap image, byte[] png)
+    {
+        // The Windows clipboard also needs CF_BITMAP for apps that ignore PNG.
+        var data=new DataObject();
+        if (Environment.OSVersion.Platform==PlatformID.Win32NT)
+            data.SetImage(image);
+        else
+            data.SetData("image/png",false,png);
+        data.SetData("PNG",false,new MemoryStream(png,false));
+        Clipboard.SetDataObject(data,true,5,50);
     }
     bool saving;
-    static void WritePng(Bitmap image, string path)
+    static void WritePng(byte[] png, string path)
     {
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
             using (var stream = File.Open(temporary, FileMode.CreateNew, FileAccess.Write))
-                image.Save(stream, ImageFormat.Png);
+                stream.Write(png,0,png.Length);
             File.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    async void Save(Bitmap image)
+    async void Save(Bitmap image, bool saveFile)
     {
         saving = true;
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Orbit");
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "sTools");
             string file = Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff") + ".png");
-            await Task.Run(() => { Directory.CreateDirectory(dir); WritePng(image, file); });
+            byte[] png = await Task.Run(() => {
+                using (var stream = new MemoryStream())
+                {
+                    image.Save(stream, ImageFormat.Png);
+                    var bytes = stream.ToArray();
+                    if (saveFile)
+                    {
+                        Directory.CreateDirectory(dir);
+                        WritePng(bytes, file);
+                    }
+                    return bytes;
+                }
+            });
             if (IsDisposed) return;
-            try { Clipboard.SetImage(image); }
-            catch (ExternalException ex) { Warn("PNG сохранён в " + file + ". Буфер недоступен. " + ex.Message); }
+            try { CopyResult(image,png); }
+            catch (ExternalException ex)
+            {
+                Warn((saveFile ? "PNG сохранён в " + file + ". " : "") + "Буфер недоступен. " + ex.Message);
+            }
         }
         catch (Exception ex) { if (!IsDisposed) Warn(ex.Message); }
         finally { image.Dispose(); saving = false; }
@@ -89,8 +131,9 @@ class Tool : Orbit
         try
         {
             var screen = SystemInformation.VirtualScreen;
+            Bitmap selection=null;
             using (var bmp = new Bitmap(screen.Width, screen.Height, PixelFormat.Format24bppRgb)) using (
-                var overlay = new Overlay { Text = "Orbit", FormBorderStyle = FormBorderStyle.None,
+                var overlay = new Overlay { Text = "sTools", FormBorderStyle = FormBorderStyle.None,
                                          StartPosition = FormStartPosition.Manual, Bounds = screen, TopMost = true,
                                          Cursor = Cursors.Cross, BackgroundImage = bmp,
                                          BackgroundImageLayout = ImageLayout.None, KeyPreview = true })
@@ -149,8 +192,9 @@ class Tool : Orbit
                         overlay.Close();
                 };
                 if (overlay.ShowDialog() == DialogResult.OK)
-                    Save(bmp.Clone(box, bmp.PixelFormat));
+                    selection=bmp.Clone(box, bmp.PixelFormat);
             }
+            if (selection!=null) Edit(selection);
         }
         finally
         {

@@ -17,7 +17,7 @@ class Tool : Orbit
     readonly TreeView tree = new TreeView { Dock = DockStyle.Fill, HideSelection = false, ForeColor = Ink, BackColor = Surface };
     readonly Label status = new Label { Dock = DockStyle.Top, Height = 56 };
     readonly FlowLayoutPanel commands = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 60 };
-    readonly NotifyIcon tray = new NotifyIcon { Text = "Orbit · Умный дом", Icon = SystemIcons.Application };
+    readonly NotifyIcon tray = new NotifyIcon { Text = "sTools · Умный дом", Icon = SystemIcons.Application };
     Button connect, enable, disable, run;
     TreeNode scenarios;
     HttpWebRequest pending;

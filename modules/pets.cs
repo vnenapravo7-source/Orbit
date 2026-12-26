@@ -402,7 +402,7 @@ class Tool : Orbit
 
     protected override void StartModule()
     {
-        Text = "Питомцы · Orbit";
+        Text = "Питомцы · sTools";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;

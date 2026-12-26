@@ -116,7 +116,7 @@ class Tool : Orbit
     }
     protected override void StartModule()
     {
-        Text = "Orbit · ASCII-обои";
+        Text = "sTools · ASCII-обои";
         Size = new Size(840, 560);
         MinimumSize = new Size(580, 420);
         Padding = new Padding(14);
@@ -217,7 +217,7 @@ class Tool : Orbit
     }
     void Import()
     {
-        using (var picker = new OpenFileDialog { Filter = "Сцена Orbit|*.json" })
+        using (var picker = new OpenFileDialog { Filter = "Сцена sTools|*.json" })
         {
             if (picker.ShowDialog(this) != DialogResult.OK) return;
             var scene = json.Deserialize<Scene>(Read(picker.FileName));
@@ -228,7 +228,7 @@ class Tool : Orbit
     }
     void Export()
     {
-        using (var picker = new SaveFileDialog { Filter = "Сцена Orbit|*.json" })
+        using (var picker = new SaveFileDialog { Filter = "Сцена sTools|*.json" })
             if (picker.ShowDialog(this) == DialogResult.OK) File.WriteAllText(picker.FileName, json.Serialize(Draft()));
     }
     void Apply()

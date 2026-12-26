@@ -45,7 +45,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "capture",
         "Снимки экрана",
-        "Ctrl + Alt + S / W / F · область, окно, экран",
+        "Область, окно, экран и редактор снимков",
         "ShareX",
     ),
     Module(

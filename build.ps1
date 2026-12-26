@@ -26,7 +26,9 @@ try {
     foreach ($id in $ids) { Copy-Item "$bin\$id.exe" dist\packages }
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
-        Build-ManagedModule winexe "dist\packages\$id.exe" @('modules\Common.cs',$file.FullName)
+        $sources = @('modules\Common.cs',$file.FullName)
+        if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
+        Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         $ids += $id
     }
     New-Item -ItemType Directory -Force dist\compressed | Out-Null
@@ -50,16 +52,19 @@ try {
     Set-Content -Path packages.sha256 -Value $manifest -Encoding Ascii
     cargo build --locked --target $target --target-dir target --release --bin hub
     if ($LASTEXITCODE) { throw 'Orbit build failed' }
-    Copy-Item "$bin\hub.exe" dist\Orbit.exe
+    Copy-Item "$bin\hub.exe" dist\sTools.exe
     cargo build --locked --target $target --target-dir target --release --features offline --bin hub
     if ($LASTEXITCODE) { throw 'Offline build failed' }
-    Copy-Item "$bin\hub.exe" dist\Orbit-Full.exe
+    Copy-Item "$bin\hub.exe" dist\sTools-Full.exe
     if ($Test) {
         cargo test --locked --features offline --target $target --target-dir target --release
         if ($LASTEXITCODE) { throw 'Native checks failed' }
         Build-ManagedModule exe 'target\Checks.exe' @('tests\Modules.cs')
         & .\target\Checks.exe
         if ($LASTEXITCODE) { throw 'Managed checks failed' }
+        Build-ManagedModule exe 'target\CaptureChecks.exe' @('tests\Capture.cs','modules\capture\Document.cs','modules\capture\Editor.cs')
+        & .\target\CaptureChecks.exe
+        if ($LASTEXITCODE) { throw 'Capture checks failed' }
     }
 } finally {
     Pop-Location

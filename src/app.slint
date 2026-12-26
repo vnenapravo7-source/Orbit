@@ -74,7 +74,7 @@ component Icon inherits Soft {
  }
 }
 export component Hub inherits Window {
- title:"Orbit 0.3";background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
+ title:"sTools 0.3.1";icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
  in property<[Card]> cards;
  in property<[Device]> devices;
  in-out property<string> page;
@@ -115,9 +115,8 @@ export component Hub inherits Window {
  Soft{width:196px;border-radius:29px;
  VerticalLayout{padding:20px;spacing:18px;
  HorizontalLayout{height:60px;spacing:12px;
- Rectangle{y:13px;width:34px;height:34px;border-radius:17px;border-width:4px;border-color:Theme.ink;
- Rectangle{x:22px;y:0px;width:11px;height:11px;border-radius:6px;background:Theme.accent;}}
- Txt{text:"Orbit";font-size:29px;font-weight:800;horizontal-stretch:1;}}
+ Image{y:8px;width:44px;height:44px;source:@image-url("../assets/stools.svg");}
+ Txt{text:"sTools";font-size:27px;font-weight:800;horizontal-stretch:1;}}
  Btn{label:"Каталог";selected:root.page=="";hit=>{root.nav("");}}
  Btn{label:"Включены  ·  "+root.count;selected:root.page=="active";hit=>{root.nav("active");}}
  Rectangle{height:1px;background:Theme.low;}
@@ -231,13 +230,13 @@ export component Hub inherits Window {
   Btn{label:"К мониторам";hit=>{root.nav("brightness");}}
   Rectangle{vertical-stretch:1;}
  }
- if root.page=="audio" || root.page=="brightness" ||root.page=="battery":VerticalLayout{spacing:14px;
+ if root.page=="audio" || root.page=="brightness" ||root.page=="battery":VerticalLayout{spacing:10px;
  if root.page=="brightness":HorizontalLayout{height:46px;spacing:16px;
   Btn{label:root.sync ? "Связаны все экраны" : "Связать все экраны";selected:root.sync;hit=>{root.action("sync","",0);}}
   Btn{label:"Панель трея";hit=>{root.action("panel","",0);}}
  }
- if root.page=="audio":Soft{height:138px;
- VerticalLayout{padding:18px;spacing:8px;
+ if root.page=="audio":Soft{height:124px;
+ VerticalLayout{padding:10px;spacing:3px;
  HorizontalLayout{spacing:16px;
  Txt{text:"Автогромкость";font-size:20px;font-weight:700;horizontal-stretch:1;}
  Btn{label:root.guarded ? "Остановить" : "Включить";primary:!root.guarded;selected:root.guarded;width:136px;hit=>{root.action("guard","",0);}}
@@ -250,14 +249,14 @@ export component Hub inherits Window {
  if root.page=="audio":HorizontalLayout{spacing:16px;height:46px;
  Btn{label:"Устройства";selected:!root.mixer;hit=>{root.mixer=false;}}
  Btn{label:"Микшер";selected:root.mixer;hit=>{root.mixer=true;}}
- Btn{label:"Настройки Windows";hit=>{root.action("sound","",0);}}}
+ Btn{label:"Звуки Windows";hit=>{root.action("sound","",0);}}}
  if root.devices.length==0:VerticalLayout{alignment:center;spacing:16px;
   Txt{text:root.status;horizontal-alignment:center;wrap:word-wrap;font-size:17px;height:60px;}
   Btn{label:"Проверить ещё раз";hit=>{root.action("refresh","",0);}}
  }
- if root.devices.length!=0:ListView{for d in root.devices:Rectangle{height:root.page=="audio" && root.mixer!=d.session ? 0px : 99px;clip:true;
- Soft{x:9px;y:7px;width:parent.width - 24px;height:80px;
- HorizontalLayout{padding:15px;spacing:14px;
+ if root.devices.length!=0:ListView{for d in root.devices:Rectangle{height:root.page=="audio" && root.mixer!=d.session ? 0px : 81px;clip:true;
+ Soft{x:9px;y:7px;width:parent.width - 24px;height:65px;
+ HorizontalLayout{padding:8px;spacing:12px;
  VerticalLayout{horizontal-stretch:1;
  Txt{text:d.title;font-weight:600;font-size:15px;}
  if root.page!="battery" && d.level>=0:Rail{value:d.level;set(v)=>{root.action("set",d.key,v);}}
@@ -273,7 +272,7 @@ export component Hub inherits Window {
 }
 
 export component BrightPanel inherits Window {
-    title:"Orbit · Яркость";no-frame:true;always-on-top:true;
+    title:"sTools · Яркость";no-frame:true;always-on-top:true;
     in property<bool> night;
     in property<[Device]> screens;
     in property<string> message;
@@ -313,7 +312,7 @@ export component BrightPanel inherits Window {
         HorizontalLayout{height:26px;spacing:15px;
             Text{text:root.sync ? "Связаны" : "Связать все";color:root.sync ? root.orange : root.muted;font-size:13px;vertical-alignment:center;
                 TouchArea{mouse-cursor:pointer;clicked=>{root.toggle-sync();}}}
-            Text{text:"Открыть Orbit";color:root.fg;horizontal-alignment:right;vertical-alignment:center;font-size:13px;
+            Text{text:"Открыть sTools";color:root.fg;horizontal-alignment:right;vertical-alignment:center;font-size:13px;
                 TouchArea{mouse-cursor:pointer;clicked=>{root.open-app();}}}
             Text{text:"×";width:24px;color:root.muted;font-size:21px;vertical-alignment:center;horizontal-alignment:center;
                 TouchArea{mouse-cursor:pointer;clicked=>{root.close-panel();}}}

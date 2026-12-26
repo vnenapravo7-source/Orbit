@@ -90,7 +90,7 @@ impl Recording {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis();
-        let path = dir.join(format!("Orbit-{t}.wav"));
+        let path = dir.join(format!("sTools-{t}.wav"));
         let mut file = File::create_new(&path)?;
         file.write_all(&[0; 44])?;
         println!("Запись с микрофона · {}", path.display());

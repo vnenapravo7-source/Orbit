@@ -65,7 +65,7 @@ impl Drop for Tray {
 }
 pub fn existing() -> bool {
     unsafe {
-        if let Ok(h) = FindWindowW(w!("OrbitHub_Tray_v03"), None) {
+        if let Ok(h) = FindWindowW(w!("sTools_Tray_v031"), None) {
             return PostMessageW(Some(h), WM_APP, WPARAM(0), LPARAM(WM_LBUTTONUP as isize)).is_ok();
         }
         false
@@ -77,17 +77,21 @@ pub fn tray(ui: &crate::Hub, state: App) -> windows::core::Result<Tray> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(handler),
             hInstance: instance,
-            lpszClassName: w!("OrbitHub_Tray_v03"),
+            lpszClassName: w!("sTools_Tray_v031"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_win32());
         }
-        let icon = LoadIconW(None, IDI_APPLICATION)?;
+        let icon = LoadIconW(
+            Some(instance),
+            windows::core::PCWSTR(std::ptr::without_provenance(1)),
+        )
+        .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class.lpszClassName,
-            w!("Orbit Tray"),
+            w!("sTools Tray"),
             WS_POPUP,
             0,
             0,
@@ -107,7 +111,7 @@ pub fn tray(ui: &crate::Hub, state: App) -> windows::core::Result<Tray> {
             hIcon: icon,
             ..Default::default()
         };
-        for (i, c) in "Orbit".encode_utf16().enumerate() {
+        for (i, c) in "sTools".encode_utf16().enumerate() {
             data.szTip[i] = c
         }
         let tray = Tray(data);
@@ -126,8 +130,8 @@ pub fn settings() {
         ShellExecuteW(
             None,
             w!("open"),
-            w!("ms-settings:sound"),
-            None,
+            w!("control.exe"),
+            w!("mmsys.cpl,,2"),
             None,
             SW_SHOW,
         );
@@ -137,7 +141,7 @@ type App = std::rc::Rc<std::cell::RefCell<crate::State>>;
 thread_local! {static APP:std::cell::RefCell<Option<App>>=const{std::cell::RefCell::new(None)};}
 unsafe fn menu(hwnd: HWND, ui: &crate::Hub) -> windows::core::Result<()> {
     use windows::core::HSTRING;
-    let mut buttons = vec![("Открыть Orbit".to_string(), "open".to_string(), 0)];
+    let mut buttons = vec![("Открыть sTools".to_string(), "open".to_string(), 0)];
     APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             let Ok(state) = app.try_borrow() else { return };
@@ -241,7 +245,7 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
     unsafe {
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: FindWindowW(w!("OrbitHub_Tray_v03"), None)?,
+            hWnd: FindWindowW(w!("sTools_Tray_v031"), None)?,
             uID: 1,
             uFlags: NIF_INFO,
             dwInfoFlags: NIIF_WARNING,
@@ -250,7 +254,7 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
         for (dst, ch) in data
             .szInfoTitle
             .iter_mut()
-            .zip("Orbit · Низкий заряд".encode_utf16())
+            .zip("sTools · Низкий заряд".encode_utf16())
         {
             *dst = ch;
         }
@@ -264,7 +268,7 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
 pub fn audio_hotkey(enabled: bool) -> windows::core::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
-        let h = FindWindowW(w!("OrbitHub_Tray_v03"), None)?;
+        let h = FindWindowW(w!("sTools_Tray_v031"), None)?;
         if enabled {
             RegisterHotKey(
                 Some(h),
@@ -279,7 +283,10 @@ pub fn audio_hotkey(enabled: bool) -> windows::core::Result<()> {
 }
 
 pub fn old_version() -> bool {
-    unsafe { FindWindowW(w!("OrbitHub_Tray_v1"), None).is_ok() }
+    unsafe {
+        FindWindowW(w!("OrbitHub_Tray_v1"), None).is_ok()
+            || FindWindowW(w!("OrbitHub_Tray_v03"), None).is_ok()
+    }
 }
 
 // Some drivers repeatedly wake the event loop with no window events.

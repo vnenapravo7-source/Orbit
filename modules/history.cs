@@ -88,7 +88,7 @@ class Tool : Orbit
     }
     readonly CheckBox alerts = new CheckBox { AutoSize = true, Text = "Микрофон и камера · уведомлять", Margin = new Padding(6,12,6,0) };
     readonly Label devices = new Label { Dock = DockStyle.Top, Height = 30, AutoEllipsis = true };
-    readonly NotifyIcon icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "Orbit · Доступ к устройствам" };
+    readonly NotifyIcon icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "sTools · Доступ к устройствам" };
     CameraActivity camera;
     HashSet<int> micUsers = new HashSet<int>(), cameraUsers = new HashSet<int>();
     string micState, cameraState;
@@ -287,7 +287,7 @@ class Tool : Orbit
     }
     void ClearHistory()
     {
-        if (MessageBox.Show("Удалить локальную историю приложений?", "Orbit", MessageBoxButtons.YesNo,
+        if (MessageBox.Show("Удалить локальную историю приложений?", "sTools", MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         version++;
         loading = false;

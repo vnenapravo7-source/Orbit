@@ -181,7 +181,7 @@ class Tool : Orbit
             new[] { "explorer", "winlogon", "csrss", "dwm", "lsass", "services", "smss", "wininit", "sihost",
                     "shellExperienceHost", "startMenuExperienceHost" }.Contains(row.name, StringComparer.OrdinalIgnoreCase))
         { Warn("Выберите обычное приложение с доступным временем запуска."); return; }
-        if (MessageBox.Show("Запросить закрытие " + row.name + " (PID " + row.id + ")?", "Orbit",
+        if (MessageBox.Show("Запросить закрытие " + row.name + " (PID " + row.id + ")?", "sTools",
             MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         using (var p = Process.GetProcessById(row.id))
         {

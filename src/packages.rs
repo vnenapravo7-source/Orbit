@@ -39,7 +39,9 @@ pub fn root() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("OrbitHub")
 }
 pub fn module(id: &str) -> PathBuf {
-    root().join("v0.3.0").join(format!("{id}.exe"))
+    root()
+        .join(concat!("v", env!("CARGO_PKG_VERSION")))
+        .join(format!("{id}.exe"))
 }
 pub fn expected(id: &str) -> Option<&'static str> {
     if !available(id) {
@@ -79,7 +81,7 @@ pub fn install(id: &str) -> Result<(), String> {
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
             let url = format!(
-                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.3.0/{file}"
+                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.3.1/{file}"
             );
             if !Command::new(curl)
                 .creation_flags(0x08000000)

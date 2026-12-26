@@ -29,7 +29,7 @@ abstract class Orbit : Form
         int pid;
         var args = Environment.GetCommandLineArgs();
         if (args.Length < 2 || !int.TryParse(args[1],out pid))
-            throw new InvalidOperationException("Для WebP включите модуль из каталога Orbit.");
+            throw new InvalidOperationException("Для WebP включите модуль из каталога sTools.");
         string host;
         using (var parent = Process.GetProcessById(pid))
             host = parent.MainModule.FileName;
@@ -108,7 +108,7 @@ abstract class Orbit : Form
     }
     protected static void Warn(string msg)
     {
-        MessageBox.Show(msg, "Orbit · " + Id, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(msg, "sTools · " + Id, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
     protected Orbit()
     {

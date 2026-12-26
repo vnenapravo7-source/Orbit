@@ -247,7 +247,7 @@ impl State {
             m.map_or(
                 match id {
                     "active" => "Включённые",
-                    "about" => "Orbit   0.3",
+                    "about" => "sTools   0.3.1",
                     "eq" => "Эквалайзер",
                     "display" => "Настройка экрана",
                     "hardware" => "Драйвер устройства",
@@ -329,7 +329,7 @@ impl State {
                     if on {
                         match key{
  "preview"=>"В Проводнике выделите файл и нажмите пробел. Esc закрывает просмотр.",
- "capture"=>"Ctrl + Alt + S — область, F — экран, W — окно. Снимки в Изображения / Orbit и буфере.",
+ "capture"=>"Ctrl + Alt + S — область, W — окно, M — монитор, F — все экраны. Затем откроется редактор.",
  "convert"=>"Ctrl + перетаскивание файла или Ctrl + Alt + C. Отпустите на нужном формате.",
  "layout"=>"Выделите фразу в редакторе и нажмите Ctrl + Alt + L.",
  _=>"Модуль включён"}
@@ -472,13 +472,13 @@ impl State {
                     match res {
                         Ok(items) if !items.is_empty() => {
                             rows(ui, &items, &self.db);
-                            ui.set_status("Параметры записываются в драйвер и остаются после выхода из Orbit.".into());
+                            ui.set_status("Параметры записываются в драйвер и остаются после выхода из sTools.".into());
                         }
                         result => {
                             rows(ui, &[], &self.db);
                             let reason =
                                 result.err().map(|e| format!(" · {e}")).unwrap_or_default();
-                            ui.set_status(format!("Драйвер не предоставил этот регулятор{reason}. Доступна встроенная обработка Orbit.").into());
+                            ui.set_status(format!("Драйвер не предоставил этот регулятор{reason}. Доступна встроенная обработка sTools.").into());
                         }
                     }
                 }
@@ -526,7 +526,7 @@ impl State {
                                     _ => "Нет активных аудиоустройств.",
                                 }
                             } else {
-                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Левый клик по Orbit в трее открывает ползунки.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
+                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Левый клик по sTools в трее открывает ползунки.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
                             };
                             if id == "battery" {
                                 let alerts = low_batteries(&mut self.low, &items);
@@ -693,6 +693,18 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_step(s.pref("step", 5));
     ui.set_dark(s.pref("dark", 0) != 0);
     ui.set_ceiling(s.pref("limit", 50));
+    // Carry installed modules across the first full-bundle launch. Never run or
+    // copy binaries from the older version. The original settings DB stays in place.
+    let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
+    if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
+        let previous = packages::root().join("v0.3.0");
+        for m in CATALOG {
+            if previous.join(format!("{}.exe", m.0)).is_file() && !installed(m.0) {
+                packages::install(m.0)?;
+            }
+        }
+        s.save(migration, 1)?;
+    }
     s.go(&ui, "")?;
     if platform::old_version() {
         ui.set_status(

@@ -235,7 +235,7 @@ class Tool : Orbit
     {
         int version = ++generation;
         Clear();
-        Text = Path.GetFileName(path) + "   ·   Orbit";
+        Text = Path.GetFileName(path) + "   ·   sTools";
         picture.Visible = false;
         text.Visible = true;
         text.Text = "Открываю…";
