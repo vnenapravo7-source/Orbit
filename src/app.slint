@@ -1,144 +1,176 @@
-import "../assets/Matrix.ttf";
-import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
-export struct Card {id:string, title:string, info:string, tag:string, active:bool, ready:bool}
-export struct Device {key:string,title:string,level:int,muted:bool}
-component Label inherits Text { color:#f4f1ff; font-size:15px; vertical-alignment:center; overflow:elide; }
-component TextEdit inherits Rectangle {
- in-out property<string> text <=> field.text;
- in property<string> placeholder-text;
- in property<bool> read-only;
- background:#16161f; border-width:1px; border-radius:12px;
- border-color:field.has-focus ? #c6b4ff : #373346;
- vertical-stretch:1;
- if root.text=="" && !field.has-focus:Text{x:14px;y:14px;text:root.placeholder-text;color:#c0bbd4;}
- area:=ScrollView {
-  x:14px;y:14px;width:parent.width - 28px;height:parent.height - 28px;
-  viewport-width:self.visible-width;
-  viewport-height:max(self.visible-height,field.preferred-height);
-  field:=TextInput{
-   color:#f4f1ff;wrap:word-wrap;read-only:root.read-only;
-   width:area.visible-width;height:area.viewport-height;
-   vertical-alignment:top;
-   cursor-position-changed(pos)=>{
-    if(pos.y + area.viewport-y < 0px){ area.viewport-y = -pos.y; }
-    if(pos.y + area.viewport-y > area.visible-height - 24px){ area.viewport-y = min(0px,area.visible-height - 24px - pos.y); }
-   }
-  }
- }
+import { ListView, AboutSlint } from "std-widgets.slint";
+export struct Card {id:string,title:string,info:string,active:bool,ready:bool,installed:bool}
+export struct Device {key:string,title:string,level:int,muted:bool,session:bool,output:bool,preferred:bool}
+export global Theme {
+ in-out property<bool> dark;
+ out property<color> base:dark ? #1b1d21 : #e9e6e2;
+ out property<color> high:dark ? #292c31 : #ffffff;
+ out property<color> low:dark ? #0f1013 : #c7c2bd;
+ out property<color> ink:dark ? #f5f4f3 : #262528;
+ out property<color> sub:dark ? #bbbcc2 : #625f60;
+ out property<color> accent:dark ? #ff7248 : #e04416;
 }
-component Btn inherits Rectangle {
+component Txt inherits Text {
+ color:Theme.ink;font-size:15px;vertical-alignment:center;overflow:elide;
+}
+component Soft inherits Rectangle {
+ in property<bool> inset;
+ border-radius:20px;
+ for i in 6: Rectangle{
+ x: -7px + i * 1px; y: -7px + i * 1px;width:root.width + 3px;height:root.height + 3px;
+ border-radius:root.border-radius + 2px;background:(root.inset ? Theme.low : Theme.high).with-alpha(0.045 + i * 0.032);}
+ for i in 6: Rectangle{
+ x: 5px - i * 1px;y: 6px - i * 1px;width:root.width + 3px;height:root.height + 3px;
+ border-radius:root.border-radius + 2px;background:(root.inset ? Theme.high : Theme.low).with-alpha(0.045 + i * 0.032);}
+ Rectangle{x:0;y:0;width:root.width;height:root.height;border-radius:root.border-radius;
+ background:Theme.base;}
+ @children
+}
+component Btn inherits Soft {
  in property<string> label;
  in property<bool> selected;
+ in property<bool> primary;
  callback hit;
- min-width:36px; height:36px; border-radius:9px;
- background: tap.pressed ? #4a405f : tap.has-hover ? #373149 : selected ? #c6b4ff : #201e30;
- Label {text:root.label; horizontal-alignment:center; font-size:15px; color:root.selected && !tap.has-hover ? #211a38 : #f4f1ff;}
- tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.hit();}}
- accessible-role:button;accessible-label:label; accessible-action-default=>{hit();}
+ min-width:36px;height:38px;border-radius:19px;
+ inset:tap.pressed || selected;
+ accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
+ Rectangle{border-radius:19px;background:root.primary ? (tap.has-hover ? #d63b10 : #ed4e1b) : transparent;
+ border-color:focus.has-focus ? Theme.accent : transparent;border-width:1px;
+ Txt{text:root.label;horizontal-alignment:center;font-size:14px;font-weight:600;
+ color:root.primary ? white : root.selected || tap.has-hover ? Theme.accent : Theme.ink;}}
+ focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
+ tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+component Rail inherits Rectangle {
+ in property<int> value;
+ callback set(int);
+ height:32px;min-width:80px;
+ private property<float> fraction:t.pressed ? max(0,min(1,t.mouse-x / max(1px,t.width))) : root.value / 100;
+ Rectangle{y:13px;height:6px;border-radius:3px;background:Theme.low;
+ Rectangle{x:0;width:parent.width * root.fraction;border-radius:3px;background:Theme.accent;}}
+ Rectangle{x:(parent.width - self.width) * root.fraction;y:6px;width:20px;height:20px;border-radius:10px;background:Theme.base;
+ border-width:3px;border-color:Theme.accent;}
+ t:=TouchArea{mouse-cursor:pointer;
+    pointer-event(event)=>{if event.kind==PointerEventKind.up && event.button==PointerEventButton.left {root.set(round(100 * max(0,min(1,self.mouse-x / self.width))));}}
+ }
+}
+component Icon inherits Soft {
+ in property<string> code;
+ width:48px;height:48px;border-radius:24px;
+ Image{
+  width:24px;height:24px;x:12px;y:12px;colorize:Theme.accent;
+  source:root.code=="audio" ? @image-url("../assets/audio.svg") : root.code=="battery" ? @image-url("../assets/battery.svg") : root.code=="brightness" ? @image-url("../assets/brightness.svg") : root.code=="preview" ? @image-url("../assets/preview.svg") : root.code=="layout" ? @image-url("../assets/layout.svg") : root.code=="capture" ? @image-url("../assets/capture.svg") : root.code=="convert" ? @image-url("../assets/convert.svg") : @image-url("../assets/logo.svg");
+ }
 }
 export component Hub inherits Window {
- title:"Orbit";default-font-family:"Matrix Sans Print";default-font-size:16px; background:#101017; preferred-width:960px; preferred-height:690px; min-width:740px; min-height:510px;
+ title:"Orbit";background:Theme.base;preferred-width:1070px;preferred-height:746px;min-width:855px;min-height:570px;
  in property<[Card]> cards;
  in property<[Device]> devices;
- in-out property<string> page:"";
+ in-out property<string> page;
  in-out property<string> heading:"Каталог";
- in-out property<string> status;
  in-out property<string> query;
- in-out property<string> input;
- in-out property<string> result;
- in-out property<image> picture;
+ in-out property<string> status;
+ in-out property<string> eq-title;
+ in-out property<[int]> gains;
  in-out property<int> count;
- in-out property<bool> busy;
- in-out property<bool> checking;
+ in-out property<int> ceiling:50;
  in-out property<bool> guarded;
- in-out property<int> ceiling:65;
- in-out property<bool> path-focus;
+ in-out property<bool> audio-key;
+ in-out property<bool> downloading;
+ in-out property<bool> mixer;
+ in-out property<bool> dark <=> Theme.dark;
  callback nav(string);
- callback toggle(string);
  callback action(string,string,int);
- HorizontalLayout {
- Rectangle {width:190px;background:#16161f;
- VerticalLayout {padding:16px;spacing:10px;
- HorizontalLayout {height:66px;spacing:10px;
-Image {source:@image-url("../assets/logo.svg");width:32px;image-fit:contain;}
-Label{text:"Orbit";font-size:25px;font-weight:700;horizontal-stretch:1;}}
-Rectangle{height:1px;background:#323042;}
-
+ HorizontalLayout{padding:26px;spacing:28px;
+ Soft{width:196px;border-radius:29px;
+ VerticalLayout{padding:20px;spacing:18px;
+ HorizontalLayout{height:60px;spacing:12px;
+ Rectangle{y:13px;width:34px;height:34px;border-radius:17px;border-width:4px;border-color:Theme.ink;
+ Rectangle{x:22px;y:0px;width:11px;height:11px;border-radius:6px;background:Theme.accent;}}
+ Txt{text:"Orbit";font-size:29px;font-weight:800;horizontal-stretch:1;}}
  Btn{label:"Каталог";selected:root.page=="";hit=>{root.nav("");}}
  Btn{label:"Включены  ·  "+root.count;selected:root.page=="active";hit=>{root.nav("active");}}
+ Rectangle{height:1px;background:Theme.low;}
+ Txt{text:"УСТРОЙСТВА";font-size:11px;font-weight:600;color:Theme.sub;height:18px;}
+ Btn{label:"Аудиохаб";selected:root.page=="audio";hit=>{root.nav("audio");}}
+ Btn{label:"Мониторы";selected:root.page=="brightness";hit=>{root.nav("brightness");}}
+ Btn{label:"Заряд";selected:root.page=="battery";hit=>{root.nav("battery");}}
  Rectangle{vertical-stretch:1;}
- Btn{label:"О приложении";selected:root.page=="about";hit=>{root.nav("about");}}
+ Btn{label:"О приложении";hit=>{root.nav("about");}}
  Btn{label:"Выйти";hit=>{root.action("exit","",0);}}
- Label{text:"WINDOWS  /  x64";font-size:12px;color:#c0bbd4;height:20px;}
- Label{text:"0.1   •   Локально";color:#c0bbd4;height:24px;}
  }}
- VerticalLayout {padding:24px;spacing:14px;
- HorizontalLayout {height:46px; spacing:8px;
- Label{text:root.heading;font-weight:400;font-size:27px;horizontal-stretch:1;}
- if root.page!="" && root.page!="active":Btn{width:126px;label:"К каталогу";hit=>{root.nav("");}}
+ VerticalLayout{spacing:16px;
+ HorizontalLayout{height:60px;spacing:16px;
+ Txt{text:root.heading;font-size:31px;font-weight:750;horizontal-stretch:1;}
+ Btn{y:11px;label:root.dark ? "Светлая тема" : "Тёмная тема";width:140px;hit=>{root.action("theme","",0);}}
  }
- if root.page=="" || root.page=="active":VerticalLayout {spacing:12px;
- Rectangle{height:42px;border-radius:10px;border-width:1px;border-color:search.has-focus ? #c6b4ff : #393749;background:#16161f;
-HorizontalLayout{padding-left:14px;spacing:12px;
-Image{source:@image-url("../assets/search.svg");width:18px;image-fit:contain;}
-Rectangle{horizontal-stretch:1;
- if root.query=="" && !search.has-focus:Label{x:0px;width:parent.width;horizontal-alignment:left;text:"Поиск по каталогу";color:#c0bbd4;}
- search:=TextInput{color:#f4f1ff;vertical-alignment:center;single-line:true;text<=>root.query;edited=>{root.action("filter","",0);}}
-}
-if root.query!="":Btn{width:50px;label:"×";hit=>{root.query="";root.action("filter","",0);}}
-}}
- if root.cards.length==0:Label{text:"Здесь пока пусто. Проверьте поиск или включите модуль в каталоге.";height:55px;}
- ListView {for card in root.cards: Rectangle {height:88px;
- Rectangle {height:80px;background:#1b1a29;border-radius:16px;border-width:1px;border-color:#323042;
- HorizontalLayout {padding:14px;spacing:13px;
- Rectangle {width:48px;height:48px;border-radius:12px;background:card.active ? #213936 : card.ready ? #302b45 : #242333;
- if card.ready:Image{x:12px;y:12px;width:24px;height:24px;source:card.id=="audio" ? @image-url("../assets/audio.svg") : card.id=="battery" ? @image-url("../assets/battery.svg") : card.id=="brightness" ? @image-url("../assets/brightness.svg") : card.id=="preview" ? @image-url("../assets/preview.svg") : card.id=="layout" ? @image-url("../assets/layout.svg") : @image-url("../assets/convert.svg");colorize:card.active ? #8be6cf : #c6b4ff;} if !card.ready:Label{text:card.tag;color:card.active ? #c6b4ff : #c6b4ff;horizontal-alignment:center;font-weight:800;font-size:16px;}}
- VerticalLayout {horizontal-stretch:1;
- Label{text:card.title;font-size:18px;font-weight:500;}
- Label{text:card.info;font-size:15px;color:#c0bbd4;}}
- if card.active:Btn{width:92px;label:"Открыть";hit=>{root.nav(card.id);}}
- if card.ready:Btn{width:110px;selected:!card.active;label:card.active ? "Выключить" : "Включить";hit=>{root.toggle(card.id);}}
- if !card.ready:Label{width:110px;text:"В планах";color:#c0bbd4;horizontal-alignment:center;}
+ if root.page==""||root.page=="active":VerticalLayout{spacing:13px;
+ HorizontalLayout{spacing:20px;height:54px;
+ Soft{inset:true;height:42px;horizontal-stretch:1;
+ Image{source:@image-url("../assets/search.svg");x:15px;y:12px;width:18px;height:18px;colorize:Theme.sub;}
+ if root.query=="" && !find.has-focus:Txt{x:43px;width:parent.width - 50px;text:"Найти модуль";color:Theme.sub;}
+ find:=TextInput{x:43px;width:parent.width - 56px;vertical-alignment:center;color:Theme.ink;single-line:true;text<=>root.query;edited=>{root.action("filter","",0);}}
+ }
+ Btn{width:176px;primary:true;label:root.downloading ? "Загрузка…" : "Скачать все";hit=>{root.action("install","all",0);}}
+ }
+ if root.cards.length==0:Txt{text:"Здесь пока пусто. Откройте каталог или измените поиск.";height:80px;}
+ ListView{for m in root.cards:Rectangle{height:100px;
+ Soft{x:10px;y:8px;height:80px;width:parent.width - 25px;border-radius:22px;
+ HorizontalLayout{padding-left:17px;padding-right:17px;spacing:15px;
+ Icon{y:16px;code:m.id;inset:m.active;}
+ VerticalLayout{padding-top:14px;padding-bottom:14px;horizontal-stretch:1;
+ Txt{text:m.title;font-weight:650;font-size:17px;}
+ Txt{text:m.info;color:Theme.sub;font-size:13px;}
+ }
+ if m.installed && !m.active:Btn{y:21px;label:"Удалить";width:80px;hit=>{root.action("remove",m.id,0);}}
+ if m.active:Btn{y:21px;label:"Открыть";width:92px;hit=>{root.nav(m.id);}}
+ if m.ready:Btn{y:21px;width:112px;label:m.active ? "Выключить" : m.installed ? "Включить" : "Скачать";selected:m.active;hit=>{root.action(m.installed ? "toggle" : "install",m.id,0);}}
+ if !m.ready:Txt{text:"В разработке";color:Theme.sub;width:105px;}
  }}}}}
- if root.page=="audio" || root.page=="battery" || root.page=="brightness":VerticalLayout{spacing:12px;
- HorizontalLayout {spacing:10px;
- Btn{label:root.busy ? "Чтение…" : "Обновить";hit=>{root.action("refresh","",0);}}
- if root.page=="audio":Btn{label:"Устройства Windows";hit=>{root.action("settings","",0);}}
+ if root.page=="about":VerticalLayout{spacing:12px;Txt{text:"Модульные утилиты для Windows 11   /   x64";height:34px;} Rectangle{background:#eee;border-radius:18px;height:220px;AboutSlint{}} Rectangle{vertical-stretch:1;}}
+ if root.page=="eq":VerticalLayout{spacing:14px;
+ Txt{text:root.eq-title;font-weight:600;height:30px;}
+ Txt{text:"Профиль для Equalizer APO. Для обработки нужен установленный APO и подключённый файл профилей.";wrap:word-wrap;height:48px;color:Theme.sub;}
+ for g[i] in root.gains:HorizontalLayout{spacing:18px;
+ Txt{text:["60 Гц","250 Гц","1 кГц","4 кГц","12 кГц"][i];width:85px;}
+ Rail{value:round((g + 12) * 100 / 24);horizontal-stretch:1;set(v)=>{root.action("gain",""+i,round(v * 24 / 100) - 12);}}
+ Txt{text:g+" дБ";width:60px;}
  }
- if root.page=="audio":HorizontalLayout {spacing:8px;
- Label{text:"Снижать пики";horizontal-stretch:1;}
- if !root.guarded:Btn{width:38px;label:"−";hit=>{root.ceiling=max(10,root.ceiling - 5);}}
- Label{text:root.ceiling+" %";width:64px;horizontal-alignment:center;}
- if !root.guarded:Btn{width:38px;label:"+";hit=>{root.ceiling=min(100,root.ceiling + 5);}}
- Btn{width:120px;label:root.guarded ? "Остановить" : "Запустить";selected:root.guarded;hit=>{root.action("guard","",root.ceiling);}}
+ Btn{label:"Сохранить профиль";primary:true;hit=>{root.action("save","",0);}}
+ Btn{label:"К устройствам";hit=>{root.nav("audio");}}
  }
- ListView{for d in root.devices:Rectangle {height:80px;
- Rectangle {height:72px;border-radius:12px;background:#1b1a29;
- HorizontalLayout {padding:16px;spacing:8px;
- Label{text:d.title;horizontal-stretch:1;}
- if root.page=="audio":Btn{width:95px;label:d.muted ? "Вкл. звук" : "Без звука";hit=>{root.action("mute",d.key,0);}}
- if root.page!="battery":Btn{width:44px;label:"−";hit=>{root.action("set",d.key,max(0,d.level - 5));}}
- Label{width:66px;text:d.level+" %";horizontal-alignment:center;color:#c6b4ff;}
- if root.page!="battery":Btn{width:44px;label:"+";hit=>{root.action("set",d.key,min(100,d.level + 5));}}
+ if root.page=="audio" || root.page=="brightness" ||root.page=="battery":VerticalLayout{spacing:14px;
+ if root.page=="audio":Soft{height:138px;
+ VerticalLayout{padding:18px;spacing:8px;
+ HorizontalLayout{spacing:16px;
+ Txt{text:"Автогромкость";font-size:20px;font-weight:700;horizontal-stretch:1;}
+ Btn{label:root.guarded ? "Остановить" : "Включить";primary:!root.guarded;selected:root.guarded;width:136px;hit=>{root.action("guard","",0);}}
+ }
+ Txt{text:"Приглушает громкие приложения и плавно возвращает уровень. " + (root.audio-key ? "Ctrl + Alt + A" : "Хоткей недоступен");font-size:13px;wrap:word-wrap;color:Theme.sub;height:34px;}
+ HorizontalLayout{spacing:16px;Txt{text:"Общий порог";width:125px;}
+ Rail{horizontal-stretch:1;value:root.ceiling;set(v)=>{root.action("limit","",max(5,v));}}
+ Txt{text:root.ceiling+" %";width:58px;font-weight:700;}}
+ }}
+ if root.page=="audio":HorizontalLayout{spacing:16px;height:46px;
+ Btn{label:"Устройства";selected:!root.mixer;hit=>{root.mixer=false;}}
+ Btn{label:"Микшер";selected:root.mixer;hit=>{root.mixer=true;}}
+ Btn{label:"Настройки Windows";hit=>{root.action("sound","",0);}}}
+ if root.devices.length==0:VerticalLayout{alignment:center;spacing:16px;
+  Txt{text:root.status;horizontal-alignment:center;wrap:word-wrap;font-size:17px;height:60px;}
+  Btn{label:"Проверить ещё раз";hit=>{root.action("refresh","",0);}}
+ }
+ if root.devices.length!=0:ListView{for d in root.devices:Rectangle{height:root.page=="audio" && root.mixer!=d.session ? 0px : 99px;clip:true;
+ Soft{x:9px;y:7px;width:parent.width - 24px;height:80px;
+ HorizontalLayout{padding:15px;spacing:14px;
+ VerticalLayout{horizontal-stretch:1;
+ Txt{text:d.title;font-weight:600;font-size:15px;}
+ if root.page!="battery" && d.level>=0:Rail{value:d.level;set(v)=>{root.action("set",d.key,v);}}
+ }
+ Txt{text:d.level==-2 ? "Заряжается" : d.level<0 ? "Нет данных" : d.level+" %";width:d.level<0 ? 108px : 57px;font-weight:700;}
+ if root.page=="audio" && !d.session:Btn{width:102px;label:d.preferred ? "Убрать" : "Приоритет";selected:d.preferred;hit=>{root.action("prefer",d.key,0);}}
+ if d.output:Btn{label:"EQ";width:53px;hit=>{root.action("eq",d.key,0);}}
+ if root.page=="audio" && d.level>=0:Btn{width:104px;label:d.muted ? "Включить" : "Заглушить";selected:d.muted;hit=>{root.action("mute",d.key,0);}}
  }}}}}
- if root.page=="about":Rectangle{background:#e8e5f4;border-radius:12px;vertical-stretch:1;AboutSlint{}}
- if root.page=="layout":VerticalLayout{spacing:10px;
- TextEdit{text<=>root.input;placeholder-text:"Вставьте текст, например Ghbdtn";}
- Btn{label:"Исправить раскладку";selected:true;hit=>{root.action("layout","",0);}}
- TextEdit{text:root.result;read-only:true;}
- }
- if root.page=="preview" || root.page=="convert":VerticalLayout {spacing:12px;
- Rectangle{height:44px;background:#16161f;border-radius:10px;border-color:#393749;border-width:1px;
-if root.input=="" && !path.has-focus:Label{x:12px;text:"Перетащите файл сюда или введите полный путь";color:#c0bbd4;}
-path:=TextInput{changed has-focus => {root.path-focus=self.has-focus;}x:12px;width:parent.width - 24px;color:#f4f1ff;vertical-alignment:center;text<=>root.input;single-line:true;accepted=>{root.action("read","",0);}}}
- HorizontalLayout {spacing:10px;
- Btn{label:"Просмотр";selected:true;hit=>{root.action("read","",0);}}
- if root.page=="convert":Btn{label:"Создать PNG";hit=>{root.action("png","",0);}}
- if root.page=="convert":Btn{label:"Создать JPEG";hit=>{root.action("jpg","",0);}}
- }
- if root.result!="":TextEdit{text:root.result;read-only:true;}
- if root.result=="":Image{source:root.picture;image-fit:contain;vertical-stretch:1;}
- }
- Label {height:42px;text:root.status;color:#8be6cf;wrap:word-wrap;font-size:13px;}
+ Txt{text:root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
  }}
 }
