@@ -1,7 +1,3 @@
-# Optional Windows x64 camera components for sTools
+# sTools Camera · ONNX Runtime for Windows x64
 
-These assets are downloaded independently. The application checks their exact byte sizes and SHA-256 digests before loading. No OBS plugin or proprietary NVIDIA runtime is packaged.
-
-* Microsoft.ML.OnnxRuntime.DirectML 1.24.4, MIT. Unmodified x64 runtime renamed stools-ort-1.24.4-x64.dll. [NuGet](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.24.4). See ONNXRuntime-MIT.txt and ONNXRuntime-ThirdPartyNotices.txt. DirectML from Windows is used if available.
-* [ESPCN Realtime Webcam Upscaler](https://github.com/SCUMBAG0LEE/ESPCN-Realtime-Webcam-Upscaler/tree/901e83e1b3a25165293849627011628d8f3100ec), MIT. Quality FP32 unchanged. The Fast network is the self-contained performance_espcn_x2_fp16.onnx with weights and IO promoted to FP32 for CPU compatibility. See ESPCN-MIT.txt.
-* The Apache 2.0 models and notices are from the [Beauti 0.11.2 archive](https://github.com/wdominik/beauti/releases/tag/v0.11.2). No OBS source is included. skin384.onnx and skin512.onnx are the ModelScope skin retouching U-Net, exported to ONNX at 384 and 512 by Beauti. skin_segmenter.onnx, face_landmarks.onnx and iris_landmarks.onnx are MediaPipe models. These ONNX files are unmodified. See the accompanying notices, licenses and [upstream provenance](https://github.com/wdominik/beauti/blob/8d04bd00746dbaec80ae61ac3511653eb3e91a3f/docs/PROVENANCE.md).
+The optional Microsoft.ML.OnnxRuntime.DirectML 1.24.4 runtime is used for local inference. The x64 DLL from [NuGet](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.24.4) is unchanged and distributed as stools-ort-1.24.4-x64.dll. The runtime can use DirectML supplied with Windows. See ONNXRuntime-MIT.txt and ONNXRuntime-ThirdPartyNotices.txt.
