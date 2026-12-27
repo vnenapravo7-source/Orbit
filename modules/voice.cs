@@ -355,7 +355,7 @@ class Tool : Orbit
 
     readonly string folder = Path.Combine(Root,"voice-models");
     readonly FlowLayoutPanel catalog = new FlowLayoutPanel { Dock=DockStyle.Top, AutoSize=true };
-    readonly ComboBox locale = new ComboBox { Width=85,DropDownStyle=ComboBoxStyle.DropDownList };
+    readonly ComboBox locale = new ComboBox { Width=68, Margin=new Padding(3,11,8,3), DropDownStyle=ComboBoxStyle.DropDownList };
     System.Threading.CancellationTokenSource job;
     bool capturing;
     DateTime deadline;
@@ -371,7 +371,11 @@ class Tool : Orbit
     void ShowModel()
     {
         catalog.Visible=ModelIndex>=0;
-        if (ModelIndex<0) return;
+        if (ModelIndex<0)
+        {
+            status.Text="Windows Speech   ·   Запись " + HotkeyLabel(Keys.D) + "   ·   Отмена " + HotkeyLabel(Keys.X);
+            return;
+        }
         var model=LocalSpeech.Models[ModelIndex];
         bool ready=File.Exists(Path.Combine(folder,model.Name)) && File.Exists(Path.Combine(folder,LocalSpeech.Engine.Name));
         status.Text=(ready ? "Установлено · " : "Выберите загрузку или локальные файлы · ") + model.Name +
@@ -468,6 +472,11 @@ class Tool : Orbit
             "Речь не распознана." : "Предпросмотр. Проверьте текст перед копированием.";
         Reveal();
     }
+    Label Heading(string name)
+    {
+        return new Label { Text=name, Dock=DockStyle.Top, Height=34,
+            TextAlign=ContentAlignment.MiddleLeft, ForeColor=Accent };
+    }
     protected override void StartModule()
     {
         string start = HotkeyLabel(Keys.D), cancelKey = HotkeyLabel(Keys.X);
@@ -478,7 +487,7 @@ class Tool : Orbit
         indicator.Text = tooltip.Substring(0, Math.Min(63, tooltip.Length));
         Padding = new Padding(18);
         MinimumSize = new Size(640, 480);
-        Size = new Size(720, 560);
+        Size = new Size(720, 620);
         try {
             installed = SpeechRecognitionEngine.InstalledRecognizers()
             .Where(r => r.Culture.TwoLetterISOLanguageName == "ru" || r.Culture.TwoLetterISOLanguageName == "en").ToArray();
@@ -490,9 +499,9 @@ class Tool : Orbit
             languages.Items.Add("Whisper · "+model.Name+" · "+(model.Size/1000000.0).ToString("F1")+" МБ + движок 9,2 МБ");
         locale.Items.AddRange(new[] { "RU","EN" }); locale.SelectedIndex=0;
         catalog.Controls.Add(locale);
-        catalog.Controls.Add(ButtonFor("Скачать и проверить",delegate { Install(false); }));
+        catalog.Controls.Add(ButtonFor("Скачать",delegate { Install(false); }));
         catalog.Controls.Add(ButtonFor("Импорт BIN + ZIP",delegate { Install(true); }));
-        catalog.Controls.Add(ButtonFor("Удалить модель",delegate {
+        catalog.Controls.Add(ButtonFor("Удалить",delegate {
             if(job!=null || mic!=null || ModelIndex<0) return;
             var model=LocalSpeech.Models[ModelIndex];
             if(MessageBox.Show(this,"Удалить "+model.Name+" из sTools?",Text,MessageBoxButtons.YesNo)!=DialogResult.Yes) return;
@@ -502,7 +511,9 @@ class Tool : Orbit
         languages.SelectedIndexChanged+=delegate { ShowModel(); };
         status.Text = installed.Length == 0 ? "Установите локальный распознаватель Windows Speech для русского или английского языка." :
             "Запись · " + start + "     Отмена · " + cancelKey + "\nКнопка записи открывает результат здесь.";
-        Controls.Add(text);
+        var transcript=new Panel { Dock=DockStyle.Fill, BackColor=Surface, Padding=new Padding(8) };
+        transcript.Controls.Add(text);
+        Controls.Add(transcript);
         Controls.Add(status);
         Controls.Add(hold);
         inputs.Items.Add("Системный микрофон · Windows Speech");
@@ -517,8 +528,10 @@ class Tool : Orbit
             LoadInputs();
         }
         Controls.Add(inputs);
+        Controls.Add(Heading("Микрофон"));
         Controls.Add(catalog);
         Controls.Add(languages);
+        Controls.Add(Heading("Распознавание речи"));
         var saved=Path.Combine(folder,"preferences.txt");
         string[] values = File.Exists(saved) && new FileInfo(saved).Length<1024 ? File.ReadAllLines(saved) : new string[0];
         int index=values.Length>0 ? languages.Items.IndexOf(values[0]) : -1;
@@ -528,7 +541,7 @@ class Tool : Orbit
         languages.SelectedIndexChanged+=SaveChoice;
         locale.SelectedIndexChanged+=SaveChoice;
         hold.CheckedChanged+=SaveChoice;
-        var actions = new FlowLayoutPanel { Height = 60, Dock = DockStyle.Bottom };
+        var actions = new FlowLayoutPanel { AutoSize=true, Padding=new Padding(0,8,0,0), Dock = DockStyle.Bottom };
         button = ButtonFor("Начать запись", delegate { Toggle(false); });
         cancel = ButtonFor("Отменить", Cancel);
         cancel.Enabled = false;

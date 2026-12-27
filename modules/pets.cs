@@ -569,7 +569,7 @@ class Tool : Orbit
 
     protected override void StartModule()
     {
-        Text = "Питомцы · sTools";
+        Text = "Codex Pets · sTools";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -647,7 +647,7 @@ class Tool : Orbit
     {
         if (!options.Codex && MessageBox.Show("Читать локальные статусы Codex Desktop для анимации? " +
             "Модуль проверяет две базы SQLite каждые 3 секунды. Сообщения и заголовки не запрашиваются.",
-            "Питомцы · доступ к статусам Codex", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            "Codex Pets · доступ к статусам Codex", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         options.Codex = !options.Codex;
         generation++;
@@ -739,7 +739,7 @@ class Tool : Orbit
             });
             if (pets.Count > 0)
             {
-                var choose = new ToolStripMenuItem("Питомцы · " + pets.Count);
+                var choose = new ToolStripMenuItem("Codex Pets · " + pets.Count);
                 foreach (var p in pets)
                     Add(choose.DropDownItems, p.Name, () => Choose(p, null), p.Key == options.Selected);
                 menu.Items.Add(choose);

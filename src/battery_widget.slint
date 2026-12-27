@@ -1,6 +1,6 @@
 import { LineEdit, Button, CheckBox } from "std-widgets.slint";
 
-export struct Meter { key: string, title: string, level: int }
+export struct Meter { key: string, title: string, level: int, icon:int }
 
 export component ChargeWindow inherits Window {
     title: "sTools · Заряд";
@@ -31,16 +31,17 @@ export component ChargeWindow inherits Window {
             height: 50px;
             accessible-role: text;
             accessible-label: m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
+            if m.icon>0:Image{x:1px;width:18px;height:18px;colorize:#efefef;source:[@image-url("../assets/mouse.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][m.icon];}
             if i > 0: Rectangle { x: 0; y: 13px; width: 1px; height: 24px; background: #45494e; }
             Rectangle {
-                x: 17px; y: 16px; width: 31px; height: 18px;
+                x: 21px; y: 16px; width: 31px; height: 18px;
                 border-radius: 4px; border-width: 1.5px; border-color: #a4abb2;
                 if m.level > 0: Rectangle {
                     x: 3px; y: 3px; width: max(1px, 25px * m.level / 100); height: 12px;
                     border-radius: 2px; background: #36dec9;
                 }
             }
-            Rectangle { x: 49px; y: 22px; width: 2px; height: 6px; border-radius: 1px; background: #a4abb2; }
+            Rectangle { x: 53px; y: 22px; width: 2px; height: 6px; border-radius: 1px; background: #a4abb2; }
             Text {
                 x: 60px; width: 56px; height: 50px;
                 color: m.level == -1 ? #a4abb2 : #f9fbfc;
@@ -71,42 +72,27 @@ export component ChargeWindow inherits Window {
 export component ChargeEditor inherits Window {
     title: "sTools · Настройки заряда";
     preferred-width: 440px;
-    preferred-height: 360px;
+    no-frame:true;background:#1b1d21;preferred-height: 252px;
     min-width: 390px;
-    min-height: 360px;
+    min-height: 252px;
     in property<string> device;
     in-out property<string> alias;
     in-out property<bool> included;
-    in property<[int]> samples;
+    in-out property<int> symbol;in-out property<bool> icons;
     in property<string> message;
     callback save();
     callback cancel();
     VerticalLayout {
         padding: 18px; spacing: 10px;
-        Text { text: root.device; overflow: elide; font-weight: 600; font-size: 16px; height: 24px; }
-        LineEdit {
+        Text { color:white;text: root.device; overflow: elide; font-weight: 600; font-size: 16px; height: 24px; }
+        if !root.icons:LineEdit {
             text <=> root.alias;
             placeholder-text: "Название устройства по умолчанию";
             accepted => { root.save(); }
         }
-        CheckBox { text: "Показывать на виджете"; checked <=> root.included; }
-        Text { text: "Заряд за 24 часа"; height: 22px; font-size: 15px; font-weight: 600; }
-        Rectangle {
-            min-height: 68px; vertical-stretch: 1; background: #1c2127; border-radius: 9px;
-            if root.samples.length == 0: Text {
-                text: "Нет показаний"; color: #c4cbd0; font-size: 14px;
-                horizontal-alignment: center; vertical-alignment: center;
-            }
-            for value[i] in root.samples: Rectangle {
-                width: (parent.width - 22px) / 24 - 3px;
-                height: value < 0 ? 1px : max(2px, (parent.height - 20px) * value / 100);
-                x: 12px + i * (self.width + 3px);
-                y: parent.height - self.height - 10px;
-                border-radius: 2px;
-                background: value < 0 ? #59636d : #36dec9;
-            }
-        }
-        Text { text: root.message; min-height: 36px; wrap: word-wrap; font-size: 13px; }
+        if root.icons:HorizontalLayout{spacing:6px;for name[i] in ["Нет","Мышь","Клав.","Аудио","Геймпад"]:Button{text:name;primary:root.symbol==i;clicked=>{root.symbol=i;}}}
+        Button{text:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";clicked=>{root.included=!root.included;}}
+        Text { color:#ff7248;text: root.message; min-height: 36px; wrap: word-wrap; font-size: 13px; }
         HorizontalLayout {
             spacing: 12px;
             Button { text: "Отмена"; clicked => { root.cancel(); } }

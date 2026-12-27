@@ -166,7 +166,12 @@ unsafe fn run(s: Stream) -> Result<()> {
         None
     } else {
         let dest = device(&e, &s.target, eRender)?;
-        if !test && s.source == format!("out:{}", owned(dest.GetId()?)) {
+        if !test
+            && (s.source == format!("out:{}", owned(dest.GetId()?))
+                || (s.source.is_empty()
+                    && owned(e.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?)
+                        == owned(dest.GetId()?)))
+        {
             return Err("Для EQ выберите два разных выхода".into());
         }
         Some(Playback::new(&dest)?)

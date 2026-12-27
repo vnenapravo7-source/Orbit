@@ -61,7 +61,7 @@ class Tool : Orbit
     [DllImport("user32.dll")]
     static extern bool SetCursorPos(int x, int y);
     readonly NumericUpDown rate = Number(1, 40, 8), limit = Number(0, 1000000, 0), seconds = Number(0, 3600, 0);
-    readonly CheckBox hold = Option("Только при удержании", true), lockFocus = Option("Стоп при смене окна", true),
+    readonly CheckBox hold = Option("Только при удержании", false), lockFocus = Option("Стоп при смене окна", true),
                       fixedPoint = Option("Фиксированная точка", false);
     readonly Timer timer = new Timer { Interval = 10 };
     readonly Stopwatch clock = new Stopwatch();
@@ -115,7 +115,7 @@ class Tool : Orbit
         stop.Dock = DockStyle.Bottom;
         stop.Height = 40;
         Controls.AddRange(new Control[] { config, stop, state });
-        state.Text = "Перейдите в нужное окно и нажмите горячую клавишу.";
+        state.Text = "Нажмите сочетание в нужном окне. Повторное нажатие остановит клики.";
         timer.Tick += delegate
         {
             try
@@ -162,7 +162,7 @@ class Tool : Orbit
     public sealed class Preferences
     {
         public int Rate = 8, Limit, Seconds;
-        public bool Hold = true, LockFocus = true;
+        public bool Hold, LockFocus = true;
     }
     void SaveSettings()
     {
@@ -195,7 +195,8 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        Stop("Готово");
+        Stop(hold.Checked ? "Удерживайте сочетание для серии кликов." :
+            "Нажмите сочетание в нужном окне. Повторное нажатие остановит клики.");
         Reveal();
     }
     void Pick()
@@ -212,6 +213,7 @@ class Tool : Orbit
     }
     void Begin(Keys button)
     {
+        if (plan != null && hold.Checked && key == button) return;
         if (plan != null || picking)
         {
             Stop("Остановлено");

@@ -31,7 +31,14 @@ fn apply(ui: &Hub, p: Profile) {
 }
 impl State {
     pub fn eq_status(&self, ui: &Hub) {
-        ui.set_status("Настройки сохраняются автоматически. «Драйвер» проверяет доступность системных эффектов.".into());
+        ui.set_status(
+            if ui.get_mic() {
+                "Шумодав и EQ действуют в записи sTools. Системный микрофон не меняется."
+            } else {
+                "Обработанный микс звучит на втором выходе. Исходный звук остаётся на первом."
+            }
+            .into(),
+        );
     }
     pub fn flush_profile(&mut self) -> Status {
         if let Some((id, json, _)) = &self.last_profile {
@@ -71,9 +78,16 @@ impl State {
             return Err("Сначала остановите текущую обработку вверху окна.".into());
         }
         let current = ui.get_devices();
+        let global = key == "global";
         let device = current
             .iter()
-            .find(|d| d.key == key)
+            .find(|d| {
+                if global {
+                    d.output && d.title.starts_with("Выход • основной")
+                } else {
+                    d.key == key
+                }
+            })
             .ok_or("Устройство отключено")?;
         self.flush_profile()?;
         self.eq = key.into();
@@ -100,7 +114,12 @@ impl State {
             },
         };
         apply(ui, p);
-        ui.set_eq_title(device.title);
+        ui.set_global_eq(global);
+        ui.set_eq_title(if global {
+            "Общий микс Windows".into()
+        } else {
+            device.title
+        });
         ui.set_mic(key.starts_with("in:"));
         ui.set_selected_band(5);
         ui.set_eq_details(false);
@@ -108,7 +127,7 @@ impl State {
             Rc::new(VecModel::from(
                 current
                     .iter()
-                    .filter(|d| d.output && d.key != key)
+                    .filter(|d| d.output && d.key != device.key)
                     .collect::<Vec<_>>(),
             ))
             .into(),
@@ -187,7 +206,7 @@ impl State {
             return Err("Сначала выберите устройство".into());
         }
         let mut source = self.eq.clone();
-        let target = if ui.get_mic() {
+        let mut target = if ui.get_mic() {
             String::new()
         } else {
             self.eq.clone()
@@ -199,6 +218,10 @@ impl State {
                 .ok_or("Нужен второй активный выход")?
                 .key
                 .to_string();
+        }
+        if self.eq == "global" {
+            target = source;
+            source = String::new();
         }
         let config = Stream {
             source,

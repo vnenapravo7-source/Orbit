@@ -183,6 +183,47 @@ sealed class Movie : IDisposable
             Patch(samplesPos, samples);
         w.Dispose();
     }
+    // MCI stops acquiring audio while muted. Fill those wall-clock gaps on the timeline.
+    public static void InsertSilence(Stream input, Stream output, IList<long> boundaries)
+    {
+        long end = SeekPcm(input, 0);
+        var writer = new BinaryWriter(output, Encoding.ASCII, true);
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(0);
+        writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)1);
+        writer.Write(AudioRate);
+        writer.Write(AudioRate * 2);
+        writer.Write((short)2);
+        writer.Write((short)16);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(0);
+        var buffer = new byte[65536];
+        var zeros = new byte[buffer.Length];
+        for (int i = 0; i <= boundaries.Count; i++)
+        {
+            long length = i == boundaries.Count ? end - input.Position :
+                          2 * (boundaries[i] * AudioRate / 1000) - (output.Position - 44);
+            while (length > 0)
+            {
+                int n = (int)Math.Min(length, buffer.Length);
+                int read = i % 2 == 0 ? input.Read(buffer, 0, (int)Math.Min(n, end - input.Position)) : 0;
+                if (read > 0)
+                    output.Write(buffer, 0, read);
+                else
+                    output.Write(zeros, 0, n);
+                length -= read > 0 ? read : n;
+            }
+        }
+        int size = checked((int)output.Position);
+        output.Position = 4;
+        writer.Write(size - 8);
+        output.Position = 40;
+        writer.Write(size - 44);
+        output.Position = size;
+    }
     public static long SeekPcm(Stream s, long offset)
     {
         var r = new BinaryReader(s, Encoding.ASCII, true);

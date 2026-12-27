@@ -13,7 +13,7 @@ class Tool : Orbit
     static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out RECT r, int size);
     sealed class Overlay : Form
     {
-        public Overlay() { DoubleBuffered = true; }
+        public Overlay() { DoubleBuffered = true; SetStyle(ControlStyles.Opaque, true); }
     }
     struct RECT
     {
@@ -54,6 +54,9 @@ class Tool : Orbit
         try
         {
             var bounds=Screen.FromPoint(Cursor.Position).WorkingArea;
+            int width = Math.Min(bounds.Width * 9 / 10, Math.Max(1040, image.Width + 48));
+            int height = Math.Min(bounds.Height * 9 / 10, Math.Max(640, image.Height + 200));
+            bounds = new Rectangle(bounds.Left+(bounds.Width-width)/2, bounds.Top+(bounds.Height-height)/2, width, height);
             using (image)
             using (var editor=new ShotEditor(image,bounds,Surface.GetBrightness()<.5))
             {
@@ -132,11 +135,10 @@ class Tool : Orbit
         {
             var screen = SystemInformation.VirtualScreen;
             Bitmap selection=null;
-            using (var bmp = new Bitmap(screen.Width, screen.Height, PixelFormat.Format24bppRgb)) using (
+            using (var bmp = new Bitmap(screen.Width, screen.Height, PixelFormat.Format32bppPArgb)) using (
                 var overlay = new Overlay { Text = "sTools", FormBorderStyle = FormBorderStyle.None,
                                          StartPosition = FormStartPosition.Manual, Bounds = screen, TopMost = true,
-                                         Cursor = Cursors.Cross, BackgroundImage = bmp,
-                                         BackgroundImageLayout = ImageLayout.None, KeyPreview = true })
+                                         Cursor = Cursors.Cross, KeyPreview = true })
             {
                 using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(screen.Location, Point.Empty, screen.Size);
                 Point origin = Point.Empty;
@@ -161,18 +163,27 @@ class Tool : Orbit
                 {
                     if (drag)
                     {
+                        Rectangle old = box;
                         box = Selection(overlay.ClientRectangle, origin, e.Location);
-                        overlay.Invalidate();
+                        if (old == box) return;
+                        var dirty = old.IsEmpty ? box : Rectangle.Union(old,box);
+                        dirty.Inflate(140, Font.Height+6);
+                        overlay.Invalidate(dirty);
                     }
                 };
                 overlay.Paint += (s, e) =>
                 {
-                    using (var shade = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
-                        e.Graphics.FillRectangle(shade, overlay.ClientRectangle);
-                    if (!box.IsEmpty)
+                    Rectangle clip = e.ClipRectangle;
+                    e.Graphics.DrawImage(bmp, clip, clip, GraphicsUnit.Pixel);
+                    var state = e.Graphics.Save();
+                    e.Graphics.ExcludeClip(box);
+                    using (var shade = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
+                        e.Graphics.FillRectangle(shade, clip);
+                    e.Graphics.Restore(state);
+                    if (box.Width > 0 && box.Height > 0)
                     {
-                        e.Graphics.DrawImage(bmp, box, box, GraphicsUnit.Pixel);
-                        e.Graphics.DrawRectangle(Pens.OrangeRed, box);
+                        e.Graphics.DrawRectangle(Pens.White, Rectangle.Inflate(box,1,1));
+                        using (var outline = new Pen(Color.OrangeRed,2)) e.Graphics.DrawRectangle(outline, box);
                         string label = box.Width + " × " + box.Height;
                         var size = TextRenderer.MeasureText(label, Font);
                         var display = overlay.RectangleToClient(Screen.FromPoint(Cursor.Position).Bounds);

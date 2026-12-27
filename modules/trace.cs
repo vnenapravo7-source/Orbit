@@ -252,7 +252,7 @@ class Tool : Orbit
     readonly ComboBox process = new ComboBox { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };
     readonly NumericUpDown threshold = new NumericUpDown { Minimum = 5, Maximum = 500, Value = 25, Width = 80 };
     readonly CheckBox notify = new CheckBox { Text = "Уведомлять", AutoSize = true, Anchor = AnchorStyles.Left };
-    readonly NotifyIcon alerts = new NotifyIcon { Text = "sTools · Плавность", Icon = SystemIcons.Information };
+    readonly NotifyIcon alerts = new NotifyIcon { Text = "sTools · Анализ FPS", Icon = SystemIcons.Information };
     readonly Label point = new Label { Height = 30, Dock = DockStyle.Top, AutoEllipsis = true };
     readonly Panel graph = new Panel { Dock = DockStyle.Top, Height = 144, Cursor = Cursors.Cross };
     Recording.Frame[] frames = {};
@@ -376,7 +376,7 @@ class Tool : Orbit
 
     protected override void StartModule()
     {
-        Text = "Плавность · CSV PresentMon";
+        Text = "Анализ FPS · CSV PresentMon";
         Size = new Size(1030, 660);
         MinimumSize = new Size(680, 520);
         Padding = new Padding(16);

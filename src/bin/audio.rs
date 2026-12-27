@@ -113,7 +113,7 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
                 };
                 rows.push(Item(
                     key,
-                    format!("    {app}   /   {name}"),
+                    format!("{app}\n{name}"),
                     pct(vol.GetMasterVolume()?),
                     vol.GetMute()?.as_bool(),
                 ));

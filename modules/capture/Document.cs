@@ -6,7 +6,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 // Coordinates are always pixels of the first frame, even after several crops.
-internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text }
+internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text, Brush }
 
 internal sealed class Mark
 {
@@ -15,6 +15,14 @@ internal sealed class Mark
     internal Color Color;
     internal int Weight, Number;
     internal string Caption;
+    readonly List<Point> stroke = new List<Point>();
+    internal void MoveTo(Point point)
+    {
+        B = point;
+        if (Kind != Instrument.Brush) return;
+        if (stroke.Count == 0) stroke.Add(A);
+        if (point != stroke[stroke.Count-1]) stroke.Add(point);
+    }
     internal Rectangle Box
     {
         get { return Rectangle.FromLTRB(Math.Min(A.X,B.X), Math.Min(A.Y,B.Y),
@@ -25,7 +33,7 @@ internal sealed class Mark
         get
         {
             if (Kind == Instrument.Text) return !string.IsNullOrWhiteSpace(Caption);
-            if (Kind == Instrument.Number) return true;
+            if (Kind == Instrument.Number || Kind == Instrument.Brush) return true;
             if (Kind == Instrument.Arrow) return Box.Width + Box.Height >= 4;
             return Box.Width >= 2 && Box.Height >= 2;
         }
@@ -49,6 +57,13 @@ internal sealed class Mark
                     pen.CustomEndCap = cap;
                     g.DrawLine(pen, A, B);
                 }
+            }
+            else if (Kind == Instrument.Brush)
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                if (stroke.Count > 1) g.DrawLines(pen, stroke.ToArray());
+                else g.FillEllipse(ink, A.X-Weight/2f, A.Y-Weight/2f, Weight, Weight);
             }
             else if (Kind == Instrument.Highlight)
             {
@@ -74,9 +89,7 @@ internal sealed class Mark
             {
                 using (var f = LabelFont())
                 using (var fmt = new StringFormat(StringFormat.GenericTypographic))
-                using (var shadow = new SolidBrush(Color.FromArgb(105,0,0,0)))
                 {
-                    g.DrawString(Caption, f, shadow, A.X+1,A.Y+1,fmt);
                     g.DrawString(Caption, f, ink, A.X,A.Y,fmt);
                 }
             }
@@ -133,7 +146,11 @@ internal sealed class ShotDocument : IDisposable
     {
         NextNumber = 1;
         View = new Rectangle(Point.Empty, original.Size);
-        using (var g = Graphics.FromImage(Canvas)) g.DrawImageUnscaled(original, Point.Empty);
+        using (var g = Graphics.FromImage(Canvas))
+        {
+            g.CompositingMode=CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(original, Point.Empty);
+        }
         for (int i=0; i<position; ++i) Apply(edits[i]);
     }
     internal void Undo() { if (CanUndo) { position--; Rebuild(); } }

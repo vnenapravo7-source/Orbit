@@ -105,9 +105,31 @@ abstract class Orbit : Form
         t.Start();
         return t;
     }
+    sealed class Notice : Orbit
+    {
+        internal Notice(string msg)
+        {
+            Text = "sTools";
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            Padding = new Padding(18,0,18,16);
+            ClientSize = new Size(480, 186);
+            var body = new TextBox { ReadOnly=true, Multiline=true, Text=msg,
+                Dock=DockStyle.Fill, ScrollBars=ScrollBars.Vertical, TabStop=false, BorderStyle=BorderStyle.None };
+            var ok = ButtonFor("Понятно", () => DialogResult = DialogResult.OK);
+            ok.Dock=DockStyle.Bottom;
+            Controls.Add(body);
+            Controls.Add(ok);
+            AcceptButton=CancelButton=ok;
+        }
+    }
     protected static void Warn(string msg)
     {
-        MessageBox.Show(msg, "sTools · " + Id, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (!Application.MessageLoop || SystemInformation.HighContrast)
+        {
+            MessageBox.Show(msg, "sTools · " + Id, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using (var dialog = new Notice(msg)) dialog.ShowDialog(Form.ActiveForm);
     }
     static readonly bool Windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
     static readonly Color High = Dark ? Color.FromArgb(41,44,49) : Color.White;
@@ -145,6 +167,7 @@ abstract class Orbit : Form
         {
             if (SystemInformation.HighContrast) { base.OnPaint(e); return; }
             var g = e.Graphics;
+            g.Clear(BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             int edge = Math.Max(2, Height / 16);
             int h = Math.Min(Height, Width) - edge * 2 - 1;
@@ -192,6 +215,7 @@ abstract class Orbit : Form
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
+            g.Clear(BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             int x = Width / 2, y = Height / 2, r = Math.Max(4, Width / 8);
             if (hover) using (var fill = new SolidBrush(close ? Color.FromArgb(205,55,33) : Field))
@@ -225,10 +249,18 @@ abstract class Orbit : Form
                 c.BackColor = Field;
                 c.ForeColor = Ink;
             }
+            if (c is Label)
+            {
+                var label=(Label)c;
+                label.UseMnemonic=false;
+                if (!label.AutoSize) label.AutoEllipsis=true;
+            }
+            if (c is ListView) ((ListView)c).BorderStyle=BorderStyle.None;
             if (c is TreeView) ((TreeView)c).BorderStyle = BorderStyle.None;
             if (c is ListBox) ((ListBox)c).BorderStyle = BorderStyle.None;
             if (c is ComboBox) ((ComboBox)c).FlatStyle = FlatStyle.Flat;
-            if (c is TextBoxBase) ((TextBoxBase)c).BorderStyle = BorderStyle.FixedSingle;
+            if (c is TextBoxBase && ((TextBoxBase)c).Multiline)
+                ((TextBoxBase)c).BorderStyle = BorderStyle.None;
             if (c is NumericUpDown) ((NumericUpDown)c).BorderStyle = BorderStyle.FixedSingle;
             if (c is Panel || c is GroupBox) Style(c);
         }
@@ -257,12 +289,13 @@ abstract class Orbit : Form
         title.MouseDown += (s,e) => {
             if (!Windows || e.Button != MouseButtons.Left) return;
             ReleaseCapture();
-            SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+            SendMessage(Handle, 0x112, (IntPtr)0xF012, IntPtr.Zero);
         };
         title.Paint += (s,e) => {
             int inset = Math.Max(4, title.Height / 5);
             int right = title.Width - close.Width - (fixedSize ? 0 : minimize.Width);
             var g = e.Graphics;
+            g.Clear(BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             using (var fill = new SolidBrush(Accent)) g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
             string label = Text.StartsWith("sTools · ") ? Text.Substring(9) : Text;

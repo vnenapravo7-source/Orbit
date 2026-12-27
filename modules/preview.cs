@@ -82,6 +82,9 @@ class Tool : Orbit
         }
     }
 
+    readonly Label hint = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter,
+        Padding=new Padding(28), Visible=false };
+    Button openWith;
     readonly TextBox text = new TextBox { Dock = DockStyle.Fill,
                                           ReadOnly = true,
                                           Multiline = true,
@@ -107,6 +110,7 @@ class Tool : Orbit
         Padding = new Padding(16);
         Size = new Size(720, 510);
         KeyPreview = true;
+        Controls.Add(hint);
         Controls.Add(text);
         Controls.Add(picture);
         zoomTools.Controls.Add(ButtonFor("−", () => picture.Zoom(.8)));
@@ -125,7 +129,16 @@ class Tool : Orbit
         media.Controls.Add(ButtonFor("Звук", () => MediaCommand('m')));
         Controls.Add(media);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-        bar.Controls.Add(ButtonFor("Открыть в…", delegate {
+        bar.Controls.Add(ButtonFor("Выбрать файл", delegate {
+            using (var picker=new OpenFileDialog { Title="Быстрый просмотр", CheckFileExists=true })
+            {
+                if (picker.ShowDialog(this)!=DialogResult.OK) return;
+                if (!Local(picker.FileName)) { Warn("Выберите локальный файл."); return; }
+                files=new[]{picker.FileName}; index=0; explorer=null;
+                LoadFile(files[0]);
+            }
+        }));
+        bar.Controls.Add(openWith=ButtonFor("Открыть в…", delegate {
             if (files.Length == 0) return;
             var options = new OpenAs { path = files[index], flags = 4 };
             int hr = SHOpenWithDialog(Handle, ref options);
@@ -134,8 +147,8 @@ class Tool : Orbit
         var pin = ButtonFor("Поверх окон", delegate {});
         pin.Click += delegate { TopMost = !TopMost; pin.Text = TopMost ? "Открепить" : "Поверх окон"; };
         bar.Controls.Add(pin);
-        previous = ButtonFor("← Страница", () => Turn(-1));
-        next = ButtonFor("Страница →", () => Turn(1));
+        previous = ButtonFor("←", () => Turn(-1));
+        next = ButtonFor("→", () => Turn(1));
         bar.Controls.Add(previous);
         bar.Controls.Add(next);
         Controls.Add(bar);
@@ -220,8 +233,17 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        Warn(EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
-            "В Проводнике выделите файл и нажмите " + HotkeyLabel(Keys.Space) + ". Стрелки переключают файлы, Esc закрывает просмотр.");
+        if (Visible) { Reveal(); return; }
+        Text="sTools · Быстрый просмотр";
+        picture.Visible=false;
+        text.Visible=openWith.Visible=false;
+        hint.Visible=true;
+        previous.Visible=next.Visible=false;
+        hint.Text=EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
+            "Выделите файл в Проводнике и нажмите " + HotkeyLabel(Keys.Space) +
+            ".\r\n\r\n←  →     Соседние файлы\r\nPgUp  PgDn     Страницы документа\r\nEsc     Закрыть";
+        origin=Environment.OSVersion.Platform==PlatformID.Win32NT ? GetForegroundWindow() : IntPtr.Zero;
+        Reveal();
     }
     void Tick()
     {
@@ -237,6 +259,12 @@ class Tool : Orbit
         if (!GetGUIThreadInfo(0, ref info) || info.caret != IntPtr.Zero ||
             !new[] { "DirectUIHWND", "SysListView32" }.Contains(ClassOf(info.focus)))
             return;
+        try { PreviewExplorer(h); }
+        catch (FileNotFoundException) { Text="Компонент UI Automation недоступен. Выберите файл вручную."; Reveal(); }
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    void PreviewExplorer(IntPtr h)
+    {
         try
         {
             var focused = AutomationElement.FocusedElement;
@@ -308,6 +336,8 @@ class Tool : Orbit
     }
     async void LoadFile(string path, int number = 0)
     {
+        hint.Visible=false;
+        openWith.Visible=true;
         int version = ++generation;
         Clear();
         Text = Path.GetFileName(path) + "   ·   sTools";

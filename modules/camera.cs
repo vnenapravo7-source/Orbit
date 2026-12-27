@@ -9,15 +9,22 @@ using System.Threading.Tasks;
 
 class Tool : Orbit
 {
-    readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 295 };
+    readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 244, DropDownWidth = 380 };
     readonly ComboBox properties = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     readonly PictureBox image =
         new PictureBox { BackColor = Color.Black, Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
     readonly Label state = new Label { Dock = DockStyle.Bottom, Height = 46, TextAlign = ContentAlignment.MiddleLeft };
     readonly CheckBox mirror = Check("Зеркало", true), gesture = Check("Закрыть ладонью", true),
                       light = Check("Слабый свет", false);
+    readonly WaveGesture motion = new WaveGesture();
+    readonly Stopwatch motionClock = Stopwatch.StartNew();
+    readonly CheckBox wave = Check("Взмах → фото (бета)", false);
     readonly FlowLayoutPanel hardware = Bar();
-    readonly CheckBox gpu = Check("GPU · шум и резкость", false);
+    readonly CheckBox gpu = Check("Улучшение", false);
+    readonly ComboBox engine = new ComboBox { Width = 108, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox rate = new ComboBox { Width = 94, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly Stopwatch fpsClock = new Stopwatch();
+    int frames, pending, generation;
     readonly Label gpuState = new Label { AutoSize = true, Margin = new Padding(8, 10, 5, 0) };
     readonly Label range = new Label { AutoSize = true, Margin = new Padding(6, 10, 5, 0) };
     readonly Button snapshot, refresh;
@@ -55,7 +62,10 @@ class Tool : Orbit
         var input = Bar();
         var tools = Bar();
         devices.Margin = properties.Margin = new Padding(4, 8, 4, 0);
-        input.Controls.Add(devices);
+        rate.Items.AddRange(new[] { "30 к/с", "60 к/с" });
+        rate.SelectedIndex = 0;
+        rate.Margin = devices.Margin;
+        input.Controls.AddRange(new Control[]{ devices, rate });
         refresh = Add(input, "Обновить", 106, RefreshDevices);
         connect = Add(input, "Включить", 112, Toggle);
         privacy =
@@ -74,7 +84,19 @@ class Tool : Orbit
         snapshot = Add(tools, "Снимок", 100, Snapshot);
         snapshot.Enabled = false;
         var filters = Bar();
-        filters.Controls.AddRange(new Control[] { gpu, gpuState });
+        engine.Items.AddRange(new[] { "GPU", "CPU" });
+        engine.SelectedIndex = 0;
+        engine.Margin = devices.Margin;
+        engine.SelectedIndexChanged += delegate
+        {
+            if (accelerator != null)
+            {
+                accelerator.Dispose();
+                accelerator = null;
+            }
+        };
+        filters.Controls.AddRange(new Control[] { gpu, engine, wave, gpuState });
+        wave.CheckedChanged += delegate { motion.Reset(); };
         gpuState.Text = "Фильтр выключен. Нужен Direct3D 11.";
         gpu.CheckedChanged += delegate
         {
@@ -228,7 +250,12 @@ class Tool : Orbit
         }
         try
         {
-            video = new VideoInput(devices.SelectedIndex);
+            int token = ++generation;
+            video = new VideoInput(devices.SelectedIndex, rate.SelectedIndex == 1 ? 60 : 30,
+                                   () => FrameReady(token));
+            frames = 0;
+            fpsClock.Restart();
+            rate.Enabled = false;
             devices.Enabled = refresh.Enabled = false;
             privacy.Enabled = true;
             empty = "Подключение…";
@@ -244,7 +271,14 @@ class Tool : Orbit
             state.Text = "Подключение…";
             startup.Restart();
             detector.Reset();
-            timer = Every(40, TickFrame);
+            motion.Reset();
+            timer = Every(500, delegate {
+                if (video != null && !processing && startup.ElapsedMilliseconds > 5000)
+                {
+                    Disconnect();
+                    state.Text = "Нет кадров 5 секунд. Подключите камеру снова.";
+                }
+            });
         }
         catch (Exception e)
         {
@@ -266,6 +300,8 @@ class Tool : Orbit
             timer.Dispose();
             timer = null;
         }
+        generation++;
+        rate.Enabled = true;
         var device = video;
         video = null;
         empty = "Камера выключена";
@@ -288,72 +324,110 @@ class Tool : Orbit
         if (device != null)
             device.Dispose();
     }
+    // Never block the capture pin. At most one preview job is queued or running.
+    void FrameReady(int token)
+    {
+        if (System.Threading.Interlocked.Exchange(ref pending, 1) != 0)
+            return;
+        try
+        {
+            BeginInvoke((Action)delegate {
+                if (generation == token && video != null)
+                    TickFrame();
+                else
+                    System.Threading.Interlocked.Exchange(ref pending, 0);
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            // Window handle was destroyed while disconnecting.
+            System.Threading.Interlocked.Exchange(ref pending, 0);
+        }
+    }
     async void TickFrame()
     {
-        if (processing || video == null)
-            return;
         processing = true;
         var session = video;
-        Bitmap frame = null;
+        Bitmap frame = null, src = null;
         GpuEnhance filter = null;
         try
         {
-            using (var src = session.Frame())
+            src = session.Frame();
+            if (src == null)
             {
-                if (src == null)
+                if (startup.ElapsedMilliseconds > 5000)
+                    throw new TimeoutException("Нет кадров 5 секунд.");
+                return;
+            }
+            startup.Restart();
+            if (gesture.Checked && detector.Covered(src))
+            {
+                Black();
+                return;
+            }
+            bool takePhoto = wave.Checked && motion.Detect(src, motionClock.ElapsedMilliseconds);
+            bool cpu = engine.SelectedIndex == 1, useGpu = gpu.Checked, flip = mirror.Checked, gamma = light.Checked;
+            int angle = rotation, magnify = zoom;
+            filter = accelerator;
+            accelerator = null;
+            string failure = null;
+            await Task.Run(delegate {
+                if (magnify == 100 && !gamma && angle == 0)
                 {
-                    if (startup.ElapsedMilliseconds > 5000)
-                        throw new TimeoutException("Нет кадров 5 секунд.");
-                    return;
+                    // Hand off the owned frame directly, avoiding a second full-frame draw.
+                    if (flip) src.RotateFlip(RotateFlipType.RotateNoneFlipX);
+                    frame = src;
+                    src = null;
                 }
-                startup.Restart();
-                if (gesture.Checked && detector.Covered(src))
-                {
-                    Black();
-                    return;
-                }
-                bool useGpu = gpu.Checked, flip = mirror.Checked, gamma = light.Checked;
-                int angle = rotation, magnify = zoom;
-                filter = accelerator;
-                accelerator = null;
-                string failure = null;
-                await Task.Run(delegate {
+                else
                     frame = CoverGesture.Transform(src, flip, angle, magnify, gamma);
-                    if (!useGpu)
-                        return;
-                    try
-                    {
-                        if (filter == null)
-                            filter = new GpuEnhance();
-                        filter.Apply(frame);
-                    }
-                    catch (Exception ex)
-                    {
-                        failure = ex.GetBaseException().Message;
-                    }
-                });
-                if (session != video || IsDisposed)
+                if (!useGpu)
                     return;
-                if (useGpu && gpu.Checked)
+                try
                 {
-                    if (failure == null)
-                    {
-                        accelerator = filter;
-                        filter = null;
-                        gpuState.Text = "Direct3D 11 · сглаживание шума с сохранением контуров";
-                    }
-                    else
-                    {
-                        gpu.Checked = false;
-                        gpu.Enabled = false;
-                        gpuState.Text = "GPU недоступен · " + failure;
-                    }
+                    if (filter == null)
+                        filter = new GpuEnhance(cpu);
+                    filter.Apply(frame);
                 }
-                SetImage(frame);
-                frame = null;
-                snapshot.Enabled = true;
-                state.Text = "Просмотр только в sTools   ·   " + image.Image.Width + " × " + image.Image.Height +
-                             (gesture.Checked ? "   ·   Для отключения закройте объектив ладонью." : "");
+                catch (Exception ex)
+                {
+                    failure = ex.GetBaseException().Message;
+                }
+            });
+            if (session != video || IsDisposed)
+                return;
+            if (useGpu && gpu.Checked && cpu == (engine.SelectedIndex == 1))
+            {
+                if (failure == null)
+                {
+                    accelerator = filter;
+                    filter = null;
+                    gpuState.Text = "Свет · контраст · цвет · шумоподавление · детализация";
+                }
+                else
+                {
+                    if (!cpu)
+                        engine.SelectedIndex = 1;
+                    else
+                        gpu.Checked = false;
+                    gpuState.Text = (cpu ? "CPU" : "GPU") + " недоступен · " + failure;
+                }
+            }
+            SetImage(frame);
+            frame = null;
+            snapshot.Enabled = true;
+            if (takePhoto && wave.Checked)
+            {
+                wave.Checked = false;
+                Snapshot();
+            }
+            frames++;
+            if (fpsClock.ElapsedMilliseconds >= 1000)
+            {
+                state.Text = "Только в sTools   ·   " + image.Image.Width + " × " + image.Image.Height +
+                             "   ·   " + Math.Round(frames / fpsClock.Elapsed.TotalSeconds, 1) + " к/с";
+                frames = 0;
+                fpsClock.Restart();
             }
         }
         catch (Exception e)
@@ -368,9 +442,11 @@ class Tool : Orbit
         {
             if (filter != null)
                 filter.Dispose();
+            if (src != null) src.Dispose();
             if (frame != null)
                 frame.Dispose();
             processing = false;
+            System.Threading.Interlocked.Exchange(ref pending, 0);
         }
     }
     void Snapshot()

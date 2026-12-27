@@ -1,4 +1,3 @@
-use super::packages;
 use hub::core::{Item, Store};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use slint::{
@@ -66,28 +65,6 @@ pub fn names(db: &Store, items: &mut [Item]) {
         }
     }
 }
-fn history(id: &str) -> rusqlite::Result<Vec<i32>> {
-    let path = packages::root().join("battery-history.sqlite");
-    if !path.exists() {
-        return Ok(vec![]);
-    }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(std::time::Duration::from_millis(100))?;
-    let mut stmt=db.prepare("SELECT unixepoch()/3600 - hour,level FROM charge_hour WHERE id=? AND hour BETWEEN unixepoch()/3600-23 AND unixepoch()/3600")?;
-    let mut rows = stmt.query([id])?;
-    let mut bars = vec![-1; 24];
-    while let Some(row) = rows.next()? {
-        let age: usize = row.get(0)?;
-        let level: i32 = row.get(1)?;
-        if age < 24 && (0..=100).contains(&level) {
-            bars[23 - age] = level
-        }
-    }
-    if bars.iter().all(|n| *n < 0) {
-        bars.clear()
-    }
-    Ok(bars)
-}
 fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(values)).into()
 }
@@ -96,6 +73,7 @@ fn rounded(ui: &ChargeWindow) {
     let scale = ui.window().scale_factor();
     let size = ui.window().size();
     ui.window().with_winit_window(|w| {
+        w.set_decorations(false);
         w.set_skip_taskbar(true);
         if let Ok(handle) = w.window_handle() {
             if let RawWindowHandle::Win32(raw) = handle.as_raw() {
@@ -161,6 +139,9 @@ impl Content {
                 key: d.0.as_str().into(),
                 title: d.1.as_str().into(),
                 level: d.2,
+                icon: get(&self.db, &format!("battery.icon/{}", d.0))
+                    .unwrap_or_default()
+                    .clamp(0, 4),
             })
             .collect::<Vec<_>>();
         let width = (meters.len().max(1) * 120) as f32;
@@ -174,20 +155,15 @@ impl Content {
         editor.set_device(item.1.as_str().into());
         editor.set_alias(name.into());
         editor.set_included(get(&self.db, &format!("battery.hide/{}", item.0)) != Some(1));
-        match history(&item.0) {
-            Ok(samples) => {
-                editor.set_samples(model(samples));
-                editor.set_message("Последнее значение за каждый час. Справа — текущий час. Очистите название для сброса.".into());
-            }
-            Err(e) => {
-                eprintln!("История заряда: {e}");
-                editor.set_samples(model(vec![]));
-                editor.set_message("История пока недоступна.".into());
-            }
-        }
+        editor.set_symbol(
+            get(&self.db, &format!("battery.icon/{}", item.0))
+                .unwrap_or_default()
+                .clamp(0, 4),
+        );
+        editor.set_message("".into());
         editor.show().map_err(|e| e.to_string())
     }
-    fn save(&self, id: &str, name: &str, show: bool) -> Result<(), String> {
+    fn save(&self, id: &str, name: &str, show: bool, icon: i32) -> Result<(), String> {
         let name = name.trim();
         if name.chars().count() > 64 || name.chars().any(char::is_control) {
             return Err("Введите до 64 знаков в одну строку.".into());
@@ -203,6 +179,7 @@ impl Content {
         }
         .map_err(|e| e.to_string())?;
         set(&tx, &format!("battery.hide/{id}"), (!show) as i32).map_err(|e| e.to_string())?;
+        set(&tx, &format!("battery.icon/{id}"), icon.clamp(0, 4)).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 }
@@ -292,7 +269,7 @@ impl Widget {
             if let Some(ed) = weak.upgrade() {
                 let id = target.borrow();
                 let title = ed.get_alias();
-                match content.save(&id, title.as_str(), ed.get_included()) {
+                match content.save(&id, title.as_str(), ed.get_included(), ed.get_symbol()) {
                     Ok(()) => {
                         if let Some(w) = window.upgrade() {
                             if let Some(item) = content
@@ -364,8 +341,9 @@ impl Widget {
     pub fn hide(&self) {
         let _ = self.ui.hide();
     }
-    pub fn rename(&self, _db: &Store, item: &Item) -> Result<(), String> {
+    pub fn rename(&self, _db: &Store, item: &Item, icons: bool) -> Result<(), String> {
         *self.editing.borrow_mut() = item.0.clone();
+        self.editor.set_icons(icons);
         self.data.edit(&self.editor, item)
     }
 }
@@ -410,15 +388,16 @@ mod tests {
             items: RefCell::new(vec![]),
             start: Cell::new(0),
         };
-        content.save("hid:a", " Устройство ", false).unwrap();
+        content.save("hid:a", " Устройство ", false, 2).unwrap();
+        assert_eq!(get(&content.db, "battery.icon/hid:a"), Some(2));
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(1));
         assert_eq!(
             alias(&content.db, "hid:a").unwrap().as_deref(),
             Some("Устройство")
         );
-        assert!(content.save("hid:a", "x\ny", true).is_err());
+        assert!(content.save("hid:a", "x\ny", true, 0).is_err());
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(1));
-        content.save("hid:a", "", true).unwrap();
+        content.save("hid:a", "", true, 0).unwrap();
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(0));
         assert!(alias(&content.db, "hid:a").unwrap().is_none());
     }

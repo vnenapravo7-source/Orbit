@@ -31,6 +31,14 @@ class Tool : Orbit
                                                  BackColor = Color.FromArgb(22, 24, 28) };
     readonly Label state = new Label { Dock = DockStyle.Bottom, Height = 42, TextAlign = ContentAlignment.MiddleLeft,
                                        AutoEllipsis = true };
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint value);
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint value);
+    Form overlay;
+    PictureBox live;
+    Button overlayPause, overlayMic;
+    bool muted;
+    readonly System.Collections.Generic.List<long> silence = new System.Collections.Generic.List<long>();
+    readonly CheckBox bake = Option("Камера в видео");
     readonly Stopwatch clock = new Stopwatch();
     readonly TrackBar seek =
         new TrackBar { Dock = DockStyle.Bottom, Height = 36, TickStyle = TickStyle.None, AutoSize = false };
@@ -60,7 +68,7 @@ class Tool : Orbit
     }
     static FlowLayoutPanel Row()
     {
-        return new FlowLayoutPanel { Height = 48, Dock = DockStyle.Top, WrapContents = false, AutoScroll = true };
+        return new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
     }
     static CheckBox Option(string label)
     {
@@ -86,23 +94,23 @@ class Tool : Orbit
             selection = Rectangle.Empty;
             area.Text = "Область";
         };
-        rates.Items.AddRange(new[] { "15 к/с", "24 к/с", "30 к/с" });
-        rates.SelectedIndex = 0;
+        rates.Items.AddRange(new[] { "15 к/с", "24 к/с", "30 к/с", "60 к/с" });
+        rates.SelectedIndex = 2;
         cameras.Items.Add("Без камеры");
         cameras.SelectedIndex = 0;
-        captureBar.Controls.AddRange(new Control[] { rates, cameras, sound });
-        Add(captureBar, "Обновить", 112, Devices);
+        captureBar.Controls.AddRange(new Control[] { rates, cameras, sound, bake });
         record = Add(runBar, "Запись · " + HotkeyLabel(Keys.F10), 195, Toggle);
-        pause = Add(runBar, "Пауза", 122, Pause);
+        pause = Add(runBar, "Пауза", 119, Pause);
         pause.Enabled = false;
-        Add(runBar, "Открыть проект", 157, OpenProject);
-        Add(runBar, "Папка записей", 155,
+        Add(runBar, "Открыть проект", 149, OpenProject);
+        Add(runBar, "Папка записей", 147,
             () =>
             {
                 Directory.CreateDirectory(folder);
                 Process.Start("explorer.exe", "\"" + folder + "\"");
             });
-        save = Add(runBar, "Экспорт…", 144, Export);
+        save = Add(runBar, "Экспорт…", 118, Export);
+        Add(runBar, "Обновить", 103, Devices);
         save.Enabled = false;
         editBar.Dock = DockStyle.Bottom;
         play = Add(editBar, "Просмотр", 112, Play);
@@ -267,17 +275,19 @@ class Tool : Orbit
         bounds = selection.IsEmpty ? Screen.AllScreens[monitors.SelectedIndex].Bounds : selection;
         if (!SystemInformation.VirtualScreen.Contains(bounds))
             throw new InvalidOperationException("Заново выберите экран.");
-        int fps = new[] { 15, 24, 30 }[rates.SelectedIndex];
+        int fps = new[] { 15, 24, 30, 60 }[rates.SelectedIndex];
         double ratio = Math.Min(1, Math.Min(1920.0 / bounds.Width, 1080.0 / bounds.Height));
         int width = (int)(bounds.Width * ratio) & ~1, height = (int)(bounds.Height * ratio) & ~1;
         if (width < 16 || height < 16)
             throw new InvalidOperationException("Выберите область поменьше по ширине или побольше по высоте.");
         try
         {
+            muted = false;
+            silence.Clear();
             source = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
             if (cameras.SelectedIndex > 0)
             {
-                video = new VideoInput(cameras.SelectedIndex - 1);
+                video = new VideoInput(cameras.SelectedIndex - 1, fps);
                 gesture.Reset();
             }
             if (sound.Checked)
@@ -306,6 +316,7 @@ class Tool : Orbit
             Text = "● Запись экрана · sTools";
             SetImage(null);
             WindowState = FormWindowState.Minimized;
+            ShowOverlay();
             clock.Restart();
             timer.Interval = Math.Max(10, 500 / fps);
             timer.Start();
@@ -316,11 +327,65 @@ class Tool : Orbit
             throw;
         }
     }
+    void ShowOverlay()
+    {
+        var panel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Surface,
+                                        ForeColor = Ink, Padding = new Padding(6) };
+        if (video != null)
+        {
+            live = new PictureBox { Size = new Size(108, 66), BackColor = Color.Black,
+                                    SizeMode = PictureBoxSizeMode.Zoom };
+            panel.Controls.Add(live);
+        }
+        overlayPause = Add(panel, "Пауза", 144, Pause);
+        if (mic)
+        {
+            overlayMic = Add(panel, "Микр. вкл", 128, delegate {
+                if (!paused)
+                    Mci(muted ? "resume stoolsMic" : "pause stoolsMic");
+                silence.Add(clock.ElapsedMilliseconds);
+                muted = !muted;
+                overlayMic.Text = muted ? "Микр. выкл" : "Микр. вкл";
+            });
+        }
+        Add(panel, "Стоп", 94, Toggle);
+        overlay = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, TopMost = true,
+                             StartPosition = FormStartPosition.Manual, Font = Font, BackColor = Surface,
+                             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        overlay.Controls.Add(panel);
+        overlay.Location = new Point(bounds.Left + 14, bounds.Top + 14);
+        uint affinity;
+        if (!SetWindowDisplayAffinity(overlay.Handle, 0x11) ||
+            !GetWindowDisplayAffinity(overlay.Handle, out affinity) || affinity != 0x11)
+        {
+            CloseOverlay();
+            return;
+        }
+        overlay.FormClosing += delegate(object sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing && recording)
+            {
+                e.Cancel = true;
+                BeginInvoke((Action)Toggle);
+            }
+        };
+        overlay.Show();
+    }
+    void CloseOverlay()
+    {
+        if (live != null && live.Image != null)
+            live.Image.Dispose();
+        if (overlay != null)
+            overlay.Dispose();
+        overlay = null;
+        overlayPause = overlayMic = null;
+        live = null;
+    }
     void Pause()
     {
         if (!recording)
             return;
-        if (mic)
+        if (mic && !muted)
             Mci(paused ? "resume stoolsMic" : "pause stoolsMic");
         paused = !paused;
         if (paused)
@@ -335,6 +400,7 @@ class Tool : Orbit
             WindowState = FormWindowState.Minimized;
         }
         pause.Text = paused ? "Продолжить" : "Пауза";
+        if (overlayPause != null) overlayPause.Text = pause.Text;
         Text = paused ? "Пауза · sTools" : "● Запись экрана · sTools";
     }
     void TickFrame()
@@ -370,17 +436,20 @@ class Tool : Orbit
         previous = pressed;
         Point relative = new Point((pointer.X - bounds.X) * doc.Width / bounds.Width,
                                    (pointer.Y - bounds.Y) * doc.Height / bounds.Height);
-        using (var frame = new Bitmap(doc.Width, doc.Height))
+        using (var scaled = source.Width == doc.Width && source.Height == doc.Height
+                            ? null : new Bitmap(doc.Width, doc.Height))
         {
+            var frame = scaled ?? source;
             using (var g = Graphics.FromImage(frame))
             {
                 g.InterpolationMode = InterpolationMode.Bilinear;
-                g.DrawImage(source, 0, 0, frame.Width, frame.Height);
-                if (cameras.SelectedIndex > 0)
+                if (scaled != null)
+                    g.DrawImage(source, 0, 0, frame.Width, frame.Height);
+                if (video != null || (bake.Checked && cameras.SelectedIndex > 0))
                 {
                     int w = frame.Width / 5, h = Math.Min(frame.Height / 3, w * 3 / 4);
                     var box = new Rectangle(frame.Width - w - 12, frame.Height - h - 12, w, h);
-                    g.FillRectangle(Brushes.Black, box);
+                    if (bake.Checked) g.FillRectangle(Brushes.Black, box);
                     if (video != null)
                         using (var cam = video.Frame())
                         {
@@ -388,12 +457,23 @@ class Tool : Orbit
                             {
                                 video.Dispose();
                                 video = null;
+                                if (live != null && live.Image != null)
+                                {
+                                    live.Image.Dispose();
+                                    live.Image = null;
+                                }
                             }
                             else if (cam != null)
                             {
                                 int cw = Math.Min(w, h * cam.Width / cam.Height),
                                     ch = Math.Min(h, w * cam.Height / cam.Width);
-                                g.DrawImage(cam, box.Left + (w - cw) / 2, box.Top + (h - ch) / 2, cw, ch);
+                                if (live != null && n % Math.Max(1, doc.Fps / 15) == 0)
+                                {
+                                    var old = live.Image;
+                                    live.Image = new Bitmap(cam, cw, ch);
+                                    if (old != null) old.Dispose();
+                                }
+                                if (bake.Checked) g.DrawImage(cam, box.Left + (w - cw) / 2, box.Top + (h - ch) / 2, cw, ch);
                             }
                         }
                 }
@@ -416,6 +496,9 @@ class Tool : Orbit
             return;
         timer.Stop();
         clock.Stop();
+        CloseOverlay();
+        if (muted)
+            silence.Add(clock.ElapsedMilliseconds);
         source.Dispose();
         source = null;
         string failure = null;
@@ -441,7 +524,20 @@ class Tool : Orbit
                 if (hasAudio)
                     Mci("stop stoolsMic");
                 if (hasAudio && doc != null && doc.Count > 0)
-                    Mci("save stoolsMic \"" + Path.ChangeExtension(doc.Name, ".wav") + "\"");
+                {
+                    string wav = Path.ChangeExtension(doc.Name, ".wav");
+                    if (silence.Count == 0)
+                        Mci("save stoolsMic \"" + wav + "\"");
+                    else
+                    {
+                        string temp = wav + ".raw.wav";
+                        Mci("save stoolsMic \"" + temp + "\"");
+                        using (var input = File.OpenRead(temp))
+                        using (var output = File.Create(wav))
+                            Movie.InsertSilence(input, output, silence);
+                        File.Delete(temp);
+                    }
+                }
             }
             catch (Exception e)
             {

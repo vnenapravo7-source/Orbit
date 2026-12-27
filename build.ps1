@@ -27,6 +27,7 @@ try {
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
+        if ($id -eq "cat") { foreach ($res in Get-ChildItem modules/sphynx/*.json) { $sources += "/resource:$($res.FullName),sTools.$($res.Name)" } }
         if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
         if ($id -eq 'layout') {
             foreach ($res in Get-ChildItem modules/layout/browser -File) {
@@ -74,6 +75,9 @@ try {
         Build-ManagedModule exe 'target\CaptureChecks.exe' @('tests\Capture.cs','modules\capture\Document.cs','modules\capture\Editor.cs')
         & .\target\CaptureChecks.exe
         if ($LASTEXITCODE) { throw 'Capture checks failed' }
+        Build-ManagedModule exe 'target/CameraRegression.exe' @('tests/CameraRegression.cs','modules/studio/Movie.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
+        & ./target/CameraRegression.exe
+        if ($LASTEXITCODE) { throw 'Camera regression failed' }
         Build-ManagedModule exe 'target/StudioTests.exe' @('tests/Studio.cs','modules/studio/Movie.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
         & ./target/StudioTests.exe
         if ($LASTEXITCODE) { throw 'Studio checks failed' }

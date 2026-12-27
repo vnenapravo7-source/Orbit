@@ -6,14 +6,14 @@ using System.Text;
 using System.Diagnostics;
 using System.Threading;
 
-// Direct3D 11 hardware only. Each instance has one private immediate context,
+// Direct3D 11 hardware or Windows WARP. Each instance has one private immediate context,
 // used serially by the preview worker. No camera access or persistent storage here.
 sealed class GpuEnhance : IDisposable
 {
     // GDI+ BGRA bytes stay in their original order through the RGBA texture.
     const string Code = @"
 Texture2D<float4> video : register(t0);
-RWTexture2D<float4> result : register(u0);
+RWTexture2D<unorm float4> result : register(u0);
 [numthreads(16,16,1)]
 void Enhance(uint3 id : SV_DispatchThreadID)
 {
@@ -38,7 +38,12 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     }
     float3 clean = sum/weights;
     float3 edge = clamp(clean-mean/9.0,-0.1,0.1);
-    result[id.xy] = float4(saturate(clean + 0.26*edge),1);
+    // BGRA luminance, shadow recovery with protected highlights and vibrance.
+    float y = dot(clean,float3(.0722,.7152,.2126));
+    float3 lit = clean + .38 * clean * (1-clean) * (1-y);
+    float3 chroma = clean - y;
+    float vibrance = .18 * (1-saturate(length(chroma)*2));
+    result[id.xy] = float4(saturate((lit-.5)*1.06 + .5 + vibrance*chroma + .55*edge),1);
 }";
     [StructLayout(LayoutKind.Sequential)]
     struct Texture
@@ -96,7 +101,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Marshal.Release(p);
         p = IntPtr.Zero;
     }
-    internal GpuEnhance()
+    internal GpuEnhance(bool cpu = false)
     {
         if (Environment.OSVersion.Platform != PlatformID.Win32NT)
             throw new PlatformNotSupportedException("Нужны Windows и Direct3D 11.");
@@ -104,7 +109,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         try
         {
             int feature;
-            Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device,
+            Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, cpu ? 5 : 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device,
                                                           out feature, out context));
             if (feature < 0xb000)
                 throw new NotSupportedException("Требуется Direct3D 11, уровень 11.0.");

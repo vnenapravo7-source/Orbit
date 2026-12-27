@@ -15,7 +15,7 @@ class Tool : Orbit
             return true;
         }
     }
-    static readonly string[] Formats = { "PNG", "JPG", "PDF", "ICO", "TIFF", "GIF", "BMP", "TGA", "PPM", "PGM" };
+    static readonly string[] Formats = { "PNG", "JPG", "PDF", "ICO", "TIFF", "GIF", "BMP", "TGA", "PPM", "PGM", "MP4", "WMV", "TXT", "RTF", "HTML" };
     int highlighted = -1;
     DateTime release;
     [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
@@ -75,7 +75,8 @@ class Tool : Orbit
         if (sector < 0 || working) { Hide(); return; }
         using (var picker = new OpenFileDialog {
             Title = "Преобразовать в " + Formats[sector], Multiselect = true,
-            Filter = "Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.webp;*.tga" })
+            Filter = sector>=12 ? "Документы|*.txt;*.md;*.csv;*.tsv;*.rtf" :
+                     sector>=10 ? "Видео|*.mp4;*.mov;*.avi;*.mkv;*.wmv;*.m4v;*.webm" : "Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.webp;*.tga" })
         {
             if (picker.ShowDialog(this) == DialogResult.OK) ConvertBatch(picker.FileNames,Formats[sector]);
         }
@@ -89,8 +90,8 @@ class Tool : Orbit
         StartPosition = FormStartPosition.Manual;
         DoubleBuffered = true;
         AllowDrop = true;
-        AccessibleName = "Конвертер изображений. Выберите формат стрелками и нажмите Enter. Escape закрывает окно.";
-        int size = Math.Max(290,Font.Height*18);
+        AccessibleName = "Конвертер изображений, видео и документов. Выберите формат стрелками и нажмите Enter. Escape закрывает окно.";
+        int size = Math.Max(380,Font.Height*22);
         ClientSize = new Size(size,size);
         using (var path = new System.Drawing.Drawing2D.GraphicsPath())
         {
@@ -151,7 +152,14 @@ class Tool : Orbit
         Hide();
         try
         {
-            await Task.Run(() => ConvertFiles(paths, ext));
+            var completion = new TaskCompletionSource<bool>();
+            var worker = new System.Threading.Thread(() => {
+                try { ConvertFiles(paths,ext); completion.SetResult(true); }
+                catch (Exception ex) { completion.SetException(ex); }
+            }) { IsBackground=true };
+            worker.SetApartmentState(System.Threading.ApartmentState.STA);
+            worker.Start();
+            await completion.Task;
             Warn("Готово файлов: " + paths.Length + ". Копии .orbit." + ext.ToLowerInvariant() +
                  " сохранены рядом с оригиналами.");
         }
@@ -289,13 +297,98 @@ class Tool : Orbit
             finally { canvas.UnlockBits(data); }
         }
     }
+    // Keep file names out of the PowerShell source, including apostrophes, $, and brackets.
+    // Use the Windows media codecs; no external encoder or network access.
+    const string Transcode = @"
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+$null=[Windows.Media.MediaProperties.MediaEncodingProfile,Windows.Media.MediaProperties,ContentType=WindowsRuntime]
+$null=[Windows.Media.Transcoding.MediaTranscoder,Windows.Media.Transcoding,ContentType=WindowsRuntime]
+$null=[Windows.Media.Transcoding.PrepareTranscodeResult,Windows.Media.Transcoding,ContentType=WindowsRuntime]
+$methods=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Length -eq 1 }
+function WaitResult($op,$type) {
+ $m=$methods | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+ $task=$m.MakeGenericMethod($type).Invoke($null,@($op))
+ return $task.GetAwaiter().GetResult()
+}
+$source=WaitResult ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:ST_INPUT)) ([Windows.Storage.StorageFile])
+$dest=WaitResult ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:ST_OUTPUT)) ([Windows.Storage.StorageFile])
+$profile=if ($env:ST_FORMAT -eq 'MP4') { [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateMp4('Auto') } else { [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateWmv('Auto') }
+$t=[Windows.Media.Transcoding.MediaTranscoder]::new()
+$r=WaitResult ($t.PrepareFileTranscodeAsync($source,$dest,$profile)) ([Windows.Media.Transcoding.PrepareTranscodeResult])
+if (!$r.CanTranscode) { throw $r.FailureReason }
+$m=$methods | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncActionWithProgress`1' } | Select-Object -First 1
+$task=$m.MakeGenericMethod([double]).Invoke($null,@($r.TranscodeAsync()))
+$task.GetAwaiter().GetResult()
+";
+    static void Video(FileInfo source,string target,string ext)
+    {
+        if (Environment.OSVersion.Platform!=PlatformID.Win32NT) throw new PlatformNotSupportedException("Требуются кодеки Windows.");
+        var start=new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
+            "-NoLogo -NoProfile -NonInteractive -Command \"" + Transcode + "\"") {
+            UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Environment.SystemDirectory };
+        start.EnvironmentVariables["ST_INPUT"]=source.FullName;
+        start.EnvironmentVariables["ST_OUTPUT"]=target;
+        start.EnvironmentVariables["ST_FORMAT"]=ext;
+        using (var process=System.Diagnostics.Process.Start(start))
+        {
+            if (!process.WaitForExit(3600000))
+            {
+                process.Kill();
+                process.WaitForExit(3000);
+                throw new TimeoutException("Время конвертации превысило час.");
+            }
+            if (process.ExitCode!=0 || new FileInfo(target).Length==0)
+                throw new IOException("Windows не удалось преобразовать видео. Проверьте кодеки и доступ к PowerShell.");
+        }
+    }
+    static void ConvertOther(FileInfo source,string output,string ext)
+    {
+        bool video=ext=="MP4" || ext=="WMV";
+        var allowed=video ? new[]{".mp4",".mov",".avi",".mkv",".wmv",".m4v",".webm"} :
+            new[]{".txt",".md",".csv",".tsv",".rtf"};
+        if (!allowed.Contains(source.Extension.ToLowerInvariant()) ||
+            source.Length > (video ? 8L*1024*1024*1024 : 4L*1024*1024))
+            throw new IOException(video ? "Выберите локальный видеофайл до 8 ГиБ." : "Нужен текстовый документ до 4 МиБ.");
+        string tmp=Path.Combine(source.DirectoryName,Guid.NewGuid().ToString("N")+"."+ext.ToLowerInvariant());
+        using(File.Open(tmp, FileMode.CreateNew, FileAccess.Write)) {}
+        try
+        {
+            if (video) Video(source,tmp,ext);
+            else
+            {
+                string plain;
+                using (var box=new RichTextBox { DetectUrls=false })
+                {
+                    if (source.Extension.Equals(".rtf",StringComparison.OrdinalIgnoreCase))
+                        box.LoadFile(source.FullName,RichTextBoxStreamType.RichText);
+                    else box.Text=File.ReadAllText(source.FullName,new System.Text.UTF8Encoding(false,true));
+                    plain=box.Text;
+                    if (ext=="RTF") box.SaveFile(tmp,RichTextBoxStreamType.RichText);
+                    else File.WriteAllText(tmp,ext=="HTML" ? "<!doctype html><meta charset=utf-8><pre>"+
+                        System.Net.WebUtility.HtmlEncode(plain)+"</pre>" : plain);
+                }
+            }
+            File.Move(tmp,output);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
     static void ConvertFiles(string[] paths, string ext)
     {
         foreach (var path in paths)
         {
             var info = new FileInfo(path);
             if (info.FullName.StartsWith(@"\\") || new DriveInfo(info.FullName.Substring(0, 3)).DriveType == DriveType.Network ||
-                !info.Exists || info.Length > 48 * 1024 * 1024 ||
+                !info.Exists || (info.Attributes & FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Выберите локальный файл.");
+            string output = Path.ChangeExtension(info.FullName, "orbit." + ext.ToLowerInvariant());
+            if (File.Exists(output)) throw new IOException("Файл уже существует: "+output);
+            int index=Array.IndexOf(Formats,ext);
+            if (index<0) throw new InvalidDataException("Неизвестный формат.");
+            if (index>=10) { ConvertOther(info,output,ext); continue; }
+            if (info.Length > 48 * 1024 * 1024 ||
                 !new[] { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".webp", ".tga" }.Contains(
                     info.Extension.ToLowerInvariant()))
                 throw new IOException("Нужны локальные изображения до 48 МБ");
@@ -304,7 +397,6 @@ class Tool : Orbit
                          : ext == "TIFF" ? ImageFormat.Tiff
                          : ext == "BMP" ? ImageFormat.Bmp
                                         : ImageFormat.Gif;
-            string output = Path.ChangeExtension(path, "orbit." + ext.ToLowerInvariant());
             using (var img = Source(info))
             {
                 if ((long)img.Width * img.Height > 32000000)

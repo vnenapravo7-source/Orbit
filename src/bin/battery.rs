@@ -1,5 +1,3 @@
-#[path = "battery/history.rs"]
-mod history;
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use hub::core::*;
 use sha2::{Digest, Sha256};
@@ -379,10 +377,6 @@ fn scan() -> Output {
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    if let Err(e) = history::update(&mut rows) {
-        eprintln!("История заряда: {e}");
-        errors.push(e);
-    }
     if rows.is_empty() && !errors.is_empty() {
         return Err(errors.join(" · "));
     }

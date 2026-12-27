@@ -17,7 +17,6 @@ using System.Security.Cryptography;
 
 static class Wardrobe
 {
-    const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/KuroCat-Sphynx/89b8c90214f2c61d3208877310bbc0e935cc584f/outputs/";
     internal sealed class Pack
     {
         public readonly string Name, Title, Hash;
@@ -42,14 +41,10 @@ static class Wardrobe
     {
         string path = Path.Combine(root, pack.Local);
         if (File.Exists(path) && new FileInfo(path).Length == pack.Size && pack.Valid(File.ReadAllBytes(path))) return;
-        var request = (HttpWebRequest)WebRequest.Create(Source + pack.Name);
-        request.AllowAutoRedirect = false;
-        request.ReadWriteTimeout = request.Timeout = 15000;
         byte[] bytes = new byte[pack.Size];
-        using (var response = (HttpWebResponse)request.GetResponse())
-        using (var stream = response.GetResponseStream())
+        using (var stream = typeof(Wardrobe).Assembly.GetManifestResourceStream("sTools." + Path.GetFileName(pack.Name)))
         {
-            if (response.StatusCode != HttpStatusCode.OK) throw new IOException("Сервер не предоставил пресет.");
+            if (stream == null) throw new IOException("В пакете отсутствует " + pack.Title);
             for (int offset = 0; offset < bytes.Length;)
             {
                 int n = stream.Read(bytes, offset, bytes.Length - offset);
@@ -169,7 +164,7 @@ class Tool : Orbit
         Every(65, Tick);
         Show();
         string path = Path.Combine(Root, options.Preset);
-        if (File.Exists(path)) BeginInvoke((Action)delegate { LoadSkin(path, options.Model, false); });
+        BeginInvoke((Action)delegate { Install(File.Exists(path) ? path : null); });
     }
     void Save()
     {
@@ -213,7 +208,7 @@ class Tool : Orbit
         if (!Visible) Show();
         foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         if (loading) { menu.Items.Add("Загрузка…").Enabled = false; menu.Show(Cursor.Position); return; }
-        Add("Загрузить 5 вариантов · 8,5 МБ", Install);
+        Add("Восстановить 5 вариантов", () => Install(null));
         foreach (var pack in Wardrobe.Packs)
         {
             string local = Path.Combine(Root, pack.Local);
@@ -250,7 +245,7 @@ class Tool : Orbit
         Add("Скрыть", Hide);
         menu.Show(Cursor.Position);
     }
-    async void Install()
+    async void Install(string previous)
     {
         if (loading || stopping) return;
         loading = true;
@@ -265,11 +260,11 @@ class Tool : Orbit
         }
         catch (Exception e)
         {
-            if (!stopping) Warn("Не удалось получить пресеты с GitHub. Доступен импорт JSON. " + e.Message);
+            if (!stopping) Warn("Не удалось открыть встроенные пресеты. Доступен импорт JSON. " + e.Message);
             return;
         }
         finally { loading = false; if (!stopping) Invalidate(); }
-        if (!stopping) LoadSkin(Path.Combine(Root, Wardrobe.Packs[0].Local), false, false);
+        if (!stopping) LoadSkin(previous ?? Path.Combine(Root, Wardrobe.Packs[1].Local), previous != null && options.Model, false);
     }
     void Import()
     {
@@ -316,20 +311,13 @@ class Tool : Orbit
     static Bitmap DecodeLayer(string uri)
     {
         byte[] bytes = Inline(uri);
-        try
-        {
-            using (var stream = new MemoryStream(bytes))
-            {
-                var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
-                var frame = decoder.Frames[0];
-                if (frame.PixelWidth > 2048 || frame.PixelHeight > 2048) throw new IOException("Слишком большой слой");
-                return Pixels(frame);
-            }
-        }
-        catch (NotSupportedException)
-        {
-            if (!uri.StartsWith("data:image/webp;", StringComparison.OrdinalIgnoreCase)) throw;
+        if (uri.StartsWith("data:image/webp;", StringComparison.OrdinalIgnoreCase))
             return DecodeWebP(bytes);
+        using (var stream = new MemoryStream(bytes))
+        using (var image = Image.FromStream(stream, false, true))
+        {
+            if (image.Width > 2048 || image.Height > 2048) throw new IOException("Слишком большой слой");
+            return new Bitmap(image);
         }
     }
     async void LoadSkin(string path, bool preferModel, bool import)
@@ -382,10 +370,17 @@ class Tool : Orbit
             throw new InvalidDataException("Проверьте размер холста и количество слоёв.");
         double amplitude = Math.Max(0, Math.Min(.05, Num(nextSprite, "breathAmp", 0)));
         Model nextModel = null;
-        if (data.ContainsKey("glb3d"))
+        if (preferModel && data.ContainsKey("glb3d"))
         {
-            try { nextModel = new Model(Inline((string)((Map)data["glb3d"])["dataUrl"]), json); }
-            catch (Exception ex) { Warn("3D недоступен. " + ex.Message); }
+            try {
+                nextModel = new Model(Inline((string)((Map)data["glb3d"])["dataUrl"]), json);
+                nextModel.Frame(false,false,false);
+            }
+            catch (Exception ex) {
+                if (nextModel != null) nextModel.Dispose();
+                nextModel = null;
+                Console.Error.WriteLine("3D недоступен, включён 2D. " + ex.Message);
+            }
         }
         foreach (var pair in source)
         {

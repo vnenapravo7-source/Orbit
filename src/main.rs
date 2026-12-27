@@ -2,6 +2,7 @@
 mod backup;
 mod charge;
 mod maintenance;
+mod meters;
 mod shortcuts;
 
 use hub::core::*;
@@ -77,6 +78,10 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
                 .unwrap_or(false),
         })
         .collect();
+    let sessions: Vec<_> = data.iter().filter(|d| d.session).cloned().collect();
+    if !ui.get_sessions().iter().eq(sessions.iter().cloned()) {
+        ui.set_sessions(Rc::new(VecModel::from(sessions)).into());
+    }
     let current = ui.get_devices();
     if current.row_count() != data.len() {
         ui.set_devices(Rc::new(VecModel::from(data)).into());
@@ -309,6 +314,9 @@ impl State {
                 &self.db,
                 &self.manual,
             );
+            if id == "brightness" && ui.get_devices().row_count() == 0 {
+                rows(ui, &displays::inventory(ui), &self.db, &self.manual);
+            }
             self.request(ui, id, Request::default())
         } else {
             self.catalog(ui);
@@ -539,11 +547,14 @@ impl State {
                         .get("battery")
                         .and_then(|v| v.iter().find(|d| d.0 == key))
                         .ok_or("Устройство отключено")?;
-                    c.rename(&self.db, item)?;
+                    c.rename(&self.db, item, value == 1)?;
                 }
             }
             "sound" => platform::settings(),
-            "eq" => self.edit(ui, key)?,
+            "eq" => {
+                self.edit(ui, key)?;
+                ui.set_eq_details(value == 1);
+            }
             "hardware" => self.hardware(ui, key, value)?,
             "back-eq" => {
                 self.go(ui, "eq")?;
@@ -553,7 +564,7 @@ impl State {
             | "preset" => self.adjust(ui, action, key, value)?,
             "stream" => self.stream(ui, key)?,
             "licenses" => {
-                let file = packages::root().join("ThirdParty-0.4.1.txt");
+                let file = packages::root().join("ThirdParty-0.4.2.txt");
                 let data = flate2::read::GzDecoder::new(
                     &include_bytes!("../assets/ThirdParty.txt.gz")[..],
                 );
@@ -698,6 +709,18 @@ impl State {
                     if !self.active(&id) {
                         continue;
                     }
+                    let mut display_error = None;
+                    let res = if id == "brightness" && !matches!(&res,Ok(v) if !v.is_empty()) {
+                        let fallback = displays::inventory(ui);
+                        if !fallback.is_empty() {
+                            display_error = res.err();
+                            Ok(fallback)
+                        } else {
+                            res
+                        }
+                    } else {
+                        res
+                    };
                     let msg = match res {
                         Ok(mut items) => {
                             if id == "brightness" {
@@ -746,7 +769,7 @@ impl State {
                                 rows(ui, &items, &self.db, &self.manual)
                             }
                             self.cache.insert(id.clone(), items);
-                            msg.to_owned()
+                            display_error.unwrap_or_else(|| msg.to_owned())
                         }
                         Err(e) => {
                             if id == "battery" {
@@ -917,7 +940,7 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        if let Some(previous) = ["v0.4.0", "v0.3.1", "v0.3.0"]
+        if let Some(previous) = ["v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
             .map(|v| packages::root().join(v))
             .into_iter()
             .find(|p| p.is_dir())
@@ -952,12 +975,63 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
     let weak = ui.as_weak();
     let app = state.clone();
+    let history = Rc::new(RefCell::new((Vec::<String>::new(), Vec::<String>::new())));
+    let stack = history.clone();
     ui.on_nav(move |id| {
         if let Some(ui) = weak.upgrade() {
+            let from = ui.get_page();
             if let Err(e) = app.borrow_mut().go(&ui, &id) {
                 ui.set_status(e.into())
+            } else if from != ui.get_page()
+                && !matches!(from.as_str(), "eq" | "hardware" | "display")
+            {
+                let mut h = stack.borrow_mut();
+                if h.0.len() >= 64 {
+                    h.0.remove(0);
+                }
+                h.0.push(from.to_string());
+                h.1.clear();
             }
         }
+    });
+    use slint::winit_030::{
+        winit::event::{ElementState, MouseButton, WindowEvent},
+        EventResult, WinitWindowAccessor,
+    };
+    let weak = ui.as_weak();
+    let app = state.clone();
+    ui.window().on_winit_window_event(move |_, ev| {
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: button @ (MouseButton::Back | MouseButton::Forward),
+            ..
+        } = ev
+        {
+            if let Some(ui) = weak.upgrade() {
+                let from = ui.get_page().to_string();
+                let mut h = history.borrow_mut();
+                let backward = *button == MouseButton::Back;
+                let dest = match (backward, from.as_str()) {
+                    (true, "eq" | "hardware") => Some("audio".to_string()),
+                    (true, "display") => Some("brightness".to_string()),
+                    (true, _) => h.0.pop(),
+                    _ => h.1.pop(),
+                };
+                if let Some(page) = dest {
+                    if let Err(e) = app.borrow_mut().go(&ui, &page) {
+                        ui.set_status(e.into());
+                    } else if !matches!(from.as_str(), "eq" | "hardware" | "display") {
+                        if backward {
+                            h.1.push(from);
+                        } else {
+                            h.0.push(from);
+                        }
+                    }
+                }
+            }
+            return EventResult::PreventDefault;
+        }
+        EventResult::Propagate
     });
     let weak = ui.as_weak();
     let app = state.clone();
@@ -971,13 +1045,15 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     let weak = ui.as_weak();
     let app = state.clone();
     let timer = slint::Timer::default();
+    let mut peaks = meters::Peaks::default();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
         move || {
             if let Some(ui) = weak.upgrade() {
                 if let Ok(mut s) = app.try_borrow_mut() {
-                    s.tick(&ui)
+                    s.tick(&ui);
+                    peaks.tick(&ui);
                 }
             }
         },

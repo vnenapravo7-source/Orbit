@@ -7,7 +7,7 @@ using System.Runtime.InteropServices.ComTypes;
 
 // DirectShow's in-box RGB converter and Sample Grabber. Only pull frames while a
 // user-visible preview is running. All graph calls stay on the owning STA.
-sealed class VideoInput : IDisposable
+public sealed class VideoInput : IDisposable
 {
     [ComImport, Guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface Devices
@@ -36,7 +36,9 @@ sealed class VideoInput : IDisposable
         void SetFiltergraph(Graph graph);
         void GetGraph();
         void SetOutput();
-        void Find();
+        [PreserveSig]
+        int Find(ref Guid category, ref Guid type, Filter source, ref Guid iid,
+                 [MarshalAs(UnmanagedType.Interface)] out StreamConfig config);
         void RenderStream(ref Guid category, ref Guid type, [MarshalAs(UnmanagedType.IUnknown)] object source,
                           Filter transform, Filter sink);
     }
@@ -66,6 +68,83 @@ sealed class VideoInput : IDisposable
         void Buffer(int on);
         [PreserveSig]
         int Current(ref int bytes, IntPtr data);
+        void GetCurrentSample();
+        void Callback(Samples callback, int method);
+    }
+    [ComVisible(true), Guid("0579154A-2B53-4994-B0D0-E773148EFF85"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface Samples
+    {
+        [PreserveSig] int SampleCB(double seconds, IntPtr sample);
+        [PreserveSig] int BufferCB(double seconds, IntPtr data, int bytes);
+    }
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class Signal : Samples
+    {
+        public Action Ready;
+        public int SampleCB(double seconds, IntPtr sample) { return 0; }
+        public int BufferCB(double seconds, IntPtr data, int bytes)
+        {
+            Ready();
+            return 0;
+        }
+    }
+    [ComImport, Guid("C6E13340-30AC-11D0-A18C-00A0C9118956"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface StreamConfig
+    {
+        [PreserveSig] int SetFormat(IntPtr media);
+        void GetFormat();
+        [PreserveSig] int GetNumberOfCapabilities(out int count, out int size);
+        [PreserveSig] int GetStreamCaps(int index, out IntPtr media, IntPtr caps);
+    }
+    // Choose a mode advertised by the capture pin. Preserve driver defaults on unsupported devices.
+    void SelectMode(Builder b, Guid capture, Guid video, Guid info, int target)
+    {
+        Guid iid = typeof(StreamConfig).GUID;
+        StreamConfig cfg;
+        if (b.Find(ref capture, ref video, (Filter)source, ref iid, out cfg) != 0 || cfg == null)
+            return;
+        IntPtr caps = IntPtr.Zero;
+        try
+        {
+            int length, size;
+            if (cfg.GetNumberOfCapabilities(out length, out size) != 0 || size < 1 || size > 65536 || length > 4096)
+                return;
+            caps = Marshal.AllocCoTaskMem(size);
+            long best = 0;
+            for (int i = 0; i < length; i++)
+            {
+                IntPtr ptr;
+                if (cfg.GetStreamCaps(i, out ptr, caps) != 0 || ptr == IntPtr.Zero)
+                    continue;
+                var m = (Media)Marshal.PtrToStructure(ptr, typeof(Media));
+                try
+                {
+                    if (m.format != info || m.length < 88 || m.data == IntPtr.Zero)
+                        continue;
+                    int w = Marshal.ReadInt32(m.data, 52), h = Math.Abs(Marshal.ReadInt32(m.data, 56));
+                    long interval = Marshal.ReadInt64(m.data, 40);
+                    if (interval <= 0 || w < 320 || h < 240 || w > 1920 || h > 1080)
+                        continue;
+                    int rate = (int)Math.Round(10000000.0 / interval);
+                    if (rate > target || rate < 15)
+                        continue;
+                    long score = rate * 10000000L + w * h;
+                    if (score > best && cfg.SetFormat(ptr) == 0)
+                        best = score;
+                }
+                finally
+                {
+                    Marshal.FreeCoTaskMem(m.data);
+                    if (m.unknown != IntPtr.Zero) Marshal.Release(m.unknown);
+                    Marshal.FreeCoTaskMem(ptr);
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(caps);
+            Release(cfg);
+        }
     }
     [ComImport, Guid("C6E13360-30AC-11D0-A18C-00A0C9118956"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface ProcAmp
@@ -217,7 +296,7 @@ sealed class VideoInput : IDisposable
             return new Size(width, height);
         }
     }
-    public VideoInput(int index)
+    public VideoInput(int index, int fps = 30, Action ready = null)
     {
         try
         {
@@ -239,6 +318,7 @@ sealed class VideoInput : IDisposable
             var video = new Guid("73646976-0000-0010-8000-00AA00389B71");
             var rgb = new Guid("E436EB7D-524F-11CE-9F53-0020AF0BA770");
             var info = new Guid("05589F80-C356-11CE-BF01-00AA0055595A");
+            SelectMode(b, capture, video, info, fps);
             Media format = new Media { type = video, subtype = rgb, format = info };
             grab.SetType(ref format);
             b.RenderStream(ref capture, ref video, source, (Filter)grabber, (Filter)sink);
@@ -265,6 +345,8 @@ sealed class VideoInput : IDisposable
             count = stride * height;
             pixels = Marshal.AllocCoTaskMem(count);
             grab.Buffer(1);
+            if (ready != null)
+                grab.Callback(new Signal { Ready = ready }, 1);
             ((Playback)graph).Run();
             running = true;
         }

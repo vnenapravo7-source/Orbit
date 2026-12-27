@@ -84,8 +84,6 @@ class Tool : Orbit
         catch (TimeoutException) { return null; }
         return result.Count == 0 ? null : result;
     }
-    readonly string ruleFile = Path.Combine(Root,"panel-blocked.txt");
-    readonly ContextMenuStrip rules = new ContextMenuStrip();
     static string ApplicationPath(Row row)
     {
         if (row == null) throw new InvalidOperationException("Выберите процесс.");
@@ -96,58 +94,10 @@ class Tool : Orbit
             return Path.GetFullPath(app.MainModule.FileName);
         }
     }
-    void ChangeRule(string path, bool block)
+    void ShowFolder()
     {
-        string action = block ? "Запретить" : "Разрешить";
-        if (MessageBox.Show(this, action + " запуск через панель sTools?\r\n" + path +
-            "\r\nПроводник, другие приложения и работающие процессы это правило не затронет.",
-            "Правило панели", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        var entries = new HashSet<string>(File.Exists(ruleFile) ? File.ReadAllLines(ruleFile) : new string[0],
-            StringComparer.OrdinalIgnoreCase);
-        if (block) entries.Add(path); else entries.Remove(path);
-        string temporary = ruleFile + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllLines(temporary,entries);
-            if (File.Exists(ruleFile)) File.Replace(temporary,ruleFile,null);
-            else File.Move(temporary,ruleFile);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-        status.Text = (block ? "Запуск с панели запрещён · " : "Запуск с панели разрешён · ") + path;
-    }
-    void RuleMenu()
-    {
-        foreach (var old in rules.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
-        var row = Selected();
-        if (row != null)
-        {
-            rules.Items.Add("Запретить запуск с панели · " + row.name, null, delegate {
-                try { ChangeRule(ApplicationPath(row),true); }
-                catch (Exception e) { Warn(e.Message); }
-            });
-            rules.Items.Add("Открыть папку",null,delegate {
-                try { Process.Start(Path.GetDirectoryName(ApplicationPath(row))); }
-                catch (Exception e) { Warn(e.Message); }
-            });
-        }
-        rules.Items.Add("Добавить программу…",null,delegate {
-            try
-            {
-                using (var picker = new OpenFileDialog { Filter = "Программы|*.exe" })
-                    if (picker.ShowDialog(this) == DialogResult.OK) ChangeRule(picker.FileName,true);
-            }
-            catch (Exception e) { Warn(e.Message); }
-        });
-        rules.Items.Add(new ToolStripSeparator());
-        var paths = File.Exists(ruleFile) ? File.ReadAllLines(ruleFile) : new string[0];
-        if (paths.Length == 0) rules.Items.Add(new ToolStripMenuItem("Запретов нет") { Enabled = false });
-        foreach (var file in paths)
-            rules.Items.Add("Разрешить · " + file,null,delegate {
-                try { ChangeRule(file,false); }
-                catch (Exception e) { Warn(e.Message); }
-            });
-        rules.Show(Cursor.Position);
+        try { Process.Start(Path.GetDirectoryName(ApplicationPath(Selected()))); }
+        catch (Exception e) { Warn(e.Message); }
     }
     protected override void StartModule()
     {
@@ -179,7 +129,7 @@ class Tool : Orbit
         toggle.Click += delegate { tree = !tree; toggle.Text = tree ? "Список" : "Дерево"; Render(); };
         bar.Controls.Add(toggle);
         bar.Controls.Add(pause);
-        bar.Controls.Add(ButtonFor("Правила панели",RuleMenu));
+        bar.Controls.Add(ButtonFor("Открыть папку",ShowFolder));
         bar.Controls.Add(ButtonFor("Сведения", Details));
         bar.Controls.Add(ButtonFor("Кто открыл файл?", FindFile));
         bar.Controls.Add(ButtonFor("Сброс", delegate { owners = null; filter.Clear(); Render(); }));
@@ -200,10 +150,10 @@ class Tool : Orbit
         Controls.Add(bar);
         filter.TextChanged += delegate { Render(); };
         link = MemoryMappedFile.CreateOrOpen(IpcPrefix + "tasks-selection", 16);
-        Every(2000, delegate { if (Visible && !paused && !rules.Visible) RefreshRows(); });
+        Every(2000, delegate { if (Visible && !paused) RefreshRows(); });
         Open();
     }
-    protected override void StopModule() { rules.Dispose(); if (link != null) link.Dispose(); }
+    protected override void StopModule() { if (link != null) link.Dispose(); }
     protected override void Open()
     {
         if (link != null)

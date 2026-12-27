@@ -18,7 +18,12 @@ pub const CATALOG: &[Module] = &[
         "Bluetooth и USB-приёмники",
         "BatteryMonitorOffline Bluetooth",
     ),
-    Module("desktop", "Панель", "Избранное, окна и нагрузка", "Smooth"),
+    Module(
+        "desktop",
+        "Панель",
+        "Smooth · панель, Пуск и Alt+Tab",
+        "Smooth",
+    ),
     Module(
         "cat",
         "Сфинкс",
@@ -27,7 +32,7 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "pets",
-        "Питомцы",
+        "Codex Pets",
         "Импорт питомцев и следование за курсором",
         "Codex Pets Cat Cursor",
     ),
@@ -93,7 +98,7 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "trace",
-        "Плавность",
+        "Анализ FPS",
         "FPS и скачки времени кадра · CSV",
         "Stuttometer ETW",
     ),

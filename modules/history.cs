@@ -538,6 +538,8 @@ class Tool : Orbit
             if (initialized) network = (delta / seconds / 1048576).ToString("F1");
         }
         catch (NetworkInformationException) { network = "нет данных"; }
+        catch (NotImplementedException) { network = "недоступно"; }
+        catch (NotSupportedException) { network = "недоступно"; }
         metrics.Text = "6 мин    CPU " + cpu.ToString("F1") + "%   ·   ОЗУ " + (known ? memory.load + "%" : "—") +
             "   ·   GPU " + gpuText + "   ·   Диск " + io + " МБ/с   ·   Сеть " + network + " МБ/с";
         chart.Enqueue(new PointF((float)cpu, memory.load));

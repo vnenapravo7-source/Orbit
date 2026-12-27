@@ -11,17 +11,18 @@ internal sealed class ShotEditor : Form
     readonly Color surface, ink, muted, accent, panel, well, edge;
     readonly Color[] palette = { Color.FromArgb(229,68,24), Color.FromArgb(245,190,43),
         Color.FromArgb(32,166,109), Color.FromArgb(41,117,232), Color.White, Color.FromArgb(29,30,34) };
-    readonly string[] labels = { "Стрелка", "Номер", "Выделить", "Обрезать", "Блюр", "Текст" };
+    readonly string[] labels = { "Стрелка", "Номер", "Выделить", "Обрезать", "Блюр", "Текст", "Кисть" };
     readonly string[] help = { "Протяните от начала стрелки к цели", "Щёлкните для следующего номера",
         "Обведите нужный фрагмент", "Протяните рамку нового кадра", "Выделите область для размытия",
-        "Щёлкните в месте надписи   ·   Enter — готово" };
+        "Щёлкните в месте надписи   ·   Enter — готово", "Рисуйте левой кнопкой мыши" };
     readonly Dictionary<int, Rectangle> buttons = new Dictionary<int, Rectangle>();
     const int UndoId=10, RedoId=11, CopyId=12, SaveId=13, CloseId=14, FitId=15, ColorId=20, ThinId=30, ThickId=31;
     Instrument selected;
     int colorIndex, weight=4, hover=-1;
     float scale=1, zoom=1;
     Point pan, panStart, anchor;
-    bool panning;
+    bool panning, moving;
+    Point moveOffset;
     Mark pending;
     TextBox input;
     Font inputFont;
@@ -129,6 +130,8 @@ internal sealed class ShotEditor : Form
                     for(int i=0;i<3;i++) for(int j=0;j<3;j++)
                     { int r=1+(i+j)%2; g.FillEllipse(b,3+6*i-r,3+6*j-r,r*2,r*2); }
                     break;
+                case Instrument.Brush:
+                    g.DrawLine(p,6,12,16,2); g.FillEllipse(b,1,11,6,6); break;
                 case Instrument.Text:
                     g.DrawLine(p,2,3,16,3); g.DrawLine(p,9,3,9,16); g.DrawLine(p,6,16,12,16); break;
             }
@@ -146,11 +149,11 @@ internal sealed class ShotEditor : Form
         Command(g,CopyId,Rect(w-351,12,121,34),"Копировать");
         Command(g,SaveId,Rect(w-223,12,155,34),"Сохранить PNG",true,true);
         Command(g,CloseId,Rect(w-53,12,34,34),"×");
-        int x=(w-812)/2, y=h-107;
-        Pill(g,Rect(x,y,812,55),panel,23);
-        int[] widths={106,94,118,116,82,86};
+        int x=(w-904)/2, y=h-107;
+        Pill(g,Rect(x,y,904,55),panel,23);
+        int[] widths={106,94,118,116,82,86,92};
         x+=8;
-        for(int i=0;i<6;i++)
+        for(int i=0;i<labels.Length;i++)
         {
             var r=Rect(x,y+7,widths[i]-3,41);
             buttons[i]=r;
@@ -185,7 +188,7 @@ internal sealed class ShotEditor : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g=e.Graphics;
-        scale=Math.Max(.45f,Math.Min(g.DpiX/96f,Math.Min(ClientSize.Width/850f,ClientSize.Height/470f)));
+        scale=Math.Max(.45f,Math.Min(g.DpiX/96f,Math.Min(ClientSize.Width/940f,ClientSize.Height/470f)));
         stage=new Rectangle(D(18),D(60),ClientSize.Width-D(36),ClientSize.Height-D(182));
         LayoutImage();
         g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -256,7 +259,7 @@ internal sealed class ShotEditor : Form
             FinishText(id!=UndoId);
             if (id==UndoId) return;
         }
-        if (id>=0 && id<6) selected=(Instrument)id;
+        if (id>=0 && id<labels.Length) selected=(Instrument)id;
         else if (id>=ColorId && id<ColorId+palette.Length) colorIndex=id-ColorId;
         else if (id==ThickId) weight=Math.Min(12,weight+1);
         else if (id==ThinId) weight=Math.Max(1,weight-1);
@@ -285,6 +288,7 @@ internal sealed class ShotEditor : Form
         if (e.Button!=MouseButtons.Left || panning) return;
         int id=Hit(e.Location);
         if (id>=0) { ActionFor(id); return; }
+        if (e.Y < D(55)) { moving=true; moveOffset=e.Location; Capture=true; return; }
         if (input!=null) { FinishText(true); return; }
         if (!picture.Contains(e.Location) || !stage.Contains(e.Location)) return;
         var pt=ToImage(e.Location);
@@ -296,6 +300,7 @@ internal sealed class ShotEditor : Form
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (moving) { Location=Point.Subtract(Cursor.Position, new Size(moveOffset)); return; }
         if (panning)
         {
             pan=new Point(panStart.X+e.X-anchor.X,panStart.Y+e.Y-anchor.Y);
@@ -303,7 +308,7 @@ internal sealed class ShotEditor : Form
         }
         if (pending!=null && input==null)
         {
-            pending.B=ToImage(e.Location); Invalidate(stage); return;
+            pending.MoveTo(ToImage(e.Location)); Invalidate(stage); return;
         }
         int next=Hit(e.Location);
         if (next!=hover) { hover=next; Invalidate(); }
@@ -312,10 +317,11 @@ internal sealed class ShotEditor : Form
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        if (moving) { moving=false; Capture=false; return; }
         if (panning && e.Button==MouseButtons.Middle) { panning=false; Capture=false; return; }
         if (pending==null || input!=null || e.Button!=MouseButtons.Left) return;
         Mark mark=pending; pending=null; Capture=false;
-        mark.B=ToImage(e.Location);
+        mark.MoveTo(ToImage(e.Location));
         if (mark.Kind==Instrument.Number && !doc.View.Contains(mark.B)) { Invalidate(); return; }
         if (mark.Kind==Instrument.Number) mark.A=mark.B;
         doc.Commit(mark);
@@ -324,6 +330,7 @@ internal sealed class ShotEditor : Form
     }
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
+        if (!Capture) moving=false;
         if (!Capture && input==null) { panning=false; pending=null; Invalidate(); }
         base.OnMouseCaptureChanged(e);
     }
@@ -360,7 +367,7 @@ internal sealed class ShotEditor : Form
         else if (key==(Keys.Control|Keys.Y) || key==(Keys.Control|Keys.Shift|Keys.Z)) ActionFor(RedoId);
         else if (key==(Keys.Control|Keys.C)) ActionFor(CopyId);
         else if (key==(Keys.Control|Keys.S) || key==Keys.Enter) ActionFor(SaveId);
-        else if (key>=Keys.D1 && key<=Keys.D6) ActionFor((int)key-(int)Keys.D1);
+        else if (key>=Keys.D1 && key<=Keys.D7) ActionFor((int)key-(int)Keys.D1);
         else if (key==Keys.D0) ActionFor(FitId);
         else return base.ProcessCmdKey(ref msg,key);
         return true;

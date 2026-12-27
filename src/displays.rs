@@ -272,6 +272,29 @@ pub fn connect(ui: &Hub, panel: &BrightPanel) {
     });
 }
 
+// Enumerate independently of the DDC/WMI worker, including when it times out.
+pub fn inventory(ui: &Hub) -> Vec<Item> {
+    use slint::winit_030::WinitWindowAccessor;
+    ui.window()
+        .with_winit_window(|w| {
+            w.available_monitors()
+                .enumerate()
+                .map(|(i, m)| {
+                    let size = m.size();
+                    let pos = m.position();
+                    let name = m.name().unwrap_or_else(|| format!("Экран {}", i + 1));
+                    Item(
+                        format!("screen:{name}:{}:{}", pos.x, pos.y),
+                        format!("{name} · {} × {}", size.width, size.height),
+                        -1,
+                        false,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
