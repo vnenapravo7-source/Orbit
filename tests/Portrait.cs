@@ -357,7 +357,7 @@ static class PortraitTests
         VisionModel[] models={PortraitEngine.FaceModel,PortraitEngine.HairModel,PortraitEngine.DepthModel};
         foreach(var model in models)Check(model.Installed(folder),model.FileName+" hash");
         var image=new PortraitImage();
-        using(var photo=new Bitmap(FileIn(folder,"portrait.jpg")))image.Capture(photo,640);
+        using(var photo=new Bitmap(FileIn(folder,"portrait.jpg")))image.Capture(photo,640,true,true);
         Size size=image.MatteSize();
         float[][] inferred;
         float[] matte,depthMap;

@@ -1139,6 +1139,24 @@ impl State {
                 .collect();
             for (id, status) in dead {
                 self.workers.remove(&id);
+                // Only an explicit recovery click in the camera worker can
+                // request one clean process. Crashes never cause retry loops.
+                const REOPEN_CAMERA: i32 = 76;
+                if id == "camera" && status.code() == Some(REOPEN_CAMERA) && self.active(&id) {
+                    if let Err(e) = self.launch(ui, &id) {
+                        let _ = self.db.set(&id, false);
+                        self.catalog(ui);
+                        ui.set_status(format!("Не удалось перезапустить камеру. {e}").into());
+                    } else if let Err(e) = self.go(ui, &id) {
+                        ui.set_status(e.into());
+                    } else {
+                        ui.set_status(
+                            "Процесс камеры перезапущен. Выберите устройство и нажмите «Включить»."
+                                .into(),
+                        );
+                    }
+                    continue;
+                }
                 if id == "router" {
                     self.router.control = None;
                     self.router.status.attached = false;

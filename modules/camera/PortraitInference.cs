@@ -9,32 +9,49 @@ sealed class PortraitImage
 {
     internal int Width, Height, Epoch;
     internal long Time;
-    int[] pixels, columns;
+    int[] pixels,columns,mattePixels,depthPixels;
+    Size matteSize;
 
-    internal unsafe void Capture(Bitmap frame,int limit)
+    unsafe void Copy(BitmapData bits,int width,int height,ref int[] plane)
+    {
+        int w=bits.Width,h=bits.Height;
+        if(plane==null || plane.Length<width*height)plane=new int[width*height];
+        if(columns==null || columns.Length<width)columns=new int[width];
+        for(int x=0;x<width;x++)columns[x]=(2*x+1)*w/(2*width);
+        for(int y=0,dst=0;y<height;y++)
+        {
+            int row=(2*y+1)*h/(2*height);
+            int* line=(int*)((byte*)bits.Scan0+row*bits.Stride);
+            for(int x=0;x<width;x++)
+            {
+                int p=line[columns[x]];
+                // A PNG may contain hidden RGB under fully transparent pixels.
+                plane[dst++]=((uint)p>>24)==0?0:p;
+            }
+        }
+    }
+
+    internal void Capture(Bitmap frame,int limit,bool matte=false,bool depth=false)
     {
         if(limit<1 || limit>640)throw new ArgumentOutOfRangeException("limit");
         int w=frame.Width,h=frame.Height;
         double scale=(double)limit/Math.Max(w,h);
         Width=Math.Max(1,(int)Math.Round(w*scale)); Height=Math.Max(1,(int)Math.Round(h*scale));
-        if(pixels==null || pixels.Length<Width*Height)pixels=new int[Width*Height];
-        if(columns==null || columns.Length<Width)columns=new int[Width];
-        for(int x=0;x<Width;x++)columns[x]=(2*x+1)*w/(2*Width);
+        double steps=16.0/Math.Max(w,h);
+        matteSize=new Size(Math.Max(2,(int)Math.Round(w*steps))*32,
+                           Math.Max(2,(int)Math.Round(h*steps))*32);
         var bits=Pixels.Lock(frame,ImageLockMode.ReadOnly);
         try
         {
-            for(int y=0,dst=0;y<Height;y++)
-            {
-                int row=(2*y+1)*h/(2*Height);
-                int* line=(int*)((byte*)bits.Scan0+row*bits.Stride);
-                for(int x=0;x<Width;x++)
-                {
-                    int p=line[columns[x]];
-                    // A selected PNG can contain RGB values hidden by its
-                    // alpha channel. Do not frame or restore an invisible face.
-                    pixels[dst++]=((uint)p>>24)==0?0:p;
-                }
-            }
+            // Read each requested grid once from the same locked exposure.
+            // In particular switching on a 640 px face detector must not
+            // resample the 512 px hair mask or the 256 px depth input.
+            if(limit==640 || !matte && !depth)Copy(bits,Width,Height,ref pixels);
+            else pixels=null;
+            if(matte)Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels);
+            else mattePixels=null;
+            if(depth)Copy(bits,256,256,ref depthPixels);
+            else depthPixels=null;
         }
         finally {frame.UnlockBits(bits);}
     }
@@ -60,19 +77,30 @@ sealed class PortraitImage
     // as close as possible instead of feeding a distorted square portrait.
     internal Size MatteSize()
     {
-        double scale=16.0/Math.Max(Width,Height);
-        return new Size(Math.Max(2,(int)Math.Round(Width*scale))*32,
-                        Math.Max(2,(int)Math.Round(Height*scale))*32);
+        return matteSize;
     }
     // MODNet: RGB [-1,1]. RVM and MiDaS Small: RGB [0,1], with ImageNet mean and
     // variance already embedded in its exported ONNX graph.
     internal void ColorInput(float[] dst,int w,int h,bool matte)
     {
         if(w<1 || h<1 || w>512 || h>512 || dst.Length!=w*h*3)throw new ArgumentException("Размер входа модели.");
-        if(columns==null || columns.Length<w)columns=new int[w];
-        for(int x=0;x<w;x++)columns[x]=(2*x+1)*Width/(2*w);
         int area=w*h;
         float gain=(matte?2f:1f)/255,bias=matte?-1f:0;
+        var plane=w==matteSize.Width && h==matteSize.Height?mattePixels:w==256 && h==256?depthPixels:null;
+        if(plane!=null)
+        {
+            for(int p=0;p<area;p++)
+            {
+                int c=plane[p];
+                dst[p]=((c>>16)&255)*gain+bias;
+                dst[p+area]=((c>>8)&255)*gain+bias;
+                dst[p+2*area]=(c&255)*gain+bias;
+            }
+            return;
+        }
+        if(pixels==null)throw new InvalidOperationException("Отсутствует вход модели.");
+        if(columns==null || columns.Length<w)columns=new int[w];
+        for(int x=0;x<w;x++)columns[x]=(2*x+1)*Width/(2*w);
         for(int y=0,p=0;y<h;y++)
         {
             int row=(2*y+1)*Height/(2*h)*Width;

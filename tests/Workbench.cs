@@ -73,7 +73,7 @@ partial class Tool
                 ui.SetEffect(Effect.NvidiaSuper,true);
                 check(ui.engine.SelectedIndex==0 && ui.sharpRtx.Visible && !ui.gpuRuntime.Visible &&
                     (ui.AvailableEffects()&CameraAssets.Maxine)==Effect.NvidiaSuper,"manual GPU activation");
-                var controls=ui.pages[9].Body.Controls;
+                var controls=ui.pages[8].Body.Controls;
                 check(controls.GetChildIndex(ui.sharpRtx)==controls.GetChildIndex(ui.superMode)+1,
                     "strength follows the super resolution mode");
                 ui.SetEffect(Effect.NvidiaScale,true);
@@ -96,16 +96,15 @@ partial class Tool
             ui.SetEffect(Effect.Lens,true);
             ui.lampX.Value=50;
             ui.lampY.Value=-63;
-            ui.portraitControls[11].Value=147;
-            ui.portraitControls[1].Value=36;
             ui.sigma.Value=28;
             ui.sharpRtx.Value=72;
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1 && File.Exists(ui.ProfileFile),"save named view");
             ui.qualityMode.SelectedIndex=0;
+            ui.targetMode.SelectedIndex=3;
             ui.detail.Value=8;
             ui.lampX.Value=-75;ui.lampY.Value=85;ui.sharpRtx.Value=14;
-            ui.sigma.Value=8;ui.beautyProfile.SelectedIndex=0;
+            ui.sigma.Value=8;
             ui.SetEffect(Effect.Lens,false);
             // Click the very same menu item that was just saved. Switching
             // through the placeholder first would mask a failed reapply.
@@ -120,14 +119,14 @@ partial class Tool
             menu.Items[1].PerformClick();
             menu.Close();
             Application.DoEvents();
+            check(ui.ResolutionHeight==2160,"preset must keep the manually selected output");
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.lampX.Value==50 && ui.lampY.Value==-63 && ui.sharpRtx.Value==72,"restore lighting and RTX");
-            check(ui.sigma.Value==28 && ui.portraitControls[11].Value==147 && ui.portraitControls[1].Value==36 &&
-                  ui.beautyProfile.SelectedIndex==4,"restore temporal and manual portrait");
+            check(ui.sigma.Value==28,"restore temporal strength");
             check(ui.items.Count==CameraTable.Features.Length-4,"all effects and four base controls in same inspector");
             check(ui.items.Select(x=>x.Item.Flag).Distinct().Count()==ui.items.Count,"unique switches");
             check(ui.qualityMode.SelectedIndex==0,"priority independent");
-            check(!ui.shareStudio.Checked && !ui.clap.Checked,"no new sharing");
+            check(!ui.shareStudio.Checked && !ui.shush.Checked && !ui.horns.Checked,"no new sharing");
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1,"no duplicate");
             ui.viewName.Text="Естественный свет";ui.SaveView(true);
@@ -145,6 +144,7 @@ partial class Tool
             foreach(int i in ui.navigation)
             {
                 var page=ui.pages[i];
+                if(i==4){check(!page.Visible,"sensor controls are hidden while editing software corrections");continue;}
                 check(page.Visible && page.Top>=last && page.Width<=ui.rail.Body.Width,"one visible rail at "+i);
                 last=page.Bottom;
                 foreach(Control item in page.Body.Controls)if(item.Visible)
@@ -158,6 +158,11 @@ partial class Tool
             check(ui.pages[3].Bottom+ui.rail.Body.Top<=ui.rail.Height+ui.pages[3].Height,"jump to output");
             ui.SelectTab(0);
             check(ui.rail.Body.Top>=-6,"jump to top");
+            ui.InputFailure("Test device busy");
+            Application.DoEvents();
+            check(ui.recovery.Visible && ui.recovery.Controls.Count==2 && ui.session==null,"driver failure offers release and Windows access");
+            check(ui.recovery.Controls.Cast<Control>().All(button=>button.Visible && button.Right<=ui.recovery.Width),"recovery actions fit");
+            ui.recovery.Visible=false;
             using(var first=new Bitmap(320,180))
             using(var second=new Bitmap(320,180))
             {
@@ -167,6 +172,26 @@ partial class Tool
                 ui.preview.Feedback(new GestureInfo(Pose.Wave,.65,.82,false,"Двигайте ладонью влево и вправо"));
                 Application.DoEvents();
                 check(ui.preview.Frame.GetPixel(10,10).G>100,"snapshot unaffected by comparison");
+                bool editorOpened=false;
+                using(var watchdog=new Timer{Interval=120})
+                {
+                    watchdog.Tick+=delegate{
+                        var editor=Application.OpenForms.OfType<ShotEditor>().FirstOrDefault();
+                        if(editor==null)return;
+                        watchdog.Stop();
+                        try
+                        {
+                            var doc=(ShotDocument)typeof(ShotEditor).GetField("doc",System.Reflection.BindingFlags.Instance|
+                                System.Reflection.BindingFlags.NonPublic).GetValue(editor);
+                            editorOpened=editor.Visible && editor.Width<Screen.FromControl(editor).WorkingArea.Width &&
+                                doc.Canvas.Size==second.Size && doc.Canvas.GetPixel(10,10).G>100;
+                        }
+                        finally{editor.Close();}
+                    };
+                    watchdog.Start();
+                    ui.ShowShot(ui.preview.Frame);
+                }
+                check(editorOpened && ui.preview.Frame.GetPixel(10,10).G>100,"camera opens a windowed editor with the processed frame and keeps the preview alive");
                 ui.inspect.SelectedIndex=1;
                 check(ui.preview.ZoomLevel==2,"local zoom");
                 ui.preview.Black=true;
@@ -179,6 +204,8 @@ partial class Tool
             }
             if(args.Contains("--show"))
             {
+                ui.targetMode.SelectedIndex=2;
+                ui.qualityMode.SelectedIndex=1;
                 ui.Size=new Size(1184,778);
                 ui.Location=new Point(28,20);
                 ui.preview.Feedback(null);ui.inspect.SelectedIndex=0;
@@ -186,19 +213,32 @@ partial class Tool
                 ui.State("Потяните разделитель, чтобы сравнить обработку.");
                 if(args.Length>1 && File.Exists(args[1]))
                 {
-                    var before=new Bitmap(args[1]);
+                    Bitmap before;
+                    using(var sample=new Bitmap(args[1]))
+                        before=FrameOps.Scale(sample,new Size(720,720),true);
                     var after=(Bitmap)before.Clone();
                     var correction=new Adjustment{Contrast=ui.contrast.Value,Saturation=ui.saturation.Value,
                         Exposure=ui.exposure.Value,Detail=ui.detail.Value,AutoWhite=ui.balance.Checked};
                     new CpuEnhance().Apply(after,correction,0);
+                    var folder=Path.GetDirectoryName(args[1]);
+                    if(CameraAssets.X2.Installed(folder))
+                    {
+                        using(var model=new ResolutionKernel(Effect.Upscale,4,after.Width,after.Height,folder,false))
+                            FrameOps.Replace(ref after,model.Apply(after,ui.strength.Value,()=>false));
+                        ui.requested=CameraAssets.Toggle(ui.requested,Effect.Upscale,true);
+                        ui.readyModels.Add(CameraAssets.X15.FileName);ui.readyModels.Add(CameraAssets.X2.FileName);
+                        ui.RefreshResolutionPanel();
+                    }
                     ui.devices.Set(new[]{"Тестовый кадр"},0);
-                    ui.insight.Text="Коррекция меняет "+FrameProbe.Changed(FrameProbe.Read(before),FrameProbe.Read(after))+"% точек кадра";
+                    ui.insight.Text="Тестовый кадр · "+before.Width+" × "+before.Height+" → "+after.Width+" × "+after.Height;
                     ui.preview.Pair(after,before);
                     ui.splitPreview=ui.compare.Highlighted=ui.compare.Enabled=ui.privacy.Enabled=ui.shot.Enabled=true;
                     ui.start.Enabled=false;
                 }
                 int page;
                 if(args.Length>2 && int.TryParse(args[2],out page))ui.SelectTab(page);
+                if(args.Contains("--table"))ui.OpenTable();
+                if(args.Contains("--error"))ui.InputFailure("Камера недоступна · 0x80070020. Устройство занято.");
                 if(args.Contains("--rtx"))
                 {
                     ui.SetBoards(new[]{"NVIDIA GeForce RTX 5080"});

@@ -60,9 +60,9 @@ partial class Tool
 {
     readonly MediaPage rail=new MediaPage();
     readonly MediaChoice navigate=new MediaChoice("К настройке",FieldWidth);
-    readonly int[] navigation={0,5,9,6,7,1,4,2,8,3};
+    readonly int[] navigation={0,4,5,8,6,7,1,2,3};
     readonly string[] headings={"Изображение","Фон","Жесты","Передача в приложения","Датчик и объектив",
-        "Разрешение и скорость","Чистота и движение","Лицо и освещение","Обработка файлов","Увеличение и детализация"};
+        "Разрешение и скорость","Чистота и движение","Лицо и освещение","Увеличение и детализация"};
     readonly Label insight=new Label{Dock=DockStyle.Bottom,Height=34,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,3,0),
         TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly FlowLayoutPanel profileForm=MediaStyle.Row();
@@ -95,7 +95,7 @@ partial class Tool
             };
         }
         var buttons=MediaStyle.Row();
-        buttons.Controls.Add(navigate);
+        buttons.Controls.AddRange(new Control[]{targetMode,qualityMode,navigate});
         navigate.Set(new[]{"Перейти к настройке"}.Concat(navigation.Select(i=>headings[i])),0);
         navigate.SelectedIndexChanged+=delegate{
             if(jumping || navigate.SelectedIndex<1)return;
@@ -197,7 +197,7 @@ partial class Tool
         replaceView.Visible=deleteView.Visible=edit;
         viewName.Text=edit?profiles.SelectedItem.ToString():"";
         viewName.Focus();viewName.SelectAll();
-        State("Хранятся изображение, эффекты, фон и параметры датчика. Глобальный приоритет сохраняется отдельно.");
+        State("Пресет запоминает изображение, эффекты, фон и датчик. Приоритет и выход общие для всех пресетов.");
     }
     void Commit(List<NamedView> next,int selected)
     {
@@ -238,7 +238,7 @@ partial class Tool
                     if(item.Key.StartsWith(start,StringComparison.Ordinal))c.Controls[item.Key]=item.Value;
             }
             // Never save microphone selection or a grant to start sharing.
-            c.ClapDevice=null;c.Clap=c.KeepTray=c.ShareStudio=false;
+            c.Shush=c.Horns=c.KeepTray=c.ShareStudio=false;
             c.Cover=c.Palm=c.Victory=c.Fist=c.Wave=false;
             c.Photos=c.Photo>=0 && c.Photo<c.Photos.Count?new List<string>{c.Photos[c.Photo]}:new List<string>();
             c.Photo=0;
@@ -274,10 +274,12 @@ partial class Tool
         bool locked=live && old.Mode!=0 && old.Mode!=c.Mode;
         if(locked || missing){c.Mode=old.Mode;c.Photo=old.Photo;}
         c.DeviceId=old.DeviceId;c.Device=old.Device;
-        c.Cover=old.Cover;c.Clap=old.Clap;c.ClapDevice=old.ClapDevice;c.Palm=old.Palm;
+        c.Cover=old.Cover;c.Shush=old.Shush;c.Horns=old.Horns;c.Palm=old.Palm;
         c.Victory=old.Victory;c.Fist=old.Fist;c.Wave=old.Wave;
         c.ShareStudio=old.ShareStudio;c.KeepTray=old.KeepTray;
+        // A look must never change the user's requested delivery format.
         c.QualityFirst=old.QualityFirst;
+        c.TargetHeight=old.TargetHeight;c.OutputSelected=old.OutputSelected;
         bool reconnect=session!=null && (old.Rate!=c.Rate || old.Resolution!=c.Resolution);
         if(reconnect){c.Rate=old.Rate;c.Resolution=old.Resolution;}
         var device=c.Controls;

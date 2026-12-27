@@ -321,6 +321,84 @@ sealed class Raisr : IDisposable
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static uint Clamp(int value){return (uint)(value<0?0:value>255?255:value);}
+    // At 1.5x a sensor cell covers two or three pixels per axis. The
+    // common even-size phases are 2/3 + 1/3 and 1/3 + 2/3. Odd camera
+    // sizes require the actual footprint after output-size truncation.
+    struct Footprint
+    {
+        internal readonly int First;
+        internal readonly float A,B,C;
+        internal Footprint(int x,int sensor,int high)
+        {
+            int position=x*high;
+            First=position/sensor;
+            int left=sensor-position%sensor,right=Math.Max(0,high-left-sensor);
+            A=left/(float)high;
+            B=(high-left-right)/(float)high;
+            C=right/(float)high;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe int Stable(float* a,float* b,int w)
+    {
+        // Census bits that retained the same ordering after filtering.
+        return 8-Change(a,b,-w-1)-Change(a,b,-w)-Change(a,b,1-w)-Change(a,b,-1)-
+            Change(a,b,1)-Change(a,b,w-1)-Change(a,b,w)-Change(a,b,w+1);
+    }
+
+    // The single-phase 1.5x table can overshoot on already crisp inputs.
+    // Project the unmodified estimate and the proposed correction back
+    // onto sensor cells. Choose the bounded least-squares gain that best
+    // reconstructs the measured input. Neither a reference image nor a
+    // second inference pass is needed. Sparse sampling is bounded at 4K.
+    unsafe int ConsistentStrength(BitmapData input,int requested,Operation job)
+    {
+        int iw=input.Width,ih=input.Height,w=width;
+        int dx=2*(iw/160)+1,dy=2*(ih/104)+1;
+        double cross=0,energy=0;
+        int count=0;
+        fixed(float* src=raw,estimate=filtered)
+        {
+            for(int y=5;y<ih-5;y+=dy)
+            {
+                job.Check();
+                var vertical=new Footprint(y,ih,height);
+                uint* row=(uint*)((byte*)input.Scan0+y*input.Stride);
+                for(int x=5+y*7%dx;x<iw-5;x+=dx)
+                {
+                    uint pixel=row[x];
+                    if(pixel<0xff000000u)continue;
+                    var horizontal=new Footprint(x,iw,w);
+                    float basis=0,correction=0;
+                    for(int j=0;j<3;j++)
+                    {
+                        float wy=j==0?vertical.A:j==1?vertical.B:vertical.C;
+                        if(wy==0)break;
+                        int p=(vertical.First+j)*w+horizontal.First;
+                        for(int i=0;i<3;i++,p++)
+                        {
+                            float wx=i==0?horizontal.A:i==1?horizontal.B:horizontal.C;
+                            if(wx==0)break;
+                            float weight=wx*wy;
+                            basis+=weight*src[p];
+                            correction+=weight*(estimate[p]-src[p])*Stable(src+p,estimate+p,w)*.125f;
+                        }
+                    }
+                    int measured=(int)(((pixel>>16&255)*54+(pixel>>8&255)*183+(pixel&255)*19+128)>>8);
+                    cross+=(measured-basis)*correction;
+                    energy+=correction*correction;
+                    count++;
+                }
+            }
+        }
+        if(count==0)return requested;
+        // Include the variance of a one-code quantisation interval, so
+        // flat regions and sensor noise cannot induce unbounded gain.
+        double gain=Math.Max(0,Math.Min(1,cross/(energy+count/12.0)));
+        return (int)(requested*gain+.5);
+    }
+
     unsafe void Blend(BitmapData data,int strength,int worker,Operation job)
     {
         int w=width,h=height;
@@ -337,12 +415,7 @@ sealed class Raisr : IDisposable
                 {
                     float change=dest[p]-src[p];
                     if(Math.Abs(change)<.5f)continue;
-                    // Count of changed census bits over the eight neighbours.
-                    // A change in the local ordering weakens the new estimate.
-                    float* a=src+p,b=dest+p;
-                    int n=Change(a,b,-w-1)+Change(a,b,-w)+Change(a,b,1-w)+Change(a,b,-1)+
-                        Change(a,b,1)+Change(a,b,w-1)+Change(a,b,w)+Change(a,b,w+1);
-                    int delta=(int)Math.Floor(change*(8-n)*gain+.5f);
+                    int delta=(int)Math.Floor(change*Stable(src+p,dest+p,w)*gain+.5f);
                     if(delta==0)continue;
                     uint v=line[x];
                     line[x]=0xff000000|Clamp((int)((v>>16)&255)+delta)<<16|
@@ -355,6 +428,16 @@ sealed class Raisr : IDisposable
     // Input ownership remains with the caller. The returned bitmap is owned
     // by the caller, including at zero strength or for a sub-patch image.
     internal Bitmap Scale(Bitmap frame,int strength,Func<bool> cancel)
+    {
+        return ScaleCore(frame,strength,cancel,true);
+    }
+    // Reference path for independent validation of the unmodified Intel
+    // coefficients, subpixel phases and the two implementations.
+    internal Bitmap ScaleReference(Bitmap frame,int strength,Func<bool> cancel)
+    {
+        return ScaleCore(frame,strength,cancel,false);
+    }
+    Bitmap ScaleCore(Bitmap frame,int strength,Func<bool> cancel,bool adapt)
     {
         lock(gate)
         {
@@ -372,17 +455,22 @@ sealed class Raisr : IDisposable
                 try
                 {
                     var input=Pixels.Lock(frame,ImageLockMode.ReadOnly);
-                    try { Interpolate(input,destination,refine,job); }
-                    finally { frame.UnlockBits(input); }
-                    if(refine && native!=null && Math.Abs((long)destination.Stride)<=65536)
+                    bool vector=native!=null && Math.Abs((long)destination.Stride)<=65536;
+                    try
                     {
-                        Workers(worker=>VectorPass(destination,strength,0,worker,job),job);
-                        Workers(worker=>VectorPass(destination,strength,1,worker,job),job);
+                        Interpolate(input,destination,refine,job);
+                        if(refine)
+                        {
+                            if(vector)Workers(worker=>VectorPass(destination,strength,0,worker,job),job);
+                            else Workers(worker=>Filter(worker,job),job);
+                            if(adapt && phases==1)strength=ConsistentStrength(input,strength,job);
+                        }
                     }
-                    else if(refine)
+                    finally {frame.UnlockBits(input);}
+                    if(refine && strength!=0)
                     {
-                        Workers(worker=>Filter(worker,job),job);
-                        Workers(worker=>Blend(destination,strength,worker,job),job);
+                        if(vector)Workers(worker=>VectorPass(destination,strength,1,worker,job),job);
+                        else Workers(worker=>Blend(destination,strength,worker,job),job);
                     }
                 }
                 finally { output.UnlockBits(destination); }

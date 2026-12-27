@@ -4,11 +4,11 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 
-enum Pose { None, Palm, Victory, Fist, Wave, Cover, Clap }
+enum Pose { None, Palm, Victory, Fist, Wave, Cover, Shush, Horns }
 
 // A small, immutable RGB copy. Never keep a pointer to a DirectShow sample on
 // the inference thread. Resample before applying any virtual background.
-sealed class VisionImage
+sealed partial class VisionImage
 {
     internal readonly int Width,Height;
     readonly byte[] rgb;
@@ -78,7 +78,8 @@ sealed class VisionImage
         position=detected.X;
         return found;
     }
-    internal bool CropHand(float[][] outputs,float[] input,HandDetection previous,out HandDetection detected)
+    internal bool CropHand(float[][] outputs,float[] input,HandDetection previous,out HandDetection detected,
+        bool recoverProfile=false)
     {
         detected=new HandDetection();
         if(outputs==null || outputs.Length<2 || outputs[0]==null || outputs[1]==null || input==null ||
@@ -89,7 +90,7 @@ sealed class VisionImage
         double cx=0,cy=0,dx=0,dy=0,size=0;
         for(int i=0;i<scores.Length;i++)
         {
-            if(!(scores[i]>.7f) || Single.IsInfinity(scores[i]))continue;
+            if(!(scores[i]>(recoverProfile?.3f:.7f)) || Single.IsInfinity(scores[i]))continue;
             int cell=i<1152?i/2:(i-1152)/6;
             int grid=i<1152?24:12;
             double ax=((cell%grid)+.5)*side/grid+(Width-side)/2;
@@ -115,14 +116,16 @@ sealed class VisionImage
             double jump=Math.Sqrt((px-previous.X)*(px-previous.X)+(py-previous.Y)*(py-previous.Y));
             bool tracked=previous.Confidence>0 && jump<.27 &&
                 span/Width>previous.Span*.49 && span/Width<previous.Span*2.05;
-            // Keep a brief low-score observation only on a continuous track.
-            if(scores[i]<(tracked?.76f:.94f))continue;
+            // Side-on fingers close to a face often obscure the palm. Such a
+            // proposal always ranks below an ordinary or tracked detection.
+            bool weak=scores[i]<(tracked?.76f:.94f);
+            if(weak && !recoverProfile)continue;
             double confidence=1/(1+Math.Exp(-scores[i]));
-            double score=confidence-.09*uy+(tracked?.25-.72*jump:0);
+            double score=confidence-.09*uy+(tracked?.25-.72*jump:0)+(weak?0:1);
             if(score<=rank)continue;
             rank=score;
             detected=new HandDetection{X=(float)px,Y=(float)py,Span=(float)(span/Width),
-                Upright=(float)-uy,Confidence=(float)confidence};
+                Upright=(float)-uy,Confidence=(float)confidence,WeakProposal=weak};
             size=3*span;
             dx=ux;dy=uy;
             v0-=.4*(bottom-top);
@@ -130,6 +133,7 @@ sealed class VisionImage
             cy=ay+dx*u0-dy*v0;
         }
         if(rank<0)return false;
+        detected.Projection=new HandProjection(cx,cy,dx,dy,size);
         int at=0;
         for(int j=0;j<224;j++)
         {
@@ -157,10 +161,53 @@ static class HandPose
         double a=Distance(v,knuckle,joint),b=Distance(v,joint,tip),c=Distance(v,knuckle,tip);
         return a>1 && b>1 && c>.89*(a+b) && Distance(v,0,tip)>1.11*Distance(v,0,joint);
     }
+    static bool Valid(float[] points,float confidence)
+    {
+        if (!(confidence>=.78f && confidence<=1.001f) || points==null || points.Length!=63)return false;
+        for(int i=0;i<points.Length;i++)if(!(Math.Abs(points[i])<1024))return false;
+        return true;
+    }
+    static bool Curled(float[] p,int k,double palm)
+    {
+        double tip=Distance(p,k+3,0);
+        return tip<1.27*palm && tip<1.055*Distance(p,k+1,0) && !Extended(p,k);
+    }
+    internal static bool IndexCandidate(float[] p,float confidence)
+    {
+        if(!Valid(p,confidence))return false;
+        double palm=Distance(p,0,9),span=Distance(p,5,17);
+        // A hand near the lips is often seen edge-on. Its index alone
+        // cannot trigger an action without the separate lip test.
+        double reach=Distance(p,8,0);
+        if(!(palm>=14 && palm<=175 && span>.12*palm && span<1.6*palm &&
+             Extended(p,5) && reach>1.4*palm && Distance(p,8,5)>.54*palm))return false;
+        // In profile the other fingers lie sideways across the palm. They
+        // can still be far from the wrist while curled at the middle joint.
+        for(int k=9;k<=17;k+=4)
+        {
+            double tip=Distance(p,k+3,0);
+            if(Extended(p,k) || !(tip<.82*reach && tip<1.09*Distance(p,k+1,0)))return false;
+        }
+        return true;
+    }
+    internal static Pose Assess(float[] points,float certainty,ref HandDetection observation,out bool index)
+    {
+        observation.Confidence=.45f*observation.Confidence+.55f*certainty;
+        observation.UncertainRelease=!(certainty>=.78f && certainty<=1.001f);
+        Pose pose=Classify(points,certainty);
+        // A weak preliminary crop is admitted only after strong landmark
+        // evidence, never for a palm, fist, wave or V.
+        if(observation.WeakProposal && certainty<.91f)
+        {
+            index=false;
+            return Pose.None;
+        }
+        index=pose==Pose.None && IndexCandidate(points,certainty);
+        return observation.WeakProposal && pose!=Pose.Horns?Pose.None:pose;
+    }
     internal static Pose Classify(float[] points,float confidence)
     {
-        if (!(confidence>=.78f) || points==null || points.Length!=63) return Pose.None;
-        for(int i=0;i<points.Length;i++) if (!(Math.Abs(points[i])<1024)) return Pose.None;
+        if(!Valid(points,confidence))return Pose.None;
         double palm=Distance(points,0,9);
         double span=Distance(points,5,17);
         if (!(palm>=14 && palm<=175 && span>.26*palm && span<1.6*palm))return Pose.None;
@@ -175,6 +222,10 @@ static class HandPose
         if(index && middle && !ring && !little && Distance(points,8,12)>.32*palm &&
            thumb<.98*palm && Distance(points,16,0)<.80*reach && Distance(points,20,0)<.72*reach)
             return Pose.Victory;
+        if(index && little && !middle && !ring && Distance(points,8,20)>span &&
+           Distance(points,8,0)>1.45*palm && Distance(points,20,0)>1.27*palm &&
+           Distance(points,8,5)>.54*palm && Distance(points,20,17)>.42*palm &&
+           Curled(points,9,palm) && Curled(points,13,palm))return Pose.Horns;
         double unit=Math.Max(palm,.99*span);
         if(!index && !middle && !ring && !little &&
            Distance(points,4,8)<.53*unit && Distance(points,4,12)<.61*unit &&
@@ -189,8 +240,8 @@ static class HandPose
 sealed class GestureLatch
 {
     Pose candidate,held;
-    long last,began,moved,firstTurn,cooldown,absent=-1;
-    int direction,turns,evidence,missing;
+    long last,began,moved,firstTurn,cooldown,absent=-1,releaseBegan,lastRelease;
+    int direction,turns,evidence,missing,releases;
     float anchor,anchorY,extreme,prevX,prevY,prevSpan;
     bool startedWave;
     public Pose Current {get;private set;}
@@ -206,7 +257,7 @@ sealed class GestureLatch
         absent=-1;
         startedWave=false;
     }
-    public void Reset() {CancelCandidate();held=Pose.None;cooldown=last=0;}
+    public void Reset() {CancelCandidate();held=Pose.None;cooldown=last=0;releases=0;}
     public Pose Observe(Pose pose,float x,long now)
     {
         return Observe(pose,new HandDetection{X=x,Y=.5f,Span=.14f,Upright=1,Confidence=1},
@@ -214,32 +265,51 @@ sealed class GestureLatch
     }
     internal static bool Raised(Pose pose,float upright)
     {
-        return pose==Pose.Fist || upright>(pose==Pose.Victory?.04f:.25f);
+        return pose==Pose.Fist || pose==Pose.Shush || upright>(pose==Pose.Victory?.04f:.25f);
+    }
+    void Release(Pose pose,HandDetection hand,bool detected,long now)
+    {
+        if(held==Pose.None || hand.UncertainRelease || (detected &&
+           (!(hand.Confidence>=.78f) || pose==held && Raised(pose,hand.Upright))))
+        {
+            releases=0;
+            return;
+        }
+        if(releases==0 || now<lastRelease || now-lastRelease>390)
+        {
+            releases=0;
+            releaseBegan=now;
+        }
+        lastRelease=now;
+        releases++;
+        if(held==Pose.Shush ? (releases>=4 && now-releaseBegan>=390) :
+                               (releases>=3 && now-releaseBegan>=255))
+        {
+            held=Pose.None;
+            releases=0;
+        }
     }
     internal Pose Observe(Pose pose,HandDetection hand,bool detected,HandActions enabled,long now)
     {
         if(now<last)CancelCandidate();
+        Release(pose,hand,detected,now);
         if(!detected || !(Raised(pose,hand.Upright) && hand.Confidence>.68f && hand.X>=0 && hand.X<=1 &&
                           hand.Y>=0 && hand.Y<=1 && hand.Span>0))
         {
             if(absent<0)absent=now;
             missing++;
-            // Long gaps only count with an actual, confirmed empty frame.
-            if((now-absent>=255 && missing>=3) || (!detected && now-last>950 && candidate!=Pose.None))
-            {
-                held=Pose.None;
-                CancelCandidate();
-            }
+            if(now-absent>=255 && missing>=3)CancelCandidate();
             return Pose.None;
         }
         absent=-1;missing=0;
         bool canPalm=(enabled&HandActions.Palm)!=0,canWave=(enabled&HandActions.Wave)!=0;
         if((pose==Pose.Palm && !canPalm && !canWave) ||
            (pose==Pose.Victory && (enabled&HandActions.Victory)==0) ||
+           (pose==Pose.Horns && (enabled&HandActions.Horns)==0) ||
+           (pose==Pose.Shush && (enabled&HandActions.Shush)==0) ||
            (pose==Pose.Fist && (enabled&HandActions.Fist)==0) ||
            pose==Pose.None || now<cooldown)
         {
-            if(held!=Pose.None && pose!=held && hand.Confidence>.81f && now-last>415)held=Pose.None;
             if(now-last>290)CancelCandidate();
             return Pose.None;
         }
@@ -302,7 +372,7 @@ sealed class GestureLatch
             moved=now;
             anchor=x;anchorY=y;
         }
-        int hold=pose==Pose.Palm?925:pose==Pose.Victory?900:690;
+        int hold=pose==Pose.Palm?925:pose==Pose.Horns?950:pose==Pose.Shush?850:pose==Pose.Victory?900:690;
         Progress=Math.Max(0,Math.Min(1,Math.Min((now-began)/(double)hold,(now-moved)/(double)(hold-125))));
         if(Progress<1 || evidence<5 || hand.Confidence<.77f)return Pose.None;
         held=pose;
@@ -358,6 +428,7 @@ sealed class VisionWorker : IDisposable
     readonly Thread worker;
     readonly GestureStream gestures;
     WinModel person,palm,hand;
+    MouthLocator mouth;
     volatile bool stopping;
     int busy;
     long next,timestamp;
@@ -394,6 +465,7 @@ sealed class VisionWorker : IDisposable
         if (person!=null) person.Dispose();
         if (palm!=null) palm.Dispose();
         if (hand!=null) hand.Dispose();
+        if (mouth!=null) {mouth.Dispose();mouth=null;}
         person=palm=hand=null;
     }
     void Load(bool hardware)
@@ -431,18 +503,33 @@ sealed class VisionWorker : IDisposable
                             }
                             if(hands)
                             {
+                                bool shush=gestures.Tracks(HandActions.Shush);
+                                if(!shush && mouth!=null){mouth.Dispose();mouth=null;}
                                 if(timestamp-priorTime>280)prior=new HandDetection();
                                 photo.Input(square,false);
                                 HandDetection observed;
                                 Pose pose=Pose.None;
-                                bool found=photo.CropHand(palm.Evaluate(square),crop,prior,out observed);
+                                bool recover=shush || gestures.Tracks(HandActions.Horns);
+                                bool found=photo.CropHand(palm.Evaluate(square),crop,prior,out observed,recover);
                                 if(found)
                                 {
                                     var result=hand.Evaluate(crop);
                                     float certainty=result[1][0];
-                                    observed.Confidence=.45f*observed.Confidence+.55f*certainty;
-                                    pose=HandPose.Classify(result[0],certainty);
-                                    if(certainty>=.78f){prior=observed;priorTime=timestamp;}
+                                    bool index;
+                                    pose=HandPose.Assess(result[0],certainty,ref observed,out index);
+                                    if(shush && index)
+                                    {
+                                        if(mouth==null)mouth=new MouthLocator(folder,hardware,onMessage);
+                                        bool? match=mouth.Check(photo,observed.Projection,result[0],timestamp);
+                                        observed.UncertainRelease=!match.HasValue;
+                                        if(match==true)pose=Pose.Shush;
+                                    }
+                                    if(observed.WeakProposal && pose==Pose.None && !(shush && index))
+                                    {
+                                        found=false;
+                                        observed=new HandDetection();
+                                    }
+                                    if(found && certainty>=.78f){prior=observed;priorTime=timestamp;}
                                 }
                                 if(!stopping)gestures.Observe(pose,observed,found,timestamp,clock.ElapsedMilliseconds);
                             }

@@ -23,8 +23,14 @@ sealed class StudioCommands : IDisposable
         owner=window;request=handle;failure=warn;
         Run();
     }
+    static NamedPipeServerStream Open(string name,PipeSecurity rules)
+    {
+        return new NamedPipeServerStream(name,PipeDirection.InOut,2,PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,128,128,rules);
+    }
     async void Run()
     {
+        NamedPipeServerStream listening=null;
         try
         {
             string name=MediaPeer.Pipe("studio");
@@ -34,21 +40,26 @@ sealed class StudioCommands : IDisposable
                 rules.SetAccessRuleProtection(true,false);
                 rules.AddAccessRule(new PipeAccessRule(identity.User,PipeAccessRights.FullControl,AccessControlType.Allow));
             }
+            listening=Open(name,rules);
             while(!stopping)
-            using(var pipe=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
-                     PipeOptions.Asynchronous,128,128,rules))
+            using(var pipe=listening)
             {
+                listening=null;
                 current=pipe;
                 if(stopping) return;
                 await pipe.WaitForConnectionAsync().ConfigureAwait(false);
                 if (stopping) return;
+                // Reserve the next endpoint before replying to this client.
+                // Otherwise a quick second command races the destruction of
+                // the last named pipe. Dispatch remains strictly sequential.
+                listening=Open(name,rules);
                 using(var timeout=new System.Threading.Timer(delegate{pipe.Dispose();},null,5500,-1))
                 try
                 {
                     MediaPeer.Check(pipe,"camera",false);
                     int command=pipe.ReadByte();
                     bool accepted=false;
-                    if (!stopping && (command==1 || command==2))
+                    if (!stopping && (command==1 || command==2 || command==3))
                         accepted=(bool)owner.Invoke((Func<bool>)(()=>!stopping && pipe.IsConnected && request(command)));
                     pipe.WriteByte(accepted?(byte)1:(byte)0);
                 }
@@ -60,6 +71,11 @@ sealed class StudioCommands : IDisposable
         catch(Exception ex)
         {
             if (!stopping) failure("Управление жестами недоступно. "+ex.GetBaseException().Message);
+        }
+        finally
+        {
+            current=null;
+            if(listening!=null)listening.Dispose();
         }
     }
     public void Dispose()

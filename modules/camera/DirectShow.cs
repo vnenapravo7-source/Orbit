@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 // DirectShow's in-box RGB converter and Sample Grabber. Only pull frames while a
 // user-visible preview is running. All graph calls stay on the owning STA.
-public sealed class VideoInput : IDisposable
+public sealed partial class VideoInput : IDisposable
 {
     [ComImport, Guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface Devices

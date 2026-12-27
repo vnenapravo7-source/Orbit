@@ -28,13 +28,10 @@ sealed class CameraTable : Orbit
         new Entry(Effect.NvidiaClean,"RTX · очистка","Убирает артефакты сжатия до увеличения"),
         new Entry(Effect.NvidiaSuper,"RTX · Super Resolution","Восстановление деталей через NVIDIA Maxine"),
         new Entry(Effect.NvidiaScale,"RTX · Upscale","Масштабирование с настройкой резкости"),
-        new Entry(Effect.Beauty,"Ретушь · 384","Тон, текстура кожи и глаза · быстрее"),
-        new Entry(Effect.BeautyFine,"Ретушь · 512","Детальный анализ крупного плана вместо 384"),
         new Entry(Effect.VideoMatte,"Видеомаска RVM","Стабильные края человека при движении"),
         new Entry(Effect.Relight,"Направленный свет","Виртуальная лампа над лицом и плечами"),
         new Entry(Effect.Raisr,"Intel RAISR","Увеличение ×1,5 или ×2 на CPU"),
         new Entry(Effect.Dvd,"FastDVDnet","Подавление шума по пяти кадрам"),
-        new Entry(Effect.RealVideo,"RealBasicVSR","Восстановление по трём кадрам записи · до 4K"),
         new Entry(Effect.MultiFrame,"Детали в движении","Совмещает соседние кадры и уменьшает рябь"),
         new Entry(Effect.Detail,"Восстановление деталей","Чётче мелкая фактура и контуры"),
         new Entry(Effect.Deblock,"Коррекция MJPEG","Смягчает блоки после сжатия камеры"),
@@ -46,10 +43,6 @@ sealed class CameraTable : Orbit
         new Entry(Effect.Hair,"Маска волос","Более точное выделение для раздела «Фон»"),
         new Entry(Effect.Depth,"Глубина резкости","Меняет размытие в зависимости от расстояния"),
         new Entry(Effect.Telemetry,"Статистика","Скорость, задержка и размер кадра"),
-        new Entry(Effect.Real,"Real-ESRGAN ×2","Снимки и файлы · фактура и микроконтраст"),
-        new Entry(Effect.Swin,"Swin2SR ×2","Снимки и файлы · восстановление текстур"),
-        new Entry(Effect.SwinLight,"Swin2SR Light ×2","Снимки и файлы · облегчённый вариант"),
-        new Entry(Effect.RestoreFace,"GFPGAN 1.4","Может изменить черты лица на фото и видео")
     };
     sealed class Line : Panel
     {
@@ -109,7 +102,7 @@ sealed class CameraTable : Orbit
     readonly Label caption,foot;
     readonly ToolTip hint=new ToolTip{AutoPopDelay=10000};
     bool editing;
-    internal CameraTable(Action<Effect,bool> change,Action<Effect> fetch,Action<int,int> configure,Action clear)
+    internal CameraTable(Action<Effect,bool> change,Action<Effect> fetch,Action<int,int,bool> configure,Action clear)
     {
         Size=new Size(880,674);MinimumSize=new Size(715,455);
         Text="sTools · Качество камеры";
@@ -146,8 +139,10 @@ sealed class CameraTable : Orbit
         };
         list.Body.SizeChanged+=delegate{arrange();};
         Shown+=delegate{arrange();};
-        priority.SelectedIndexChanged+=delegate{if(!editing)configure(priority.SelectedIndex,output.SelectedIndex);};
-        output.SelectedIndexChanged+=delegate{if(!editing)configure(priority.SelectedIndex,output.SelectedIndex);};
+        priority.SelectedIndexChanged+=delegate{if(!editing)configure(priority.SelectedIndex,output.SelectedIndex,false);};
+        EventHandler resize=delegate{if(!editing)configure(priority.SelectedIndex,output.SelectedIndex,true);};
+        output.SelectedIndexChanged+=resize;
+        output.SelectionRepeated+=resize;
         Controls.Add(list);Controls.Add(foot);Controls.Add(labels);Controls.Add(top);
         KeyPreview=true;
         KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){Close();e.Handled=true;}};

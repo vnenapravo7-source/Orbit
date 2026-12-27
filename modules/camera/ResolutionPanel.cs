@@ -13,12 +13,12 @@ partial class Tool
     {
         public long CameraEffects=(long)Effect.Telemetry;
         public int TargetHeight,Strength=70,Barrel=24;
-        public bool QualityFirst;
+        public bool QualityFirst=true,OutputSelected;
     }
     internal static readonly string[] OutputLabels={"Как на камере","1080p · Full HD","1440p · 2K","2160p · 4K"};
     static readonly int[] Heights={0,1080,1440,2160};
-    readonly MediaChoice qualityMode=new MediaChoice("Приоритет",FieldWidth,"Кадры","Качество");
-    readonly MediaChoice targetMode=new MediaChoice("Разрешение",FieldWidth,OutputLabels);
+    readonly MediaChoice qualityMode=new MediaChoice("Приоритет",146,"Кадры","Качество");
+    readonly MediaChoice targetMode=new MediaChoice("Выход",188,"Выход · исходный","Выход · 1080p","Выход · 1440p","Выход · 2160p");
     readonly MediaSlider strength=new MediaSlider("Сила улучшения",0,100,70,FieldWidth);
     readonly MediaSlider barrel=new MediaSlider("Объектив",-65,65,24,FieldWidth);
     readonly HashSet<string> readyModels=new HashSet<string>();
@@ -30,23 +30,21 @@ partial class Tool
     Effect requested;
     bool syncQuality,qualityClosed;
     Label qualityNote,qualityInfo,qualitySize;
-    MediaButton openJob,stopJob;
     int ResolutionHeight { get {return Heights[Math.Max(0,targetMode.SelectedIndex)];} }
     void CreateResolutionPanel(FlowLayoutPanel page)
     {
         page.Controls.AddRange(new Control[]{
-            MediaStyle.Label("Приоритет всей обработки",FieldWidth,26),qualityMode,
             qualityNote=MediaStyle.Label("",FieldWidth,66),
             Button("Таблица эффектов",FieldWidth,OpenTable,true),
-            MediaStyle.Label("Разрешение на выходе",FieldWidth,25),targetMode,
             qualitySize=MediaStyle.Label("",FieldWidth,54),
             strength,qualityInfo=MediaStyle.Label("",FieldWidth,64),
-            Help("«До / после» делит кадр. Перетащите линию или включите лупу ×2 и ×4. После смены размера заново включите передачу в виртуальную камеру.")});
+            Help("Размер выхода и приоритет сохраняются отдельно от пресетов. Для сравнения перетащите границу «До / после» или включите лупу ×2 и ×4.")});
         CreateInspector();
-        hint.SetToolTip(qualityMode,"Приоритет важнее пресета, набора эффектов и движка. Защита камеры всегда включается первой.");
-        hint.SetToolTip(targetMode,"Выберите один из способов увеличения ниже. Без него применяется обычное масштабирование.");
+        hint.SetToolTip(qualityMode,"«Качество» обрабатывает все эффекты.\n«Кадры» сокращает нагрузку для плавности.");
+        hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.\nВыберите алгоритм увеличения в настройках.");
         qualityMode.SelectedIndexChanged+=delegate{SyncOutput();};
-        targetMode.SelectedIndexChanged+=delegate{SyncOutput();};
+        targetMode.SelectedIndexChanged+=delegate{SyncOutput(true);};
+        targetMode.SelectionRepeated+=delegate{SyncOutput(true);};
         strength.ValueChanged+=delegate{if(!syncQuality)Changed(false);};
         barrel.ValueChanged+=delegate{if(!syncQuality)Changed(false);};
         fpsTimer.Tick+=delegate{RefreshResolutionPanel();};
@@ -59,8 +57,8 @@ partial class Tool
         requested=(Effect)config.CameraEffects&CameraAssets.Saved;
         // A restored or hand-edited profile may name multiple alternatives.
         // Exactly one of each family can define the size of the next frame.
-        foreach(var family in new[]{CameraAssets.LiveScale,CameraAssets.HeavyScale|Effect.RealVideo,CameraAssets.Retouch})
         {
+            var family=CameraAssets.LiveScale;
             long bits=(long)(requested&family);
             if(bits!=0)requested=(requested&~family)|(Effect)(bits&-bits);
         }
@@ -106,22 +104,23 @@ partial class Tool
         config.Strength=strength.Value;config.Barrel=barrel.Value;
         SaveInspector();
     }
-    void SyncOutput()
+    void SyncOutput(bool explicitSize=false)
     {
-        if(syncQuality||initial)return;
-        if(job==null)jobStatus="";
+        if(syncQuality || initial || applying)return;
+        if(explicitSize)config.OutputSelected=true;
         report.Current=null;
+        Save();
         Changed(true);
     }
     void OpenTable()
     {
         if(table==null || table.IsDisposed)
         {
-            table=new CameraTable(SetEffect,ToggleDownload,(priority,target)=>{
+            table=new CameraTable(SetEffect,ToggleDownload,(priority,target,explicitSize)=>{
                 syncQuality=true;
                 qualityMode.SelectedIndex=priority;targetMode.SelectedIndex=target;
                 syncQuality=false;
-                SyncOutput();
+                SyncOutput(explicitSize);
             },ResetEffects);
         }
         if(!table.Visible)table.Show(this);
@@ -135,8 +134,7 @@ partial class Tool
         applying=true;
         try
         {
-            qualityMode.SelectedIndex=0;
-            targetMode.SelectedIndex=0;strength.Value=70;barrel.Value=24;
+            strength.Value=70;barrel.Value=24;
             balance.Checked=protectSkin.Checked=protect.Checked=false;
             temporal.Value=0;preset.SelectedIndex=6;
             ResetInspector();
@@ -170,7 +168,6 @@ partial class Tool
         {
             GoNvidia(id);return;
         }
-        if(job==null)jobStatus="";
         if(id==Effect.Telemetry)
         {
             requested=CameraAssets.Toggle(requested,id,on);
@@ -193,7 +190,8 @@ partial class Tool
         else
         {
             requested=CameraAssets.Toggle(requested,id,on);
-            if(on && CameraAssets.Has(id,CameraAssets.LiveScale) && ResolutionHeight<=CaptureHeight)
+            if(on && CameraAssets.Has(id,CameraAssets.LiveScale) && !config.OutputSelected && ResolutionHeight==0 &&
+                CaptureHeight<2160)
             {
                 syncQuality=true;
                 targetMode.SelectedIndex=CaptureHeight<=720 ? 2:3;
@@ -241,6 +239,7 @@ partial class Tool
                     sum+=asset.SizeBytes;
                     readyModels.Add(asset.FileName);
                     if(asset==VisionModel.Person)personInstalled=true;
+                    if(asset==PortraitEngine.FaceModel)faceInstalled=true;
                 }
             }
             finally{downloads.Release();}
@@ -274,14 +273,12 @@ partial class Tool
         if(CameraAssets.Has(id,CameraAssets.Maxine) && engine.SelectedIndex==1)return "Выбран CPU";
         if(!Selected(id))return "Выкл";
         if(Missing(id)>0)return "Нужны файлы";
-        if(id==Effect.RealVideo)return "Видеофайлы";
-        if(CameraAssets.Has(id,CameraAssets.StillOnly))
-            return "Для файлов";
         if(CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0 &&
             !Selected(Effect.PortraitLight) && !Selected(Effect.Relight))return "Нужен фон";
         if(id==Effect.Depth && mode.SelectedIndex!=0)return "Фон выбран";
-        if(CameraAssets.Has(id,CameraAssets.LiveScale) && ResolutionHeight==0)return "Задайте размер";
-        if((CameraAssets.Has(id,CameraAssets.Compact|CameraAssets.Retouch|CameraAssets.Espcn|Effect.PortraitLight|
+        if(CameraAssets.Has(id,CameraAssets.LiveScale) &&
+            ResolutionHeight<=(session==null?CaptureHeight:session.Input.Size.Height))return "Увеличьте выход";
+        if((CameraAssets.Has(id,CameraAssets.Compact|CameraAssets.Espcn|Effect.PortraitLight|
             Effect.Dvd|Effect.Raisr|Effect.MultiFrame) && strength.Value==0) ||
             (id==Effect.Relight && power.Value==0) || (id==Effect.Lens && barrel.Value==0))return "Сила 0";
         if(session==null)return "Выбрано";
@@ -296,11 +293,13 @@ partial class Tool
             if(CameraAssets.Has(sample.Waiting,id))
             {
                 if(CameraAssets.Has(id,CameraAssets.LiveScale))return "Уже крупнее";
-                if(CameraAssets.Has(id,CameraAssets.Retouch|Effect.Framing))return sample.Face.IsEmpty?"Поиск лица":"Анализ лица";
+                if(CameraAssets.Has(id,Effect.Framing))return sample.Face.IsEmpty?"Поиск лица":"Анализ лица";
                 return id==Effect.Dvd?"Сбор кадров":"Ожидание";
             }
             if(CameraAssets.Has(sample.Applied,id))
             {
+                if(CameraAssets.Has(sample.Region,id))return sample.Face.IsEmpty?"Центр кадра":"Область лица";
+                if(CameraAssets.Has(sample.Reduced,id))return "Быстрый режим";
                 int change;
                 if(sample.Changes!=null && sample.Changes.TryGetValue(id,out change))
                     return change==0?"Без разницы":"Δ "+change+"%";
@@ -322,14 +321,10 @@ partial class Tool
         var zoom=CameraTable.Features.FirstOrDefault(e=>CameraAssets.Has(CameraAssets.LiveScale,e.Flag) && Selected(e.Flag));
         MediaStyle.Status(qualitySize,actual==""?(ResolutionHeight==0?"Исходное разрешение":
             zoom==null?"Обычное масштабирование":ShortName(zoom)+" · "+EffectStatus(zoom.Flag)):actual+" на улучшения");
-        openJob.Visible=job==null;
-        stopJob.Visible=job!=null;
         int n=CameraTable.Features.Count(e=>Selected(e.Flag));
         string selected="Выбрано "+n+" из "+CameraTable.Features.Length+".";
-        if(CameraAssets.Has(requested,CameraAssets.HeavyScale))selected+=" Модель ×2 для файлов выбрана.";
         if(sample!=null && sample.Paused!=0 && !quality)selected+=" Часть эффектов временно ограничена.";
-        if(jobStatus!="")selected=jobStatus;
-        else if(fetching.Count>0)selected+=" Загружается пакетов · "+fetching.Count;
+        if(fetching.Count>0)selected+=" Загружается пакетов · "+fetching.Count;
         else if(sample!=null && !String.IsNullOrEmpty(sample.Note))selected+=" "+sample.Note;
         MediaStyle.Status(qualityInfo,selected);
         ShowInspector();
@@ -364,7 +359,6 @@ partial class Tool
         if(qualityClosed)return;
         qualityClosed=true;
         if(nvidiaCheck!=null)nvidiaCheck.Cancel();
-        CancelQualityJob();
         foreach(var token in fetching.Values.ToArray())token.Cancel();
         if(table!=null)table.Dispose();
     }

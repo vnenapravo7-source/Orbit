@@ -225,7 +225,7 @@ static class MatteTests
         var low=new float[Area*3];
         using(var portrait=new Bitmap(Path.Combine(folder,"portrait.jpg")))
         {
-            image.Capture(portrait,512);
+            image.Capture(portrait,512,true);
             new VisionImage(portrait).Input(low,true);
         }
         Size size=image.MatteSize();
@@ -268,12 +268,158 @@ static class MatteTests
         for(int i=0;i<a.Length;i++)result[i]=Math.Abs(a[i]-b[i]);
         return result;
     }
+    // The same frame must reach a given model unchanged when another
+    // model is enabled. Otherwise turning on light can move a hair edge.
+    static void Sampling()
+    {
+        foreach(var size in new[]{new Size(410,512),new Size(1279,721),new Size(481,302)})
+        using(var frame=new Bitmap(size.Width,size.Height))
+        {
+            var input=new int[frame.Width*frame.Height];
+            var rng=new Random(420);
+            for(int i=0;i<input.Length;i++)
+                input[i]=(i%13==0?0:unchecked((int)0xff000000))|rng.Next(1<<24);
+            Put(frame,input);
+            var image=new PortraitImage();
+            image.Capture(frame,512,true);
+            Size s=image.MatteSize();
+            var matte=new float[3*s.Width*s.Height];
+            var depth=new float[3*256*256];
+            image.ColorInput(matte,s.Width,s.Height,true);
+            image.Capture(frame,256,false,true);
+            image.ColorInput(depth,256,256,false);
+            image.Capture(frame,640,true,true);
+            var together=new float[matte.Length];
+            var combined=new float[depth.Length];
+            Check(image.MatteSize()==s,"stable matte size with YuNet");
+            image.ColorInput(together,s.Width,s.Height,true);
+            image.ColorInput(combined,256,256,false);
+            Check(Array.TrueForAll(Difference(matte,together),x=>x==0),"unchanged MODNet input with lighting");
+            Check(Array.TrueForAll(Difference(depth,combined),x=>x==0),"unchanged MiDaS input with lighting");
+            image.ColorInput(together,s.Width,s.Height,false);
+            for(int y=0;y<s.Height;y+=47)for(int x=0;x<s.Width;x+=47)
+            {
+                int px=(2*x+1)*frame.Width/(2*s.Width),py=(2*y+1)*frame.Height/(2*s.Height);
+                int rgb=input[py*frame.Width+px],i=y*s.Width+x;
+                int red=rgb>>24==0?0:(rgb>>16)&255;
+                Check(Math.Abs(together[i]-red/255f)<.00001f && Math.Abs(matte[i]-(red*2/255f-1))<.00001f,
+                    "same source grid and hidden RGB for RVM and MODNet");
+            }
+        }
+    }
+
+    static int Changed(int[] a,int[] b)
+    {
+        Check(a.Length==b.Length,"same camera dimensions");
+        int n=0;
+        for(int i=0;i<a.Length;i++)if(a[i]!=b[i])n++;
+        return n;
+    }
+    static int[] Render(string folder,Bitmap original,PersonMask fallback,Backdrop background,
+        Effect flags,int blur=70,bool bypass=false)
+    {
+        var options=new CameraOptions{
+            ModelFolder=folder, Features=flags, Background=background, PrioritizeQuality=true,
+            LightPerson=CameraAssets.Has(flags,Effect.PortraitLight|Effect.Relight) && !bypass,
+            Strength=80,LightPower=78,LightX=-50,LightY=-45,LightZ=60,LightWarmth=13,
+            FrameBudgetMs=33,Report=new QualityReport(),CompareOriginal=bypass,Blur=blur,
+            Image=Path.Combine(folder,"astronaut.png")
+        };
+        var expected=flags;
+        if(background!=Backdrop.Off)expected&=~Effect.Depth;
+        if(CameraAssets.Has(flags,Effect.VideoMatte))expected&=~Effect.Hair;
+        var mixer=new BackdropMixer();
+        var clock=Stopwatch.StartNew();
+        using(var pipeline=new SuperResolution(s=>Console.WriteLine("Notice: "+s)))
+        {
+            while(clock.ElapsedMilliseconds<18000)
+            {
+                Bitmap frame=(Bitmap)original.Clone();
+                try
+                {
+                    options.Mask=pipeline.RefineMask(frame,options,
+                        background!=Backdrop.Off || options.LightPerson?fallback:null);
+                    if(background!=Backdrop.Off)mixer.Apply(frame,background,options.Mask,options.Image,blur);
+                    if(bypass)return PixelsOf(frame);
+                    int[] before=background==Backdrop.Remove?PixelsOf(frame):null;
+                    pipeline.Process(ref frame,options);
+                    var report=options.Report.Current;
+                    if(report!=null && report.Failed!=0)throw new InvalidOperationException("Failed: "+report.Failed);
+                    if(report!=null && (report.Applied&expected)==expected &&
+                        (!CameraAssets.Has(expected,Effect.Relight|Effect.Framing) || !report.Face.IsEmpty))
+                    {
+                        if(CameraAssets.Has(flags,Effect.Hair) && CameraAssets.Has(flags,Effect.VideoMatte))
+                            Check(CameraAssets.Has(report.Standby,Effect.Hair),"MODNet reserved when RVM active");
+                        if(CameraAssets.Has(expected,Effect.VideoMatte|Effect.Hair))
+                            Check(options.Mask!=fallback && options.Mask.Side==512,"real refined matte");
+                        var result=PixelsOf(frame);
+                        Check(!Array.Exists(result,p=>p>>24==0 && p!=0),"no source RGB under removed pixels");
+                        if(before!=null && !CameraAssets.Has(flags,Effect.Framing))
+                        {
+                            int diff=0;
+                            for(int i=0;i<before.Length;i++)if((before[i]>>24)!=(result[i]>>24))diff++;
+                            Check(diff==0,"lighting preserves selected matte");
+                            if(CameraAssets.Has(flags,Effect.Relight))
+                                Check(Changed(before,result)>1000,"relight affects the cutout");
+                        }
+                        Console.WriteLine("{0} {1} {2} ms",background,flags,clock.ElapsedMilliseconds);
+                        return result;
+                    }
+                }
+                finally{frame.Dispose();}
+                Thread.Sleep(35);
+            }
+        }
+        throw new TimeoutException("No fresh result: "+flags);
+    }
+
+    // Optional real-model comparison. Re-clone one exposure for every pass
+    // including the warm-up frames. Do not write originals, masks or renders.
+    static void Pairs(string folder)
+    {
+        using(var file=new Bitmap(Path.Combine(folder,"portrait.jpg")))
+        using(var input=FrameOps.Scale(file,new Size(410,512),true))
+        {
+            var image=new VisionImage(input);
+            var tensor=new float[3*Area];
+            image.Input(tensor,true);
+            PersonMask basic;
+            using(var net=new WinModel(folder,VisionModel.Person,false))
+                basic=image.Segment(net.Evaluate(tensor)[0],10,null);
+            Check(basic.Side==384,"real PP-HumanSeg result");
+            var original=PixelsOf(input);
+            var off=Render(folder,input,basic,Backdrop.Off,Effect.None);
+            Check(Changed(original,off)==0,"all effects off");
+            var all=Effect.Relight|Effect.PortraitLight|Effect.Depth|Effect.VideoMatte|Effect.Hair|Effect.Framing;
+            Check(Changed(original,Render(folder,input,basic,Backdrop.Off,all,70,true))==0,"original preview");
+            var remove=Render(folder,input,basic,Backdrop.Remove,Effect.None);
+            Check(Array.Exists(remove,p=>p==0) && Array.Exists(remove,p=>p>>24==-1),"foreground cutout");
+            var blur=Render(folder,input,basic,Backdrop.Blur,Effect.None);
+            Check(Changed(off,blur)>1000,"blur enabled");
+            Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,Effect.None,6))>1000,"blur strength");
+            Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,Effect.Depth))==0,"no double defocus");
+            Check(Changed(off,Render(folder,input,basic,Backdrop.Picture,Effect.None))>1000,"background replaced");
+            foreach(var model in new[]{Effect.Hair,Effect.VideoMatte})
+            {
+                var matte=Render(folder,input,basic,Backdrop.Remove,model);
+                Check(Changed(matte,remove)>100,"mask refinement "+model);
+                var lit=Render(folder,input,basic,Backdrop.Remove,model|Effect.Relight);
+                Check(Changed(matte,lit)>1000,"lighting + "+model);
+            }
+            foreach(var effect in new[]{Effect.Depth,Effect.PortraitLight,Effect.Relight,Effect.Framing})
+                Check(Changed(off,Render(folder,input,basic,Backdrop.Off,effect))>1000,"enabled "+effect);
+            Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,all))>1000,"portrait combination");
+            Check(Changed(original,PixelsOf(input))==0,"reference untouched");
+        }
+    }
+
     [MTAThread]
     public static void Main(string[] args)
     {
-        Input();Contour();Motion();Occlusion(null);Fallback();
+        Input();Contour();Motion();Occlusion(null);Fallback();Sampling();
         if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance())Occlusion(gpu);
         else if(args.Length==1)Actual(args[0],"");
+        else if(args.Length==2 && args[0]=="--pairs")Pairs(args[1]);
         else if(args.Length==2)Actual(args[1],args[0]);
         Console.WriteLine("Matte: "+checks+" checks passed");
     }

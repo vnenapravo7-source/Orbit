@@ -9,6 +9,15 @@ using System.Drawing.Imaging;
 static class FrameProbe
 {
     const int Width=72,Height=48;
+    internal static byte[] Reference(Bitmap input,int factor)
+    {
+        return Reference(input,new Size((input.Width*factor+1)/2,(input.Height*factor+1)/2));
+    }
+    internal static byte[] Reference(Bitmap input,Size size)
+    {
+        if(size==input.Size)return Read(input);
+        using(var reference=FrameOps.Scale(input,size,false))return Read(reference);
+    }
     internal static unsafe byte[] Read(Bitmap image)
     {
         var grid=new byte[Width*Height*3];
@@ -65,11 +74,6 @@ sealed partial class SuperResolution
         if(Has(flag,CameraAssets.Espcn) && espcn!=null){espcn.Dispose();espcn=null;}
         if(flag==Effect.Raisr && raisr!=null){raisr.Dispose();raisr=null;}
         if(Has(flag,CameraAssets.Maxine) && maxine!=null){maxine.Dispose();maxine=null;}
-        if(Has(flag,CameraAssets.Retouch))
-        {
-            if(live!=null){live.Dispose();live=null;}
-            if(still!=null){still.Dispose();still=null;}
-        }
     }
     void FreeScale()
     {
@@ -106,11 +110,35 @@ sealed partial class SuperResolution
         if((long)source.Width*source.Height*k*k<=36000000L)return source;
         return new Size(Math.Max(1,target.Width*2/k),Math.Max(1,target.Height*2/k));
     }
+    void Observe(Effect flag,double ms)
+    {
+        double last;
+        average.TryGetValue(flag,out last);
+        average[flag]=last==0?ms:last*.7+ms*.3;
+        if(!current.PrioritizeQuality && !limited && Has(flag,AdaptiveModels) && ms>current.FrameBudgetMs*.94)
+        {
+            constrained|=flag;
+            average.Remove(flag);
+        }
+    }
     bool CanStart(Effect flag)
     {
         if(failure.Contains(flag)){sample.Failed|=flag;return false;}
         double cost;
         average.TryGetValue(flag,out cost);
+        limited=UseSmallerInput(flag);
+        if(limited)
+        {
+            // A loaded graph is much cheaper than the first frame. If even
+            // the small pass is expensive, periodically retry it, never latch
+            // it off. Stop earlier stages pre-empting every later effect.
+            if(cost==0 || cost<=Math.Max(16,current.FrameBudgetMs*1.35) || refresh ||
+                count%Math.Min(12,Math.Max(2,(int)Math.Ceiling(cost/15)))==0)return true;
+            sample.Paused|=flag;
+            return false;
+        }
+        if(!current.PrioritizeQuality && (cost==0 || refresh) &&
+            Has(flag,CameraAssets.Maxine|Effect.Relight|Effect.Dvd))return true;
         bool collecting=flag==Effect.Dvd && history.Count>0 && cost==0;
         if(Allow(current,cost,stopwatch.Elapsed.TotalMilliseconds,collecting || probeWarm.Contains(flag) || refresh && cost<80))return true;
         sample.Paused|=flag;
@@ -118,13 +146,17 @@ sealed partial class SuperResolution
     }
     bool OverBudget()
     {
-        return Abort() || !current.PrioritizeQuality &&
+        return Abort() || !limited && !current.PrioritizeQuality &&
             stopwatch.Elapsed.TotalMilliseconds>Math.Max(42,current.FrameBudgetMs*1.6);
     }
     void TimedOut(Effect flag,bool warm)
     {
         if(Abort() || current.PrioritizeQuality)throw new OperationCanceledException();
         sample.Paused|=flag;
+        if(Has(flag,AdaptiveModels))
+        {
+            constrained|=flag;average.Remove(flag);return;
+        }
         // Model compilation and DLL loading are one-time costs. A large
         // first frame cannot predict latency on a loaded execution session.
         if(!warm && probeWarm.Add(flag)){average.Remove(flag);return;}
@@ -139,26 +171,30 @@ sealed partial class SuperResolution
             return;
         }
         long now=ticker.ElapsedMilliseconds;
-        if(history.Count>0 && (history.Peek().Size!=frame.Size || !current.PrioritizeQuality && now-lastVideo>250))
+        bool run=CanStart(Effect.Dvd);
+        if(Has(sample.Failed,Effect.Dvd)){FreeVideo();return;}
+        var source=WorkingSize(Effect.Dvd,frame.Size);
+        if(history.Count>0 && (history.Peek().Size!=source || !current.PrioritizeQuality && now-lastVideo>250))
             while(history.Count>0)history.Dequeue().Dispose();
-        if(!CanStart(Effect.Dvd))
-        {
-            // Never replay old images after an FPS-budget pause.
-            while(history.Count>0)history.Dequeue().Dispose();
-            return;
-        }
         lastVideo=now;
-        history.Enqueue((Bitmap)frame.Clone());
+        history.Enqueue(source==frame.Size?(Bitmap)frame.Clone():FrameOps.Scale(frame,source,false));
         if(history.Count<5){sample.Waiting|=Effect.Dvd;return;}
+        if(!run){history.Dequeue().Dispose();return;}
         bool warm=dvd!=null;
         try
         {
             var before=measure?FrameProbe.Read(frame):null;
-            if(!warm)dvd=new TemporalNet(current.ModelFolder,current.Hardware,false,message);
+            if(!warm)dvd=new TemporalNet(current.ModelFolder,current.Hardware,message);
             var timer=Stopwatch.StartNew();
-            var restored=dvd.Apply(history.ToArray(),current.Strength,current.DvdNoise,0,OverBudget);
-            FrameOps.Replace(ref frame,restored);
-            if(warm)average[Effect.Dvd]=timer.Elapsed.TotalMilliseconds;
+            var group=history.ToArray();
+            var restored=dvd.Apply(group,current.Strength,current.DvdNoise,OverBudget);
+            if(source==frame.Size)FrameOps.Replace(ref frame,restored);
+            else
+            {
+                using(restored)RestoreDetail(frame,group[2],restored,group[4]);
+                sample.Reduced|=Effect.Dvd;
+            }
+            if(warm)Observe(Effect.Dvd,timer.Elapsed.TotalMilliseconds);
             probeWarm.Remove(Effect.Dvd);
             Track(Effect.Dvd,before,frame);
             if(!dvd.Gpu)sample.Cpu|=Effect.Dvd;
@@ -209,29 +245,34 @@ sealed partial class SuperResolution
         if(mode==Effect.None || !CanStart(mode))return;
         bool gpu=current.Hardware && !cpuFallback.Contains(mode) && mode!=Effect.Raisr;
         var started=Stopwatch.StartNew();
-        var before=measure?FrameProbe.Read(image):null;
+        int ratio=mode==Effect.Raisr && target.Height*2<=image.Height*3?3:4;
+        byte[] before=null;
         bool warm=mode==Effect.Raisr?raisr!=null:Has(mode,CameraAssets.Maxine)?maxine!=null:espcn!=null;
         Bitmap temp=null;
         try
         {
             Bitmap input=image;
-            int ratio=mode==Effect.Raisr && target.Height*2<=image.Height*3?3:4;
             if(Has(mode,CameraAssets.Espcn|Effect.Raisr))
             {
                 var required=InputLimit(image.Size,target,ratio);
                 if(required!=image.Size)input=temp=FrameOps.Scale(image,required,true);
             }
-            try { FrameOps.Replace(ref image,RunColor(input,mode,gpu,target,ratio)); }
+            if(measure)before=Has(mode,CameraAssets.Maxine)?
+                FrameProbe.Reference(input,Maxine.Output(mode,input.Size,target)):
+                mode==Effect.Raisr && !limited?FrameProbe.Reference(input,Raisr.OutputSize(input.Size,ratio)):
+                FrameProbe.Reference(input,ratio);
+            try { FrameOps.Replace(ref image,RenderModel(input,mode,ratio,x=>RunColor(x,mode,gpu,target,ratio))); }
             catch(OperationCanceledException){throw;}
             catch(Exception)
             {
                 if(!gpu || !Has(mode,CameraAssets.Espcn))throw;
                 gpu=false;cpuFallback.Add(mode);
-                FrameOps.Replace(ref image,RunColor(input,mode,false,target,ratio));
+                limited=UseSmallerInput(mode);
+                FrameOps.Replace(ref image,RenderModel(input,mode,ratio,x=>RunColor(x,mode,false,target,ratio)));
                 message("ESPCN работает на CPU. DirectML недоступен.");
             }
             if(!gpu)sample.Cpu|=mode;
-            if(warm)average[mode]=started.Elapsed.TotalMilliseconds;
+            if(warm)Observe(mode,started.Elapsed.TotalMilliseconds);
             probeWarm.Remove(mode);
             Track(mode,before,image);
         }

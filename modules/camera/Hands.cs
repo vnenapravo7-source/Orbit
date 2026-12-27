@@ -3,7 +3,7 @@ using System;
 [Flags]
 enum HandActions
 {
-    None=0,Palm=1,Victory=2,Fist=4,Wave=8,All=Palm|Victory|Fist|Wave
+    None=0,Palm=1,Victory=2,Fist=4,Wave=8,Shush=16,Horns=32,All=Palm|Victory|Fist|Wave|Shush|Horns
 }
 
 sealed class GestureInfo
@@ -27,6 +27,8 @@ sealed class GestureInfo
 struct HandDetection
 {
     public float X,Y,Span,Upright,Confidence;
+    public bool UncertainRelease,WeakProposal;
+    public HandProjection Projection;
 }
 
 // Synchronizes raw camera frames, asynchronous landmarks and UI callbacks.
@@ -48,6 +50,10 @@ sealed class GestureStream
         action=command;
         cover=onCover;
         report=update;
+    }
+    internal bool Tracks(HandActions gesture)
+    {
+        lock(gate)return (enabled&gesture)!=0;
     }
     internal void Configure(HandActions desired,bool black,bool lens,long now)
     {
@@ -122,7 +128,8 @@ sealed class GestureStream
         lock(gate)
         {
             if(enabled==HandActions.None || stamp<after || now-stamp>430 || obscured || Busy(now))return;
-            var fired=latch.Observe(pose,hand,detected,enabled,stamp);
+            var allowed=hidden?enabled&(HandActions.Palm|HandActions.Fist|HandActions.Shush):enabled;
+            var fired=latch.Observe(pose,hand,detected,allowed,stamp);
             var what=fired!=Pose.None?fired:latch.Current;
             string text="";
             switch(what)
@@ -134,10 +141,16 @@ sealed class GestureStream
                     text=fired!=Pose.None?"Взмах · снимок":"Помашите вправо и влево";
                     break;
                 case Pose.Victory:
-                    text=fired!=Pose.None?"Два пальца · начать запись":"Удерживайте знак V";
+                    text=fired!=Pose.None?"Знак V · снимок":"Удерживайте знак V";
                     break;
                 case Pose.Fist:
-                    text=fired!=Pose.None?"Кулак · пауза":"Удерживайте кулак";
+                    text=fired!=Pose.None?"Кулак · завершить запись":"Удерживайте кулак";
+                    break;
+                case Pose.Shush:
+                    text=fired!=Pose.None?"Тшш · переключить микрофон":"Держите палец у губ";
+                    break;
+                case Pose.Horns:
+                    text=fired!=Pose.None?"Коза · начать запись":"Удерживайте «Козу»";
                     break;
             }
             if(fired==Pose.None && latch.Held)text="Опустите руку перед повтором";

@@ -337,9 +337,16 @@ partial class Tool : Orbit
     }
     bool Accept(int command)
     {
-        if (stopping || draining || selecting || countdownActive || editor!=null || !Enabled) return false;
+        if (stopping || draining || selecting || editor!=null || !Enabled) return false;
         try
         {
+            if(command==3)
+            {
+                if(countdownActive){CancelCountdown();return true;}
+                if(recording==null)return false;
+                StopRecording();return true;
+            }
+            if(countdownActive)return false;
             if(command==2)
             {
                 if(recording==null) return false;
@@ -388,7 +395,7 @@ partial class Tool : Orbit
         if(gesture)countdownSeconds=Math.Max(3,countdownSeconds);
         if (countdownSeconds==0) { BeginSession();return; }
         countdownActive=true;
-        details=gesture?"Жест V · основной экран":"Отсчёт до записи";
+        details=gesture?"Жест «Коза» · основной экран":"Отсчёт до записи";
         details+=sound.Checked?system.Checked?" · микрофон и Windows":" · с микрофоном":
             system.Checked?" · звук Windows":" · без звука";
         countdown.Restart();ticker.Start();Available();Tick();

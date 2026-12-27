@@ -168,6 +168,7 @@ sealed class MediaChoice : MediaButton
     // settings must never reapply a preset or start an operation.
     public event EventHandler SelectionRepeated;
     public object SelectedItem { get { return index<0 ? null : items[index]; } }
+    internal bool MenuOpen {get{return menu.Visible;}}
     public int Count { get { return items.Count; } }
     public int SelectedIndex
     {

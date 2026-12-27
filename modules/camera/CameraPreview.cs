@@ -17,7 +17,7 @@ sealed class CameraPreview : MediaView
     readonly Timer fade=new Timer{Interval=1650};
     internal CameraPreview()
     {
-        fade.Tick+=delegate{fade.Stop();pose=null;Invalidate();};
+        fade.Tick+=delegate{Feedback(null);};
         TabStop=true;
     }
     internal float Split{get{return split;}}
@@ -25,9 +25,9 @@ sealed class CameraPreview : MediaView
     internal void Feedback(GestureInfo value)
     {
         pose=value;fade.Stop();
+        AccessibleDescription=value==null?null:value.Text;
         if(value!=null)
         {
-            AccessibleDescription=value.Text;
             fade.Interval=value.Fired?1900:1150;
             fade.Start();
         }
@@ -154,20 +154,30 @@ sealed class CameraPreview : MediaView
             g.Restore(state);
         }
         if(pose==null || String.IsNullOrEmpty(pose.Text) || Height<76 || Width<190)return;
-        int pad=12,hintH=Font.Height+19;
-        int w=Math.Min(Width-2*pad,Math.Max(220,TextRenderer.MeasureText(pose.Text,Font).Width+62));
+        float scale=Math.Max(1f,Font.Height/18f);
+        int pad=(int)(12*scale),gutter=(int)(12*scale),icon=(int)(25*scale);
+        int w=Math.Min(Width-2*pad,Math.Max((int)(220*scale),TextRenderer.MeasureText(pose.Text,Font).Width+icon+3*gutter));
+        int available=w-icon-3*gutter;
+        if(available<64)return;
+        const TextFormatFlags flags=TextFormatFlags.NoPrefix|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis;
+        int lines=TextRenderer.MeasureText(pose.Text,Font,new Size(available,Int32.MaxValue),flags).Height;
+        int hintH=Math.Min(Height-2*pad,Math.Max(icon+gutter,Math.Min(3*Font.Height,lines)+(int)(19*scale)));
+        if(hintH<icon)return;
         var box=new Rectangle((Width-w)/2,Height-hintH-pad,w,hintH);
         var cue=pose.Fired?Color.FromArgb(91,220,163):Color.FromArgb(255,131,82);
         g.SmoothingMode=SmoothingMode.AntiAlias;
         MediaStyle.Pill(g,box,13,Color.FromArgb(234,20,22,26),Color.FromArgb(87,91,100));
-        GestureSymbol.Draw(g,pose.Pose,new Rectangle(box.X+10,box.Y+6,26,box.Height-13),cue);
-        MediaStyle.Draw(g,pose.Text,Font,new Rectangle(box.X+42,box.Y+1,w-52,hintH-7),Color.White);
-        int start=box.Left+43,len=w-59;
-        using(var rail=new Pen(Color.FromArgb(86,88,94),3))
-        using(var progress=new Pen(cue,3))
+        GestureSymbol.Draw(g,pose.Pose,new Rectangle(box.X+gutter,box.Y+(hintH-icon)/2,icon,icon),cue);
+        int start=box.Left+icon+2*gutter;
+        int labelH=Math.Min(lines,hintH-gutter);
+        TextRenderer.DrawText(g,pose.Text,Font,new Rectangle(start,box.Top+Math.Max(1,(hintH-labelH-gutter/2)/2),
+            available,labelH+1),Color.White,flags);
+        using(var rail=new Pen(Color.FromArgb(86,88,94),3*scale))
+        using(var progress=new Pen(cue,3*scale))
         {
-            g.DrawLine(rail,start,box.Bottom-6,start+len,box.Bottom-6);
-            g.DrawLine(progress,start,box.Bottom-6,start+(int)(len*pose.Progress),box.Bottom-6);
+            int y=box.Bottom-gutter/2;
+            g.DrawLine(rail,start,y,start+available,y);
+            g.DrawLine(progress,start,y,start+(int)(available*pose.Progress),y);
         }
     }
     protected override void Dispose(bool disposing)
@@ -182,8 +192,9 @@ static class GestureSymbol
     internal static void Draw(Graphics g,Pose pose,Rectangle bounds,Color ink)
     {
         var state=g.Save();
-        g.TranslateTransform(bounds.Left,bounds.Top);
-        g.ScaleTransform(bounds.Width/36f,bounds.Height/36f);
+        int side=Math.Min(bounds.Width,bounds.Height);
+        g.TranslateTransform(bounds.Left+(bounds.Width-side)/2f,bounds.Top+(bounds.Height-side)/2f);
+        g.ScaleTransform(side/36f,side/36f);
         g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var p=new Pen(ink,2.2f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
         {
@@ -191,13 +202,25 @@ static class GestureSymbol
             {
                 g.DrawEllipse(p,3,3,30,30);g.DrawEllipse(p,10,10,16,16);g.DrawLine(p,6,30,30,6);
             }
-            else if(pose==Pose.Clap)
+            else if(pose==Pose.Shush)
             {
-                g.DrawLines(p,new[]{new Point(9,32),new Point(2,20),new Point(13,10),new Point(17,14),
-                    new Point(12,21),new Point(17,23),new Point(9,32)});
-                g.DrawLines(p,new[]{new Point(28,32),new Point(35,20),new Point(24,10),new Point(20,14),
-                    new Point(25,21),new Point(20,23),new Point(28,32)});
-                g.DrawLine(p,18,3,18,7);g.DrawLine(p,12,4,14,7);g.DrawLine(p,24,4,22,7);
+                g.DrawArc(p,3,2,30,30,112,276);
+                g.DrawLine(p,11,12,11,14);g.DrawLine(p,25,12,25,14);
+                g.DrawLine(p,11,21,15,21);g.DrawLine(p,21,21,25,21);
+                g.DrawArc(p,15,14,6,6,180,180);
+                g.DrawLine(p,15,17,15,27);g.DrawLine(p,21,17,21,24);
+                g.DrawLines(p,new[]{new Point(21,24),new Point(27,25),new Point(29,28),new Point(28,34)});
+                g.DrawBezier(p,15,27,10,23,9,29,15,34);
+            }
+            else if(pose==Pose.Horns)
+            {
+                g.DrawLine(p,7,23,4,7);g.DrawArc(p,4,4,6,6,180,180);g.DrawLine(p,10,7,13,16);
+                g.DrawArc(p,13,13,6,6,180,180);g.DrawLine(p,19,16,19,20);
+                g.DrawArc(p,19,14,6,6,180,180);g.DrawLine(p,25,17,27,10);
+                g.DrawArc(p,27,7,6,6,180,180);g.DrawLine(p,33,10,30,24);
+                g.DrawBezier(p,30,24,28,37,11,37,7,23);
+                g.DrawBezier(p,8,24,10,19,19,20,22,22);
+                g.DrawBezier(p,22,22,25,26,16,25,15,28);
             }
             else
             {

@@ -14,120 +14,87 @@ sealed class VirtualCameraSession : IDisposable
 {
     internal const string Name="sTools Camera";
     internal readonly VirtualFrames Frames;
+    internal readonly int TargetHeight,Rate;
+    internal readonly uint Format;
     readonly Guid channel=Guid.NewGuid();
-    readonly uint format;
     readonly Thread worker;
     readonly object gate=new object();
     readonly Action<string> note,failed;
+    // A second MFCreateVirtualCamera with the same identity can reopen the
+    // old pipeline, including its stale channel. Serialize through Shutdown.
+    static readonly SemaphoreSlim device=new SemaphoreSlim(1,1);
     NamedPipeServerStream active;
-    volatile bool closing;
-    volatile bool running;
-    internal bool Running {get{return running;}}
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("mfplat.dll",ExactSpelling=true)]
-    static extern int MFStartup(uint version,uint flags);
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("mfplat.dll",ExactSpelling=true)]
-    static extern int MFShutdown();
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("mfsensorgroup.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
-    static extern int MFCreateVirtualCamera(int type,int lifetime,int access,string name,string source,
-        IntPtr categories,uint count,out IntPtr camera);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int SetNumber(IntPtr self,ref Guid key,uint value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int SetGuid(IntPtr self,ref Guid key,ref Guid value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int StartStream(IntPtr self,IntPtr callback);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int Unary(IntPtr self);
-
-    static T Method<T>(IntPtr obj,int slot) where T:class
-    {
-        if(obj==IntPtr.Zero)throw new InvalidOperationException("Windows не создала виртуальную камеру.");
-        IntPtr table=Marshal.ReadIntPtr(obj);
-        IntPtr fn=Marshal.ReadIntPtr(table,slot*IntPtr.Size);
-        return (T)(object)Marshal.GetDelegateForFunctionPointer(fn,typeof(T));
-    }
-    static void Check(int result){if(result<0)Marshal.ThrowExceptionForHR(result);}
-    // IMFAttributes slots include three entries inherited from IUnknown.
+    volatile bool closing,running,connected;
+    volatile string lastError;
+    int asyncError;
+    internal bool Running {get{return running && !closing;}}
+    internal bool Connected {get{return Running && connected;}}
+    internal string LastError {get{return lastError;}}
+    internal int ConsumerHeight {get{return Connected?Frames.Height:0;}}
     internal static void Attributes(IntPtr obj,Guid id,uint pid,uint session,uint mode)
     {
-        if(id==Guid.Empty || pid==0 || session==0 || mode>6)throw new ArgumentOutOfRangeException();
-        Guid pipeKey=new Guid("98f79cd3-346f-478d-8a29-e00742bb3ce8"),
-            processKey=new Guid("e273a436-76f0-4475-b0dd-621434491c4b"),
-            sessionKey=new Guid("3daa89c3-abc0-4809-9c19-f78c3b44dcd4"),
-            formatKey=new Guid("42828700-b8a9-43f8-80b1-019df56a68e8");
-        Check(Method<SetGuid>(obj,24)(obj,ref pipeKey,ref id));
-        var set=Method<SetNumber>(obj,21);
-        Check(set(obj,ref processKey,pid));
-        Check(set(obj,ref sessionKey,session));
-        Check(set(obj,ref formatKey,mode));
+        VirtualMedia.Apply(obj,id,pid,session,mode);
     }
     internal VirtualCameraSession(int height,bool fast,Action<string> message,Action<string> failure)
+        :this(height,fast,message,failure,new VirtualMedia()){}
+    // A test double supplies only the MF lifecycle. Access checks, cancellation
+    // and stream ownership always use the same path as a real session.
+    internal VirtualCameraSession(int height,bool fast,Action<string> message,Action<string> failure,
+        VirtualMedia media)
     {
-        format=VirtualFrames.Format(height,fast);
+        if(media==null || message==null || failure==null)throw new ArgumentNullException();
+        Format=VirtualFrames.Format(height,fast);
+        TargetHeight=height;
+        Rate=(Format&2)!=0?60:30;
         Frames=new VirtualFrames(height*16/9,height);
-        note=message;failed=failure;
-        worker=new Thread(Run){Name="sTools virtual camera",IsBackground=true};
+        note=message;
+        failed=failure;
+        worker=new Thread(()=>Run(media)){Name="sTools virtual camera",IsBackground=true};
         worker.SetApartmentState(ApartmentState.MTA);
-        worker.Start();
+        try {worker.Start();}
+        catch {Frames.Dispose();throw;}
     }
-    void Run()
+
+    void PipelineError(int code)
     {
-        IntPtr camera=IntPtr.Zero;
-        bool started=false,mf=false;
+        if(Interlocked.CompareExchange(ref asyncError,code,0)==0)Interrupt();
+    }
+    void Run(VirtualMedia media)
+    {
+        bool owned=false;
         string error=null;
+        string step="Ожидание отключения камеры";
         try
         {
-            Check(MFStartup(0x00020070,0));mf=true;
-            // SoftwareCameraSource, Session, CurrentUser. Never select
-            // System/AllUsers: the COM class is shared, this device isn't.
-            Check(MFCreateVirtualCamera(0,0,0,Name,VirtualSetup.SourceId,IntPtr.Zero,0,out camera));
-            using(var here=Process.GetCurrentProcess())
+            var wait=Stopwatch.StartNew();
+            while(!closing && !(owned=device.Wait(75)))
+                if(wait.ElapsedMilliseconds>12000)throw new TimeoutException();
+            if(owned && !closing)
             {
-                uint session;
-                if(!ProcessIdToSessionId((uint)here.Id,out session) || session==0)
-                    throw new InvalidOperationException("Виртуальная камера доступна только в сеансе пользователя.");
-                Attributes(camera,channel,(uint)here.Id,session,format);
-            }
-            if(!closing)
-            {
-                Check(Method<StartStream>(camera,36)(camera,IntPtr.Zero));
-                started=true;
-                if(!closing)
-                {
-                    running=true;
-                    note("Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
-                    Serve();
-                }
+                step=VirtualMedia.Channel;
+                var acl=Access();
+                // A service may open the source synchronously in Start.
+                // The first listener must exist before registration.
+                using(var listener=Listen(acl))
+                    error=media.Run(channel,Format,()=>closing,PipelineError,()=>{
+                        running=true;
+                        note("Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
+                        Serve(listener,acl);
+                    });
             }
         }
         catch(Exception ex)
         {
-            if(!closing)error=ex.HResult==unchecked((int)0x80070005)?
-                "Разрешите доступ к камере в настройках конфиденциальности Windows.":
-                "Виртуальная камера недоступна. "+ex.GetBaseException().Message;
+            if(!closing)error=VirtualMedia.Describe(ex,step);
         }
         finally
         {
-            running=false;
+            running=connected=false;
             Frames.Dispose();
-            int result=0;
-            if(camera!=IntPtr.Zero)
-            {
-                if(started)result=Method<Unary>(camera,37)(camera);
-                int shutdown=Method<Unary>(camera,43)(camera);
-                if(result>=0)result=shutdown;
-                Marshal.Release(camera);
-            }
-            if(mf)
-            {
-                int finish=MFShutdown();
-                if(result>=0)result=finish;
-            }
-            if(result<0 && error==null)error="Не удалось освободить виртуальную камеру. Код 0x"+result.ToString("X8")+".";
+            if(owned)device.Release();
+            int fault=Volatile.Read(ref asyncError);
+            if(fault<0)error=VirtualMedia.Explain("Служба камеры Windows",fault);
+            lastError=error;
             if(error!=null)failed(error);
         }
     }
@@ -145,10 +112,8 @@ sealed class VirtualCameraSession : IDisposable
     static extern bool QueryServiceStatusEx(IntPtr service,int level,out ServiceStatus state,int size,out int needed);
     [DllImport("advapi32.dll")]
     static extern bool CloseServiceHandle(IntPtr handle);
-    [DllImport("kernel32.dll")]
+    [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool CancelIoEx(SafePipeHandle file,IntPtr overlapped);
-    [DllImport("kernel32.dll")]
-    static extern bool ProcessIdToSessionId(uint process,out uint session);
     [DllImport("kernel32.dll")]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle handle,out uint pid);
     [DllImport("kernel32.dll")]
@@ -184,40 +149,63 @@ sealed class VirtualCameraSession : IDisposable
             GetNamedPipeClientSessionId(pipe.SafePipeHandle,out session) &&
             ValidClient(pid,session,FrameServerPid());
     }
-    static PipeSecurity Access()
+    internal static PipeSecurity Access()
     {
         var acl=new PipeSecurity();
         acl.SetAccessRuleProtection(true,false);
         acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid,null),
             PipeAccessRights.FullControl,AccessControlType.Deny));
         using(var user=WindowsIdentity.GetCurrent())
-            acl.AddAccessRule(new PipeAccessRule(user.User,PipeAccessRights.FullControl,AccessControlType.Allow));
+        {
+            var sid=user==null?null:user.User;
+            if(sid==null)throw new UnauthorizedAccessException("Нет пользователя Windows.");
+            acl.AddAccessRule(new PipeAccessRule(sid,PipeAccessRights.FullControl,AccessControlType.Allow));
+        }
+        const PipeAccessRights transfer=PipeAccessRights.ReadData|PipeAccessRights.WriteData|
+            PipeAccessRights.ReadAttributes|PipeAccessRights.Synchronize;
         foreach(var group in new[]{WellKnownSidType.LocalServiceSid,WellKnownSidType.LocalSystemSid})
-            acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(group,null),
-                PipeAccessRights.ReadData|PipeAccessRights.WriteData|PipeAccessRights.ReadAttributes|
-                PipeAccessRights.Synchronize,AccessControlType.Allow));
+            acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(group,null),transfer,AccessControlType.Allow));
+        // Restricted service tokens may additionally require the service SID.
+        // Never trust the SID alone. Every connection also has a PID/session check.
+        try
+        {
+            var service=new NTAccount("NT SERVICE","FrameServer").Translate(typeof(SecurityIdentifier));
+            acl.AddAccessRule(new PipeAccessRule(service,transfer,AccessControlType.Allow));
+        }
+        catch(IdentityNotMappedException)
+        {
+            // Systems without a registered service SID still use LocalService.
+        }
         return acl;
     }
     internal static string PipeName(Guid id){return "sTools.Camera."+id.ToString("N");}
-    void Serve()
+    NamedPipeServerStream Listen(PipeSecurity acl)
     {
-        var acl=Access();
+        return new NamedPipeServerStream(PipeName(channel),PipeDirection.InOut,1,
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous,4096,65536,acl);
+    }
+    void Serve(NamedPipeServerStream listener,PipeSecurity acl)
+    {
         byte[] request=new byte[1],output=new byte[0];
         bool rejected=false;
         try
         {
             while(!closing)
-            using(var pipe=new NamedPipeServerStream(PipeName(channel),PipeDirection.InOut,1,
-                PipeTransmissionMode.Byte,PipeOptions.Asynchronous,4096,65536,acl))
+            using(var pipe=listener??Listen(acl))
             {
-                lock(gate)
-                {
-                    if(closing)return;
-                    active=pipe;
-                }
+                listener=null;
                 try
                 {
-                    pipe.WaitForConnection();
+                    IAsyncResult pending;
+                    // Register each overlapped operation under the same gate as
+                    // CancelIoEx. Shutdown cannot miss a just-starting wait.
+                    lock(gate)
+                    {
+                        if(closing)return;
+                        active=pipe;
+                        pending=pipe.BeginWaitForConnection(null,null);
+                    }
+                    pipe.EndWaitForConnection(pending);
                     if(closing)return;
                     if(!IsFrameServer(pipe))
                     {
@@ -225,46 +213,78 @@ sealed class VirtualCameraSession : IDisposable
                         rejected=true;
                         continue;
                     }
-                    if(rejected)note("Служба камеры Windows подключена.");
                     rejected=false;
-                    while(!closing && pipe.Read(request,0,1)==1 && Frames.Select(request[0]))
+                    while(!closing)
                     {
+                        lock(gate)
+                        {
+                            if(closing)return;
+                            pending=pipe.BeginRead(request,0,1,null,null);
+                        }
+                        if(pipe.EndRead(pending)!=1 || !Frames.Select(request[0]))break;
                         if(output.Length!=Frames.Length)
                         {
                             Array.Clear(output,0,output.Length);
                             output=new byte[Frames.Length];
                         }
+                        if(!connected)
+                        {
+                            connected=true;
+                            note("Служба камеры Windows получает изображение · "+Frames.Height+"p.");
+                        }
                         Frames.Pull(output);
-                        if(closing)return;
-                        pipe.Write(output,0,output.Length);
+                        lock(gate)
+                        {
+                            if(closing)return;
+                            pending=pipe.BeginWrite(output,0,output.Length,null,null);
+                        }
+                        pipe.EndWrite(pending);
                     }
                 }
                 catch(IOException ex)
                 {
-                    // Frame Server releases and reconnects when the last
-                    // client closes its camera or its stream restarts.
                     int reason=ex.HResult&65535;
                     if(!closing && reason!=109 && reason!=232 && reason!=233 && reason!=995)throw;
                 }
-                finally{lock(gate){active=null;}}
+                finally
+                {
+                    lock(gate){active=null;}
+                    if(connected)
+                    {
+                        connected=false;
+                        Frames.Detach();
+                        Array.Clear(output,0,output.Length);
+                        if(!closing)note("sTools Camera готова. Ожидаю подключение приложения.");
+                    }
+                }
             }
         }
         finally{Array.Clear(output,0,output.Length);}
     }
-    public void Dispose()
+    void Interrupt()
     {
-        NamedPipeServerStream previous;
         lock(gate)
         {
+            if(closing)return;
             closing=true;
-            previous=active;
-            // Interrupt an idle WaitForConnection or a slow client before
-            // closing its handle. The server clears active under this lock.
-            if(previous!=null && !previous.SafePipeHandle.IsClosed)
-                CancelIoEx(previous.SafePipeHandle,IntPtr.Zero);
+            if(active!=null && !active.SafePipeHandle.IsClosed && !CancelIoEx(active.SafePipeHandle,IntPtr.Zero))
+            {
+                int code=Marshal.GetLastWin32Error();
+                // ERROR_NOT_FOUND is normal between two completed operations.
+                if(code!=1168)Interlocked.CompareExchange(ref asyncError,unchecked((int)0x80070000)|(code&65535),0);
+            }
         }
         Frames.Dispose();
-        if(previous!=null)previous.Dispose();
-        worker.Join(900);
+    }
+    internal bool Wait(int milliseconds)
+    {
+        return Thread.CurrentThread!=worker && worker.Join(milliseconds);
+    }
+    public void Dispose()
+    {
+        Interrupt();
+        // Keep the UI responsive even if a service is slow in Start/Stop.
+        // The worker retains its references and the lease until COM teardown.
+        Wait(120);
     }
 }

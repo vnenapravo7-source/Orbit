@@ -174,6 +174,7 @@ sealed class PortraitEngine : IDisposable
     public void Submit(Bitmap frame)
     {
         int limit;
+        bool matte,depth;
         PortraitImage image;
         long now=clock.ElapsedMilliseconds;
         lock(gate)
@@ -192,9 +193,11 @@ sealed class PortraitEngine : IDisposable
             if(pending==null)spare=null;
             pending=null;
             image.Time=now;image.Epoch=epoch;
-            limit=(mode&Detect)!=0?640:(mode&(Matte|Video))!=0?512:256;
+            matte=(mode&(Matte|Video))!=0;
+            depth=(mode&Depth)!=0;
+            limit=(mode&Detect)!=0?640:matte?512:256;
         }
-        image.Capture(frame,limit);
+        image.Capture(frame,limit,matte,depth);
         lock(gate)
         {
             if(stopped || image.Epoch!=epoch)return;

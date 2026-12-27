@@ -10,7 +10,7 @@ using System.Text;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-// The elevated helper accepts two fixed verbs and contains its own DLL.
+// The elevated helper accepts three fixed verbs and contains its own DLL.
 // No elevated code accepts an installation path, binary or registry key
 // from the user profile. The camera module itself remains unprivileged.
 static class VirtualSetup
@@ -18,6 +18,7 @@ static class VirtualSetup
     internal const string SourceId="{8073F0CF-C152-4FF2-B4B5-176F0CB289A4}";
     internal const string Resource="sTools.CameraSetup.exe",Digest="sTools.CameraSource.sha256";
     internal enum Availability { Unsupported,Missing,Ready,Outdated,Conflict,Unavailable }
+    internal enum Action { Install,Update,Remove }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern IntPtr LoadLibraryEx(string name,IntPtr file,int flags);
     [DllImport("kernel32.dll",CharSet=CharSet.Ansi,ExactSpelling=true)]
@@ -28,8 +29,15 @@ static class VirtualSetup
     {
         Guid key=new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
         IntPtr path;
-        Marshal.ThrowExceptionForHR(SHGetKnownFolderPath(ref key,0,IntPtr.Zero,out path));
-        try{return Path.Combine(Marshal.PtrToStringUni(path),"sTools Camera","sTools.CameraSource.dll");}
+        VirtualMedia.Check(SHGetKnownFolderPath(ref key,0,IntPtr.Zero,out path),"Расположение Program Files");
+        try
+        {
+            string root=Marshal.PtrToStringUni(path);
+            if(String.IsNullOrEmpty(root) || root.Length<4 || root[1]!=':' || root[2]!='\\' ||
+                (File.GetAttributes(root)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Недоступен системный каталог Program Files.");
+            return Path.Combine(root,"sTools Camera","sTools.CameraSource.dll");
+        }
         finally{Marshal.FreeCoTaskMem(path);}
     }
     static bool Supported()
@@ -63,6 +71,9 @@ static class VirtualSetup
         string digest=ReadHash();
         if(digest.Length==0 || !Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains(Resource))
             return Availability.Unavailable;
+        using(var user=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64))
+        using(var local=user.OpenSubKey(@"SOFTWARE\Classes\CLSID\"+SourceId))
+            if(local!=null)return Availability.Conflict;
         using(var machine=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
         using(var parent=machine.OpenSubKey(@"SOFTWARE\Classes\CLSID\"+SourceId))
         {
@@ -70,7 +81,9 @@ static class VirtualSetup
             string file=Destination();
             using(var child=parent.OpenSubKey("InprocServer32"))
             {
-                if(child==null || !Object.Equals(parent.GetValue(""),"sTools Camera Source 1") ||
+                if(child==null || parent.SubKeyCount!=1 || parent.ValueCount!=1 ||
+                    child.SubKeyCount!=0 || child.ValueCount!=2 ||
+                    !Object.Equals(parent.GetValue(""),"sTools Camera Source 1") ||
                     !Object.Equals(child.GetValue("ThreadingModel"),"Both") || !Object.Equals(child.GetValue(""),file))
                     return Availability.Conflict;
             }
@@ -89,13 +102,18 @@ static class VirtualSetup
         if(error==5)return "Нет прав или не удалось проверить владельца и разрешения установки.";
         return "Не удалось изменить источник. Код 0x"+code.ToString("X8")+".";
     }
+    internal static string Verb(Availability current,Action action)
+    {
+        if(action==Action.Install && current==Availability.Missing)return "--install";
+        if(action==Action.Update && current==Availability.Outdated)return "--update";
+        if(action==Action.Remove && (current==Availability.Ready || current==Availability.Outdated))return "--remove";
+        throw new InvalidOperationException("Состояние компонента изменилось. Проверьте источник ещё раз.");
+    }
     // Called only by the explicit confirmation button. No installation from
     // startup, preview, session management, or gesture handlers.
-    internal static void Change(bool add)
+    internal static void Change(Action action)
     {
-        var current=Status();
-        if(add?current!=Availability.Missing:current!=Availability.Ready && current!=Availability.Outdated)
-            throw new InvalidOperationException("Состояние компонента изменилось. Обновите список.");
+        string verb=Verb(Status(),action);
         string basePath=Path.GetTempPath();
         if(!Path.IsPathRooted(basePath) || basePath.StartsWith(@"\\") ||
            (File.GetAttributes(basePath)&FileAttributes.ReparsePoint)!=0)
@@ -124,16 +142,21 @@ static class VirtualSetup
                 using(var locked=File.Open(exe,FileMode.Open,FileAccess.Read,FileShare.Read))
                 {
                     if(Hash(locked)!=digest)throw new IOException("Файлы установки изменились.");
-                    var info=new ProcessStartInfo(exe,add?"--install":"--remove"){
+                    var info=new ProcessStartInfo(exe,verb){
                         Verb="runas",UseShellExecute=true,WorkingDirectory=Environment.SystemDirectory};
                     using(var process=Process.Start(info))
                     {
                         if(process==null)throw new IOException("Не удалось запустить изменение камеры.");
+                        // This runs on a worker. Retain the lock and keep
+                        // competing actions disabled until this local
+                        // transaction has committed or rolled back.
                         process.WaitForExit();
                         if(process.ExitCode!=0)throw new IOException(Explain(process.ExitCode));
                     }
                 }
             }
+            if(Status()!=(action==Action.Remove?Availability.Missing:Availability.Ready))
+                throw new IOException("Windows не подтвердила состояние источника. Закройте программы для звонков и проверьте снова.");
         }
         catch(System.ComponentModel.Win32Exception e)
         {

@@ -35,6 +35,9 @@ pub fn attach(source: &IMFAttributes, fast: bool) -> Result<Option<Profiles>> {
         );
         let mut raw = null_mut();
         collection(&mut raw).ok()?;
+        if raw.is_null() {
+            return Err(E_UNEXPECTED.into());
+        }
         let profiles = IMFSensorProfileCollection::from_raw(raw);
         let filters = [
             (KSCAMERAPROFILE_Legacy, w!("((RES==;FRT<=30,1;SUT==))")),
@@ -46,6 +49,9 @@ pub fn attach(source: &IMFAttributes, fast: bool) -> Result<Option<Profiles>> {
         for (kind, rule) in filters.into_iter().take(if fast { 2 } else { 1 }) {
             let mut raw = null_mut();
             create(&kind, 0, PCWSTR::null(), &mut raw).ok()?;
+            if raw.is_null() {
+                return Err(E_UNEXPECTED.into());
+            }
             let profile = IMFSensorProfile::from_raw(raw);
             profile.AddProfileFilter(0, rule)?;
             profiles.AddProfile(&profile)?;

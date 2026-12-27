@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.Windows.Forms;
 using System.Diagnostics;
 using System.Threading;
@@ -26,14 +25,14 @@ partial class Tool : Orbit
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
         public int Temporal=42,QualityVersion;
         public bool AutoWhite=true,Protect=true,ProtectSkin=true;
-        public bool Mirror=true,Enabled=true,Auto=true,Cover,Palm,Victory,Fist,Wave,Clap,KeepTray,ShareStudio;
+        public bool Mirror=true,Enabled=true,Auto=true,Cover,Palm,Victory,Fist,Wave,Shush,Horns,KeepTray,ShareStudio;
         public List<string> Photos=new List<string>();
         public Dictionary<string,HardwareValue> Controls=new Dictionary<string,HardwareValue>();
     }
 
     readonly MediaChoice devices=new MediaChoice("Выберите камеру",224),
         rate=new MediaChoice("Частота",90,"30 к/с","60 к/с"),
-        size=new MediaChoice("Разрешение",94,"720p","1080p","1440p","2160p"),
+        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p"),
         orientation=new MediaChoice("Поворот",86,"0°","90°","180°","270°"),
         zoom=new MediaChoice("Масштаб",90,"100 %","125 %","150 %","175 %","200 %"),
         engine=new MediaChoice("Обработка",94,"GPU","CPU","Авто"),
@@ -43,14 +42,15 @@ partial class Tool : Orbit
         mode=new MediaChoice("Фон",FieldWidth,"Исходный фон","Удалить фон","Размыть фон","Заменить фон"),
         photos=new MediaChoice("Выберите изображение",FieldWidth);
     readonly MediaCheck mirror=new MediaCheck("Зеркало",108,true),
-        improve=new MediaCheck("Коррекция",159), auto=new MediaCheck("Автоэкспозиция",FieldWidth,true),
+        improve=new MediaCheck("Коррекция",159), auto=new MediaCheck("Автосвет по центру",FieldWidth,true),
         balance=new MediaCheck("Автобаланс белого",FieldWidth,true),
         protect=new MediaCheck("Смягчить пересветы",FieldWidth,true),
         protectSkin=new MediaCheck("Сохранить цвет кожи",FieldWidth,true),
-        cover=new MediaCheck("Закрыть объектив",FieldWidth), clap=new MediaCheck("Два хлопка",FieldWidth),
+        cover=new MediaCheck("Закрыть объектив",FieldWidth), shush=new MediaCheck("Тшш · микрофон",FieldWidth),
+        horns=new MediaCheck("Коза · начать запись",FieldWidth),
         palm=new MediaCheck("Ладонь",FieldWidth),victory=new MediaCheck("Два пальца",FieldWidth),
-        fist=new MediaCheck("Кулак",FieldWidth),wave=new MediaCheck("Взмах",FieldWidth);
-    readonly MediaSlider exposure=new MediaSlider("Экспозиция",-40,40,0,FieldWidth),
+        fist=new MediaCheck("Кулак · остановить запись",FieldWidth),wave=new MediaCheck("Взмах",FieldWidth);
+    readonly MediaSlider exposure=new MediaSlider("Освещение",-40,40,0,FieldWidth),
         contrast=new MediaSlider("Контраст",-60,60,0,FieldWidth),
         saturation=new MediaSlider("Насыщенность",-100,100,0,FieldWidth),
         warmth=new MediaSlider("Температура",-100,100,0,FieldWidth),
@@ -69,7 +69,8 @@ partial class Tool : Orbit
         stats=new Label{Dock=DockStyle.Fill,AutoSize=false,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
             TextAlign=ContentAlignment.MiddleLeft};
     readonly Panel metrics=new Panel{Dock=DockStyle.Top,Height=32};
-    readonly CameraGroup[] pages=new CameraGroup[10];
+    readonly CameraGroup[] pages=new CameraGroup[9];
+    readonly FlowLayoutPanel recovery=MediaStyle.Row();
     readonly MediaButton start,refresh,privacy,shot,compare,add,remove,handDownload,personDownload;
     readonly Stopwatch clock=new Stopwatch();
     readonly ToolTip hint=new ToolTip{AutoPopDelay=12000};
@@ -81,7 +82,7 @@ partial class Tool : Orbit
     FrameMailbox mailbox;
     CancellationTokenSource download;
     int generation,revision,frames;
-    bool initial=true,applying,hidden,sending,personInstalled,handsInstalled;
+    bool initial=true,applying,hidden,sending,personInstalled,handsInstalled,faceInstalled;
     string empty="Камера выключена";
     string telemetryRate="",shownFormat="",shownRate="";
     int measuredWidth;
@@ -94,6 +95,13 @@ partial class Tool : Orbit
         Text="sTools · Камера";
         Size=new Size(1184,778);
         MinimumSize=new Size(872,570);
+        hint.Popup+=delegate(object sender,PopupEventArgs e)
+        {
+            var choice=e.AssociatedControl as MediaChoice;
+            if(choice!=null && choice.MenuOpen)e.Cancel=true;
+        };
+        foreach(var choice in new[]{size,rate,orientation,zoom,engine,ai,preset,mode,targetMode,qualityMode,adjustmentView})
+            choice.Click+=delegate{hint.Hide(choice);};
         sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
         var top=MediaStyle.Row();
         var body=new Panel{Dock=DockStyle.Fill};
@@ -112,13 +120,21 @@ partial class Tool : Orbit
         hint.SetToolTip(inspect,"Увеличение для проверки деталей. Перетаскивайте кадр мышью.");
         tools.Controls.AddRange(new Control[]{privacy,shot,compare,inspect});
         metrics.Controls.Add(stats);
-        body.Controls.AddRange(new Control[]{preview,metrics,tools,state,insight});
+        recovery.Visible=false;
+        recovery.Dock=DockStyle.Bottom;
+        var release=Button("Освободить камеру",191,ReleaseCamera,true);
+        hint.SetToolTip(release,"Закрыть процесс камеры sTools и заново открыть окно. Другие программы останутся открыты.");
+        recovery.Controls.AddRange(new Control[]{release,Button("Доступ в Windows",176,PrivacySettings)});
+        body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight});
         Controls.AddRange(new Control[]{body,sidebar,profileForm,top});
 
-        pages[0].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom,
-            improve,engine,preset,auto,balance,protect,protectSkin,
-            temporal,noise,detail,exposure,shadows,highlights,contrast,saturation,warmth});
-        pages[0].Body.Controls.Add(Help("Двойной щелчок по шкале сбрасывает значение. Остальные эффекты работают независимо от коррекции."));
+        pages[0].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom,improve,engine,preset,adjustmentView});
+        softwareControls=new Control[]{auto,balance,protect,protectSkin,
+            temporal,noise,detail,exposure,shadows,highlights,contrast,saturation,warmth,
+            Help("Двойной щелчок по шкале сбрасывает значение. Остальные эффекты работают независимо от коррекции.")};
+        pages[0].Body.Controls.AddRange(softwareControls);
+        adjustmentView.SelectedIndexChanged+=delegate{ShowAdjustments();};
+        hint.SetToolTip(adjustmentView,"Выберите, что настроить. Параметры датчика влияют на исходный кадр, коррекция sTools применяется поверх него.");
         pages[1].Body.Controls.AddRange(new Control[]{
             MediaStyle.Label("Распознавание",204),ai,
             MediaStyle.Label("Общий режим для фона и жестов",FieldWidth),
@@ -128,19 +144,21 @@ partial class Tool : Orbit
             MediaStyle.Label("Обработка на компьютере. Модели загружаются с GitHub.",FieldWidth,55)});
         pages[2].Body.Controls.AddRange(new Control[]{
             cover,Help("Закройте объектив, затем откройте. Повторите для возврата картинки."),
-            clap,Help("Два хлопка меняют состояние микрофона Windows. Если звук обрывается, выберите другой источник."),
-            handDownload=Button("Загрузить жесты · 7,6 МБ",FieldWidth,()=>Fetch(true)),
+            handDownload=Button("Загрузить жесты",FieldWidth,()=>Fetch(true)),
+            shush,Help("Приложите указательный палец к губам. Уберите и повторите, чтобы вернуть микрофон Windows. Для распознавания нужен только кадр."),
             palm,Help("Ладонь вверх на секунду. Опустите и поднимите снова для возврата картинки."),
+            victory,Help("Покажите V указательным и средним пальцами. Откроется снимок с камеры."),
             wave,Help("Проведите открытой ладонью по схеме. Снимок откроется в редакторе."),
             new GestureGuide(FieldWidth),
-            victory,Help("Знак V на секунду запускает запись основного экрана в «Студии»."),
-            fist,Help("Сожмите кулак на секунду, чтобы приостановить запись.")});
+            horns,Help("Поднимите указательный палец и мизинец. Для записи основного экрана включите «Студию записи» в каталоге."),
+            fist,Help("Сожмите кулак, чтобы завершить запись и сохранить проект."),
+            new GesturePairGuide(FieldWidth)});
         CreateVirtualPanel(pages[3].Body);
         ClearHardware();
         CreateResolutionPanel(pages[5].Body);
         hint.SetToolTip(ai,"Распознавание человека и руки выполняет Windows ML.");
         string timingHint="Если режим недоступен, приоритет «Кадры» сохраняет частоту, «Качество» — размер. Настройка устройства действует при подключении.";
-        hint.SetToolTip(size,timingHint);
+        hint.SetToolTip(size,"На входе с камеры. Выход настраивается в «Разрешение и скорость». "+timingHint);
         hint.SetToolTip(rate,timingHint);
         hint.SetToolTip(shot,"Открыть кадр в редакторе «Снимки»");
         hint.SetToolTip(remove,"Убрать фон из списка. Оригинал файла останется на диске.");
@@ -161,7 +179,6 @@ partial class Tool : Orbit
         LoadConfig();
         Wire();
         LoadViews();
-        AttachClapSelector(pages[2].Body,pages[2].Body.Controls.GetChildIndex(clap)+2);
         CheckModels();
         Availability();
         initial=false;
@@ -217,8 +234,8 @@ partial class Tool : Orbit
     void SelectTab(int index)
     {
         if(index==3 && !changing)InspectComponent();
-        Jump(index);
-        if(index==4)ReadHardware();
+        if(index==4 || index==0)adjustmentView.SelectedIndex=index==4?1:0;
+        Jump(index==4?0:index);
     }
     void LoadConfig()
     {
@@ -257,7 +274,7 @@ partial class Tool : Orbit
         balance.Checked=c.AutoWhite;protect.Checked=c.Protect;
         temporal.Value=c.Temporal;protectSkin.Checked=c.ProtectSkin;
         mode.SelectedIndex=c.Mode;blur.Value=c.Blur;
-        shareStudio.Checked=c.ShareStudio;keepTray.Checked=c.KeepTray;cover.Checked=c.Cover;clap.Checked=c.Clap;palm.Checked=c.Palm;
+        shareStudio.Checked=c.ShareStudio;keepTray.Checked=c.KeepTray;cover.Checked=c.Cover;shush.Checked=c.Shush;horns.Checked=c.Horns;palm.Checked=c.Palm;
         victory.Checked=c.Victory;fist.Checked=c.Fist;wave.Checked=c.Wave;
         PhotoList(c.Photo);
         LoadResolution();
@@ -283,7 +300,7 @@ partial class Tool : Orbit
         c.ProtectSkin=protectSkin.Checked;c.QualityVersion=1;
         SaveResolution();
         c.Mode=mode.SelectedIndex;c.Blur=blur.Value;c.Photo=photos.SelectedIndex;
-        c.ShareStudio=shareStudio.Checked;c.KeepTray=keepTray.Checked;c.Cover=cover.Checked;c.Clap=clap.Checked;c.Palm=palm.Checked;
+        c.ShareStudio=shareStudio.Checked;c.KeepTray=keepTray.Checked;c.Cover=cover.Checked;c.Shush=shush.Checked;c.Horns=horns.Checked;c.Palm=palm.Checked;
         c.Victory=victory.Checked;c.Fist=fist.Checked;c.Wave=wave.Checked;
         string tmp=SettingsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -309,9 +326,9 @@ partial class Tool : Orbit
             choice.SelectedIndexChanged+=delegate{ Changed(false); };
         foreach (var choice in new[]{ai,orientation,zoom,mode,photos})
             choice.SelectedIndexChanged+=delegate{ Changed(true); };
-        foreach (var check in new[]{improve,clap,cover})
+        foreach (var check in new[]{improve,cover})
             check.CheckedChanged+=delegate{ Changed(false); };
-        foreach (var check in new[]{mirror,palm,wave,victory,fist})
+        foreach (var check in new[]{mirror,palm,wave,victory,fist,shush,horns})
             check.CheckedChanged+=delegate{ Changed(true); };
         foreach(var option in new[]{auto,balance,protect,protectSkin})
             option.CheckedChanged+=delegate{ Adjusted(); };
@@ -356,15 +373,22 @@ partial class Tool : Orbit
     {
         personInstalled=VisionModel.Person.Installed(Models);
         handsInstalled=VisionModel.Palm.Installed(Models) && VisionModel.Hand.Installed(Models);
+        faceInstalled=PortraitEngine.FaceModel.Installed(Models);
+        if(faceInstalled)readyModels.Add(PortraitEngine.FaceModel.FileName);
+        else readyModels.Remove(PortraitEngine.FaceModel.FileName);
     }
     void Availability()
     {
         bool person=personInstalled;
         bool hands=handsInstalled;
-        handDownload.Visible=!hands;
+        handDownload.Visible=!hands || !faceInstalled;
+        handDownload.Text=hands?"Загрузить «Тшш» · "+CameraAssets.Size(PortraitEngine.FaceModel.SizeBytes):
+            "Загрузить жесты · "+CameraAssets.Size(VisionModel.Palm.SizeBytes+VisionModel.Hand.SizeBytes+
+                (faceInstalled?0:PortraitEngine.FaceModel.SizeBytes));
         personDownload.Visible=!person;
         handDownload.Enabled=personDownload.Enabled=download==null;
-        palm.Enabled=wave.Enabled=fist.Enabled=victory.Enabled=hands;
+        palm.Enabled=wave.Enabled=fist.Enabled=victory.Enabled=horns.Enabled=hands;
+        shush.Enabled=hands && faceInstalled;
         mode.Enabled=person || mode.SelectedIndex!=0;
         blur.Visible=mode.SelectedIndex==(int)Backdrop.Blur;
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
@@ -387,6 +411,7 @@ partial class Tool : Orbit
                     {
                         VisionModel.Palm.Fetch(Models,cancel.Token);
                         VisionModel.Hand.Fetch(Models,cancel.Token);
+                        PortraitEngine.FaceModel.Fetch(Models,cancel.Token);
                     }
                     else VisionModel.Person.Fetch(Models,cancel.Token);
                 },cancel.Token);
@@ -395,13 +420,18 @@ partial class Tool : Orbit
             if (!cancel.IsCancellationRequested)
             {
                 CheckModels();
-                State("Модели готовы. Видео и звук обрабатываются на этом компьютере.");
+                State("Модели готовы. Обработка выполняется на этом компьютере.");
                 Changed(true);
             }
         }
         catch(Exception e)
         {
-            if (!cancel.IsCancellationRequested) State("Не удалось получить модель. "+e.GetBaseException().Message);
+            if (!cancel.IsCancellationRequested && !IsDisposed)
+            {
+                CheckModels();
+                Changed(true);
+                State("Не удалось получить модель. "+e.GetBaseException().Message);
+            }
         }
         finally
         {
@@ -446,6 +476,29 @@ partial class Tool : Orbit
         if (session==null) RefreshDevices();
     }
     protected override void StopModule() { CloseSession(); }
+    // The hub waits for this process to exit before reopening. Restarting a
+    // failed DirectShow graph in-process cannot free all vendor DLL state.
+    const int ReopenCamera=76;
+    void ReleaseCamera()
+    {
+        if(session!=null || !recovery.Visible)return;
+        Save();
+        CloseSession();
+        Environment.ExitCode=ReopenCamera;
+        Application.ExitThread();
+    }
+    void PrivacySettings()
+    {
+        try{Process.Start(new ProcessStartInfo("ms-settings:privacy-webcam"){UseShellExecute=true});}
+        catch(Exception ex){State("Откройте «Конфиденциальность → Камера» в Windows. "+ex.Message);}
+    }
+    void InputFailure(string reason)
+    {
+        Disconnect();
+        recovery.Visible=true;
+        preview.Placeholder="Нет изображения";
+        State(reason);
+    }
     void CloseSession()
     {
         Disconnect();
@@ -464,6 +517,7 @@ partial class Tool : Orbit
             int preferred=String.IsNullOrEmpty(id)?-1:deviceIds.IndexOf(id);
             devices.Set(names,preferred<0?names.IndexOf(selected):preferred);
             start.Enabled=devices.Enabled=names.Count>0;
+            recovery.Visible=!start.Enabled;
             empty=start.Enabled ? "Камера готова" : "Нет подключённых камер";
             preview.Placeholder=empty;
             State(start.Enabled ? "Выберите камеру и нажмите «Включить». Настройки сохраняются." :
@@ -472,26 +526,27 @@ partial class Tool : Orbit
         catch(Exception ex)
         {
             start.Enabled=false;
-            preview.Placeholder="Камеры недоступны";
-            State(ex.Message);
+            InputFailure("Не удалось получить список камер. "+ex.GetBaseException().Message);
         }
     }
     void Toggle()
     {
         if (session!=null) { Disconnect(); return; }
-        if (devices.SelectedIndex<0) { RefreshDevices(); return; }
-        if (devices.SelectedItem.ToString().IndexOf(VirtualCameraSession.Name,StringComparison.OrdinalIgnoreCase)>=0)
+        var name=devices.SelectedItem as string;
+        if (String.IsNullOrEmpty(name)) { RefreshDevices(); return; }
+        if (name.IndexOf(VirtualCameraSession.Name,StringComparison.OrdinalIgnoreCase)>=0)
         {
             State("Выберите физическую камеру. sTools Camera служит для вывода в другие приложения.");
             return;
         }
+        recovery.Visible=false;
         int id=++generation;
         try
         {
             session=new CameraPipeline(devices.SelectedIndex,rate.SelectedIndex==1?60:30,
                 CaptureHeight,Models,
                 text=>Post(id,()=>State(text)),
-                text=>Post(id,()=>{Disconnect(); State(text);}),
+                text=>Post(id,()=>InputFailure(text)),
                 ()=>Post(id,()=>Gesture(Pose.Cover)),
                 pose=>Post(id,()=>Gesture(pose)),DeviceId,qualityMode.SelectedIndex==1,
                 info=>Post(id,()=>ShowGesture(info)));
@@ -514,8 +569,8 @@ partial class Tool : Orbit
         }
         catch(Exception ex)
         {
-            Disconnect();
-            State("Камера недоступна. Проверьте доступ и занятость устройства. "+ex.GetBaseException().Message);
+            var error=ex.GetBaseException();
+            InputFailure("Камера недоступна · 0x"+error.HResult.ToString("X8")+". "+error.Message);
         }
     }
     void Post(int id,Action callback)
@@ -540,26 +595,37 @@ partial class Tool : Orbit
         if(!splitPreview)preview.ClearReference();
         Configure(false);
     }
-    void Configure(bool reset,bool original=false)
+    void Configure(bool reset,bool original=false,bool freshDisplay=false)
     {
         if (session==null) return;
+        SyncBroadcastFormat();
         var background=(Backdrop)mode.SelectedIndex;
         string path=photos.SelectedIndex<0?null:config.Photos[photos.SelectedIndex];
         bool missing=background==Backdrop.Picture && (path==null || !File.Exists(path));
         bool unavailable=background!=Backdrop.Off && !personInstalled;
-        if(hidden || unavailable || missing)CancelQualitySnapshot();
-        if (reset || mailbox==null)
+        if(hidden || unavailable || missing)CancelPendingSnapshot();
+        if(mailbox==null)reset=true;
+        if(reset)
         {
             revision++;
             report=new QualityReport();
             telemetryRate="";
+        }
+        // A gesture is posted independently from the preview. Invalidate
+        // prior UI callbacks without restarting the models or virtual output.
+        if(reset || freshDisplay)
+        {
             if (mailbox!=null) mailbox.Dispose();
             mailbox=new FrameMailbox(this,(frame,before)=>{
                 if (session==null || hidden) {frame.Dispose();if(before!=null)before.Dispose();return;}
                 if(!splitPreview && before!=null){before.Dispose();before=null;}
                 preview.Pair(frame,before);frames++;
-                shot.Enabled=!sending;
+                shot.Enabled=!sending && !awaitingShot;
+                if(awaitingShot)CompletePendingSnapshot(frame);
             });
+        }
+        if(reset)
+        {
             shot.Enabled=false;
             preview.Black=hidden;
             preview.Pair(null,null);
@@ -571,12 +637,12 @@ partial class Tool : Orbit
         if(studio!=null)studio.Update(revision,hidden || missing || unavailable);
         bool compareOnly=original && output==null && !SharingVideo;
         var options=new CameraOptions{
-            Studio=studio,Output=output,Preview=Visible && WindowState!=FormWindowState.Minimized || wave.Enabled && wave.Checked,
+            Studio=studio,Output=output,Preview=Visible && WindowState!=FormWindowState.Minimized || awaitingShot,
             Revision=revision,Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,
-            Hidden=hidden || missing || unavailable,Cover=cover.Checked,Clap=clap.Checked,Flip=mirror.Checked,
+            Hidden=hidden || missing || unavailable,Cover=cover.Checked,Flip=mirror.Checked,
             Hardware=engine.SelectedIndex!=1,VisionGpu=ai.SelectedIndex==0,
             AutoBackend=engine.SelectedIndex==2,CompareOriginal=compareOnly,CompareSplit=splitPreview && Visible,
-            Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked || wave.Checked),
+            Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked || wave.Checked || horns.Checked || shush.Checked && shush.Enabled),
             Background=background,Image=path,Blur=blur.Value,Display=mailbox,
             Correction=compareOnly || !improve.Checked?null:new Adjustment{
                 Auto=auto.Checked,Exposure=exposure.Value,Temperature=warmth.Value,Contrast=contrast.Value,
@@ -598,7 +664,7 @@ partial class Tool : Orbit
         }
         if(!Selected(Effect.Telemetry))
         {
-            ShowTelemetry(clap.Checked?"Микрофон · распознавание хлопков":"","");
+            ShowTelemetry("","");
             return;
         }
         var input=session.Input.Size;
@@ -606,7 +672,6 @@ partial class Tool : Orbit
         var sample=report.Current;
         if(!hidden && sample!=null && (sample.Width!=input.Width || sample.Height!=input.Height))
             format+=" → "+sample.Width+" × "+sample.Height;
-        if(clap.Checked)format+="  ·  микрофон";
         ShowTelemetry(format,telemetryRate);
     }
     void ShowTelemetry(string format,string speed)
@@ -627,6 +692,11 @@ partial class Tool : Orbit
     void Measure()
     {
         if (session==null) return;
+        if(awaitingShot && Environment.TickCount-shotRequestAt>=8000)
+        {
+            CancelPendingSnapshot();Configure(false);
+            State("С камеры не пришёл кадр для снимка. Проверьте изображение.");
+        }
         double seconds=Math.Max(.001,clock.Elapsed.TotalSeconds);
         int input=session.CountFrames();
         ReadHardware();
@@ -649,7 +719,7 @@ partial class Tool : Orbit
     }
     void Disconnect()
     {
-        CancelQualitySnapshot();
+        CancelPendingSnapshot();
         if (session==null) return;
         generation++;
         fpsTimer.Stop();
@@ -675,7 +745,7 @@ partial class Tool : Orbit
         hint.SetToolTip(stats,"");
         State("Камера выключена.");
         try { old.Dispose(); }
-        catch(Exception ex) { State("Не удалось остановить устройство. "+ex.Message); }
+        catch(Exception ex) { recovery.Visible=true;State("Не удалось остановить устройство. "+ex.Message); }
     }
     void Gesture(Pose pose)
     {
@@ -689,68 +759,12 @@ partial class Tool : Orbit
         {
             int result=await Task.Run(()=>MediaPeer.Exchange("studio",new[]{code}));
             if (generation!=id) return;
-            if (result==1) State(code==1?"Идёт отсчёт перед записью основного экрана.":"Запись приостановлена.");
-            else State(code==1?"Студия уже занята.":"Нет активной записи для паузы.");
+            if (result==1) State(code==1?"Студия начинает запись основного экрана.":"Студия завершает запись.");
+            else State(code==1?"Студия уже занята.":"Нет активной записи.");
         }
         catch(Exception e)
         {
             if (generation==id) State("Включите «Студию записи» в каталоге. "+e.GetBaseException().Message);
-        }
-    }
-    internal static byte[] Packet(Bitmap frame)
-    {
-        using (var buffer=new MemoryStream())
-        {
-            frame.Save(buffer,ImageFormat.Png);
-            if (buffer.Length>32*1024*1024) throw new InvalidDataException("Снимок больше 32 МБ.");
-            int length=(int)buffer.Length;
-            var packet=new byte[length+4];
-            Buffer.BlockCopy(BitConverter.GetBytes(length),0,packet,0,4);
-            Buffer.BlockCopy(buffer.GetBuffer(),0,packet,4,length);
-            return packet;
-        }
-    }
-    async void Snapshot(bool manual)
-    {
-        if (session==null || hidden || sending || preview.Frame==null) return;
-        sending=true;shot.Enabled=false;
-        int id=generation;
-        try
-        {
-            using (var frame=await EnhanceSnapshot((Bitmap)preview.Frame.Clone()))
-            {
-                if(frame==null || id!=generation || hidden)return;
-                try
-                {
-                    int result=await Task.Run(()=>MediaPeer.Exchange("capture",Packet(frame)));
-                    if (result!=1) throw new IOException("Редактор не принял снимок.");
-                    if (generation==id) State("Снимок открыт в редакторе.");
-                }
-                catch(Exception e)
-                {
-                    if (generation!=id || hidden) return;
-                    State("Включите модуль «Снимки» для редактора. "+e.GetBaseException().Message);
-                    if (manual) SavePicture(frame);
-                }
-            }
-        }
-        catch(Exception ex) { if (generation==id) State(ex.Message); }
-        finally
-        {
-            sending=false;
-            if (!IsDisposed) shot.Enabled=session!=null && !hidden && preview.Frame!=null;
-        }
-    }
-    void SavePicture(Bitmap frame)
-    {
-        using (var dialog=new SaveFileDialog{Filter="PNG|*.png",DefaultExt="png",
-               FileName="sTools-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".png",Title="Сохранить кадр без редактора"})
-        {
-            if (dialog.ShowDialog(this)==DialogResult.OK)
-            {
-                frame.Save(dialog.FileName,ImageFormat.Png);
-                State("Снимок сохранён в "+dialog.FileName);
-            }
         }
     }
     protected override void Dispose(bool disposing)

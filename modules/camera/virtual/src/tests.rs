@@ -79,6 +79,12 @@ unsafe fn exercise(format: u32) -> Result<()> {
     factory.LockServer(false)?;
     activation.SetUINT32(&FORMAT, format)?;
     activation.SetGUID(&PIPE, &GUID::zeroed())?;
+    activation.SetUINT32(&PROCESS, 123)?;
+    activation.SetUINT32(&SESSION, 11)?;
+    activation.SetString(
+        &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+        w!("synthetic-device"),
+    )?;
     let base: IMFMediaSourceEx = activation.ActivateObject()?;
     let controller: IMFSampleAllocatorControl = base.cast()?;
     let mut input = 99;
@@ -86,7 +92,34 @@ unsafe fn exercise(format: u32) -> Result<()> {
     controller.GetAllocatorUsage(0, &mut input, &mut usage)?;
     assert_eq!(usage, MFSampleAllocatorUsage_UsesProvidedAllocator);
     assert_eq!(input, 0);
-    assert!(base.GetSourceAttributes()?.GetGUID(&PIPE).is_err());
+    usage = MFSampleAllocatorUsage_DoesNotAllocate;
+    controller.GetAllocatorUsage(0, null_mut(), &mut usage)?;
+    assert_eq!(usage, MFSampleAllocatorUsage_UsesProvidedAllocator);
+    assert_eq!(
+        controller
+            .GetAllocatorUsage(0, null_mut(), null_mut())
+            .unwrap_err()
+            .code(),
+        E_POINTER
+    );
+    assert_eq!(
+        controller
+            .GetAllocatorUsage(1, null_mut(), &mut usage)
+            .unwrap_err()
+            .code(),
+        MF_E_INVALIDSTREAMNUMBER
+    );
+    let public = base.GetSourceAttributes()?;
+    for key in [PIPE, PROCESS, SESSION, FORMAT] {
+        assert_eq!(
+            public.GetItemType(&key).unwrap_err().code(),
+            MF_E_ATTRIBUTENOTFOUND
+        );
+    }
+    assert_eq!(
+        public.GetStringLength(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK)?,
+        16
+    );
     assert_eq!(
         base.GetStreamAttributes(0)?
             .GetUINT32(&MF_DEVICESTREAM_STREAM_ID)?,
@@ -164,6 +197,13 @@ unsafe fn exercise(format: u32) -> Result<()> {
     }
     activation.ShutdownObject()?;
     assert!(base.CreatePresentationDescriptor().is_err());
+    // Detach transfers ownership of shutdown to the caller. A subsequent
+    // ShutdownObject on the activation must not invalidate that source.
+    let detached: IMFMediaSourceEx = activation.ActivateObject()?;
+    activation.DetachObject()?;
+    activation.ShutdownObject()?;
+    assert!(detached.CreatePresentationDescriptor().is_ok());
+    detached.Shutdown()?;
     Ok(())
 }
 

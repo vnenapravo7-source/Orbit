@@ -16,6 +16,34 @@ static class ResolutionTests
     }
     static void Kernel()
     {
+        using(var chess=new Bitmap(72,52))
+        {
+            for(int y=0;y<52;y++)for(int x=0;x<72;x++)
+                chess.SetPixel(x,y,(x+y)%2==0?Color.Black:Color.White);
+            using(var half=FrameOps.Scale(chess,new Size(36,26),true))
+            {
+                Test(Math.Abs(half.GetPixel(15,15).R-128)<=1,"filter all source phases instead of dropping odd pixels");
+                Test(half.GetPixel(15,15).A==255,"preserve coverage");
+            }
+            using(var g=Graphics.FromImage(chess))g.Clear(Color.Transparent);
+            chess.SetPixel(32,26,Color.FromArgb(128,255,140,75));
+            using(var resized=FrameOps.Scale(chess,new Size(83,83),true))
+            {
+                Test(resized.GetPixel(2,2).ToArgb()==0,"no hidden RGB");
+                Test(resized.GetPixel(37,42).R>=248,"do not mix with transparent black");
+            }
+        }
+        using(var canvas=new Bitmap(69,51))
+        using(var patch=new Bitmap(33,24))
+        {
+            using(var g=Graphics.FromImage(canvas))g.Clear(Color.FromArgb(255,17,17,17));
+            using(var g=Graphics.FromImage(patch))g.Clear(Color.White);
+            canvas.SetPixel(33,23,Color.Transparent);
+            SuperResolution.Feather(canvas,patch,17,13);
+            Test(canvas.GetPixel(18,14).G>17 && canvas.GetPixel(18,14).G<255,"no sharp seam around neural region");
+            Test(canvas.GetPixel(32,24).G==255 && canvas.GetPixel(17,14).G==17,"inference in centre, original boundary");
+            Test(canvas.GetPixel(33,23).ToArgb()==0,"no resurrection outside a privacy mask");
+        }
         foreach(int k in new[]{2,3,4})
         using(var model=new ResolutionKernel(k==2?Effect.Detail:Effect.Upscale,k,645,399))
         using(var frame=new Bitmap(645,399))
@@ -53,72 +81,31 @@ static class ResolutionTests
                 Test(result.GetPixel(0,0).ToArgb()==0 && result.GetPixel(4,4).A>0,"matte retained");
         }
     }
-    static void Big()
-    {
-        using(var image=new Bitmap(123,143))
-        using(var result=new Bitmap(246,286))
-        {
-            using(var g=Graphics.FromImage(image))g.Clear(Color.FromArgb(209,120,31));
-            using(var g=Graphics.FromImage(result))g.Clear(Color.LightBlue);
-            result.SetPixel(9,8,Color.Transparent);
-            int steps=0;
-            HighQuality.Reconstruct(image,result,96,100,input=>{
-                Test(Math.Abs(input[0]-209/255f)<.001 && Math.Abs(input[96*96*2]-31/255f)<.001,"RGB order");
-                var rgb=new float[input.Length*4];
-                for(int i=0;i<rgb.Length;i++)rgb[i]=input[i/4];
-                return rgb;
-            },(n,total)=>{steps=n;Test(total==9,"tile count");},CancellationToken.None);
-            Test(result.GetPixel(9,8).ToArgb()==0,"no hidden colour");
-            Test(steps==9,"last patch");
-            for(int y=0;y<286;y+=11)
-            for(int x=0;x<246;x+=19)
-                Test(result.GetPixel(x,y)==Color.FromArgb(209,120,31),"tile overlap");
-            HighQuality.Restore(result,new RectangleF(.25f,.25f,.5f,.5f),100,img=>{
-                Test(img.Length==3*512*512 && Math.Abs(img[256*512+256]-.639)<.01,"GFPGAN normalization");
-                return new float[img.Length];
-            });
-            Test(result.GetPixel(123,143).R==128 && result.GetPixel(221,152).R==209,"face feathered");
-            Test(result.GetPixel(9,8).A==0,"transparent outside face");
-        }
-        using(var test=new Bitmap(2,2))
-        using(var dest=new Bitmap(4,4))
-        {
-            try{HighQuality.Reconstruct(test,dest,144,75,arr=>null,(x,y)=>{},new CancellationToken(true));
-                Test(false,"ignored cancellation");}
-            catch(OperationCanceledException){Test(dest.GetPixel(0,0).A==0,"cancel released");}
-        }
-    }
     static void Output()
     {
         Test(FrameOps.Fit(new Size(1280,720),1080)==new Size(1920,1080),"1.5x");
         Test(FrameOps.Fit(new Size(1280,720),1440)==new Size(2560,1440),"2K");
         Test(FrameOps.Fit(new Size(1920,1080),2160)==new Size(3840,2160),"4K");
         Test(FrameOps.Fit(new Size(480,640),1080)==new Size(1080,1440),"portrait");
-        Test(HighQuality.Output(new Size(1200,680),0,Effect.Real)==new Size(2400,1360),"native 2x");
-        Test(HighQuality.Output(new Size(1920,1080),0,Effect.RestoreFace)==new Size(1920,1080),"restore only");
-        Test(HighQuality.Output(new Size(2880,1620),0,Effect.Real)==new Size(3840,2160),"bounded 2x");
         Test(CameraAssets.Factor(Effect.Upscale,720,1080)==3 && CameraAssets.Factor(Effect.Upscale,720,1440)==4,"factor");
         Test(CameraAssets.Factor(Effect.Upscale,1080,720)==2,"downscale");
         var options=new CameraOptions{FrameBudgetMs=16.67,QualityTier=0};
         Test(SuperResolution.Allow(options,10,5,false) && !SuperResolution.Allow(options,15,5,false),"frame budget");
         options.PrioritizeQuality=true;options.QualityTier=3;
         Test(SuperResolution.Allow(options,1100,1500,false),"priority overrides preset and budget");
-        var mask=CameraAssets.Toggle(Effect.Night|Effect.Detail|Effect.Real,Effect.Swin,true);
-        Test(mask==(Effect.Night|Effect.Detail|Effect.Swin) && CameraAssets.Toggle(mask,Effect.Night,false)==(Effect.Detail|Effect.Swin),"independent switches");
-        Test(CameraTable.Features.Select(f=>f.Flag).Distinct().Count()==34,"34 selectable entries");
+        var mask=CameraAssets.Toggle(Effect.Night|Effect.Detail,Effect.Motion,true);
+        Test(mask==(Effect.Night|Effect.Detail|Effect.Motion) && CameraAssets.Toggle(mask,Effect.Night,false)==(Effect.Detail|Effect.Motion),"independent switches");
+        Test(CameraTable.Features.Select(f=>f.Flag).Distinct().Count()==27,"27 live switches, no file jobs or retouch");
+        foreach(int n in new[]{16,18,19,20,25,30,33})
+            Test(!CameraAssets.Has(CameraAssets.Saved,(Effect)(1L<<n)),"retired bit ignored in legacy profiles");
         var exclusive=CameraAssets.Toggle(Effect.Upscale|Effect.EspcnFast|Effect.Motion,Effect.NvidiaSuper,true);
         Test(exclusive==(Effect.NvidiaSuper|Effect.Motion),"only one live scaler runs");
         foreach(var f in CameraTable.Features)
         {
             Test(CameraAssets.Has(CameraAssets.Saved|CameraAssets.BuiltIn,f.Flag),"persisted");
-            if(CameraAssets.Has(CameraAssets.StillOnly|CameraAssets.Compact,f.Flag))
+            if(CameraAssets.Has(CameraAssets.Compact,f.Flag))
                 Test(CameraAssets.For(f.Flag).Length>=1,"model not missing");
         }
-        var fmt=new Conversion.MovieSize("YUV4MPEG2 W1920 H1080 F60000:1001 Ip A1:1 C420mpeg2");
-        Test(fmt.Rate=="60000/1001" && fmt.Size.Width==1920,"preserve fractional rate");
-        foreach(string value in new[]{"","YUV4MPEG2 W99999 H10 F1:1","YUV4MPEG2 W40 H80 F30:0","YUV4MPEG2 W41 H30 F24:1"})
-            try{new Conversion.MovieSize(value);Test(false,"invalid movie format");}
-            catch(InvalidDataException){Test(true,"invalid header reported");}
         using(var live=new SuperResolution(s=>{throw new Exception(s);}))
         {
             var o=new CameraOptions{Report=new QualityReport(),Strength=74,Features=Effect.Stabilize|Effect.MultiFrame|Effect.Lens,Lens=12,PrioritizeQuality=true};
@@ -145,56 +132,11 @@ static class ResolutionTests
             finally{frame.Dispose();}
         }
     }
-    static void Files(string path)
-    {
-        using(var convert=new Conversion(path))
-        {
-            var settings=new CameraOptions{TargetHeight=1080,Strength=70};
-            string src=Path.Combine(path,"source.png"),dest=Path.Combine(path,"result.png");
-            using(var image=new Bitmap(160,90))
-            {
-                image.SetPixel(12,9,Color.Blue);
-                image.Save(src,ImageFormat.Png);
-            }
-            var hash=File.ReadAllBytes(src);
-            FileQuality.Save(src,dest,false,settings,text=>{},convert,CancellationToken.None);
-            using(var img=new Bitmap(dest))Test(img.Width==1920 && img.Height==1080 && img.GetPixel(0,0).A==0,"file upscaled with alpha");
-            try{FileQuality.Save(src,src,false,settings,text=>{},convert,CancellationToken.None);Test(false,"source overwrite");}
-            catch(IOException){Test(hash.SequenceEqual(File.ReadAllBytes(src)),"original preserved");}
-            var saved=File.ReadAllBytes(dest);
-            try{FileQuality.Save(src,dest,false,settings,text=>{},convert,new CancellationToken(true));Test(false,"cancel save");}
-            catch(OperationCanceledException){Test(saved.SequenceEqual(File.ReadAllBytes(dest)) && Directory.GetFiles(path,"*.part").Length==0,"cancel leaves destination");}
-        }
-    }
-    static void Movie(string path)
-    {
-        using(var codecs=new Conversion(path))
-        {
-            if(!codecs.Installed)codecs.InstallArchive(Path.Combine(path,"ffmpeg.zip"));
-            var o=new CameraOptions{Features=Effect.Lens,Strength=50,Lens=18,TargetHeight=1080};
-            string src=Path.Combine(path,"shot.mp4"),dest=Path.Combine(path,"answer.mp4");
-            string message=FileQuality.Save(src,dest,true,o,Console.WriteLine,codecs,CancellationToken.None);
-            Console.WriteLine(message);
-            Test(File.Exists(dest) && new FileInfo(dest).Length>1000,"output video");
-            var stop=new CancellationTokenSource();
-            var prev=File.ReadAllBytes(dest);
-            try
-            {
-                FileQuality.Save(src,dest,true,o,s=>stop.Cancel(),codecs,stop.Token);
-                Test(false,"movie cancellation");
-            }
-            catch(OperationCanceledException)
-            {
-                Test(!Directory.GetFiles(path,"*.part").Any() && prev.SequenceEqual(File.ReadAllBytes(dest)),"video preserved");
-            }
-        }
-    }
     [STAThread] static int Main(string[] args)
     {
         try
         {
-            if(args.Contains("--movie"))Movie(args[1]);
-            else if(args.Contains("--models"))ModelChecks(args[1]);
+            if(args.Contains("--models"))ModelChecks(args[1]);
             else
             {
                 string path=Path.Combine(Path.GetTempPath(),"sTools-test-"+Guid.NewGuid().ToString("N"));
@@ -202,7 +144,7 @@ static class ResolutionTests
                 try
                 {
                     if(args.Contains("--show") || args.Contains("--ui"))Tool.ResolutionUI(path,args.Contains("--show"));
-                    else{Output();Kernel();Big();Files(path);}
+                    else{Output();Kernel();}
                 }
                 finally{Directory.Delete(path,true);}
             }
@@ -268,7 +210,16 @@ partial class Tool
             ResolutionTests.Test(ui.qualityMode.SelectedIndex==1 && ui.ResolutionHeight==1440,"priority persisted");
             ResolutionTests.Test(ui.Selected(Effect.Natural) && ui.Selected(Effect.MultiFrame) && ui.Selected(Effect.Lens),"saved selection");
             ui.ResetEffects();
-            ResolutionTests.Test(!ui.Selected(Effect.MultiFrame) && ui.ResolutionHeight==0 && ui.qualityMode.SelectedIndex==0,"reset");
+            ResolutionTests.Test(!ui.Selected(Effect.MultiFrame) && ui.ResolutionHeight==1440 && ui.qualityMode.SelectedIndex==1,"reset keeps output and global priority");
+            ui.size.SelectedIndex=1;ui.targetMode.SelectedIndex=1;
+            ui.SetEffect(Effect.MultiFrame,true);
+            ResolutionTests.Test(ui.ResolutionHeight==1080 && ui.config.OutputSelected,"equal-size input and output stay put");
+            ui.targetMode.SelectedIndex=0;
+            ui.SetEffect(Effect.MultiFrame,false);
+            ui.SetEffect(Effect.MultiFrame,true);
+            ResolutionTests.Test(ui.ResolutionHeight==0,"explicit source size wins over scale suggestion");
+            using(var restored=new Tool(path))
+                ResolutionTests.Test(restored.ResolutionHeight==0 && restored.config.OutputSelected,"manual choice saved before debounce");
         }
     }
 }

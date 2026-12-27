@@ -43,9 +43,39 @@ fn stream_info(attrs: &IMFAttributes) -> Result<()> {
     }
 }
 
+// Preserve the device identity populated by Frame Server. The activation
+// store also contains a private pipe token, process/session and a negotiated
+// mode. Those must not be published by IMFMediaSourceEx::GetSourceAttributes.
+fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
+    let attrs = attributes(9)?;
+    unsafe {
+        for key in [
+            MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_CATEGORY,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_HW_SOURCE,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_MAX_BUFFERS,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_PROVIDER_DEVICE_ID,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+            MF_VIRTUALCAMERA_CONFIGURATION_APP_PACKAGE_FAMILY_NAME,
+        ] {
+            let mut item = PROPVARIANT::default();
+            match settings.GetItem(&key, Some(&mut item)) {
+                Ok(()) => attrs.SetItem(&key, &item)?,
+                Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => (),
+                Err(e) => return Err(e),
+            }
+        }
+        attrs.SetGUID(
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        )?;
+    }
+    Ok(attrs)
+}
+
 pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
     let config = wire::Session::from(settings);
-    let source = attributes(5)?;
+    let source = source_info(settings)?;
     let stream = attributes(5)?;
     stream_info(&stream)?;
     let mt = media(config)?;
@@ -55,11 +85,6 @@ pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
         .collect::<Result<Vec<_>>>()?;
     let profiles = profiles::attach(&source, config.fps() == 60)?;
     unsafe {
-        // Never expose the private activation token through GetSourceAttributes.
-        source.SetGUID(
-            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
-            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
-        )?;
         let descriptor = MFCreateStreamDescriptor(0, &formats)?;
         stream_info(&descriptor)?;
         descriptor.GetMediaTypeHandler()?.SetCurrentMediaType(&mt)?;
@@ -156,18 +181,20 @@ impl Shared {
     }
     fn stop(&self) -> Result<()> {
         let mut state = guard(&self.playback)?;
-        if let Some(worker) = state.worker.take() {
+        let result = if let Some(worker) = state.worker.take() {
             drop(worker);
             if let Some(allocator) = &state.allocator {
-                unsafe {
-                    allocator.UninitializeSampleAllocator()?;
-                }
+                unsafe { allocator.UninitializeSampleAllocator() }
+            } else {
+                Ok(())
             }
-        }
+        } else {
+            Ok(())
+        };
         if self.ended.load(Ordering::Acquire) {
             state.allocator = None;
         }
-        Ok(())
+        result
     }
     fn request(&self, token: Option<&IUnknown>) -> Result<()> {
         let state = guard(&self.playback)?;
@@ -318,10 +345,10 @@ impl IMFMediaSource_Impl for Source_Impl {
             } else {
                 MENewStream
             };
-            if stream.is_none() {
+            let next: Option<IMFMediaStream2> = if stream.is_none() {
                 let owner: IMFMediaSourceEx = self.to_interface();
                 let owner = owner.cast::<IMFMediaSource>()?.downgrade()?;
-                *stream = Some(
+                Some(
                     Stream {
                         owner,
                         events: self.shared.events.clone(),
@@ -329,9 +356,15 @@ impl IMFMediaSource_Impl for Source_Impl {
                         _life: Lifetime::new(),
                     }
                     .into(),
-                );
-            }
+                )
+            } else {
+                None
+            };
             self.shared.start(&mt)?;
+            // A refused first format must not turn a retry into MEUpdatedStream.
+            if next.is_some() {
+                *stream = next;
+            }
             let position = PROPVARIANT::from(MFGetSystemTime());
             self.events.QueueEventParamUnk(
                 event.0 as u32,
@@ -427,11 +460,15 @@ impl IMFSampleAllocatorControl_Impl for Source_Impl {
     ) -> Result<()> {
         self.shared.check()?;
         stream_id(id)?;
-        if input.is_null() || usage.is_null() {
+        if usage.is_null() {
             return Err(E_POINTER.into());
         }
         unsafe {
-            *input = id;
+            // pdwInputStreamID is ignored unless usage is DoesNotAllocate.
+            // A source owns no input pin. Do not reject an omitted stream ID.
+            if !input.is_null() {
+                *input = id;
+            }
             *usage = MFSampleAllocatorUsage_UsesProvidedAllocator;
         }
         Ok(())

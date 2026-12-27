@@ -30,6 +30,10 @@ static class FrameOps
     internal static Bitmap Scale(Bitmap input,Size size,bool cubic)
     {
         if(size.Width<1 || size.Height<1 || (long)size.Width*size.Height>9000000)throw new ArgumentOutOfRangeException();
+        if(cubic)return Resample.Scale(input,size);
+        if(!cubic && input.PixelFormat==PixelFormat.Format32bppArgb &&
+           input.Width<=8192 && input.Height<=8192 && size.Width<=8192 && size.Height<=8192)
+            return Bilinear.Scale(input,size);
         if(input.Size==size)return input.Clone(new Rectangle(Point.Empty,size),PixelFormat.Format32bppArgb);
         Bitmap scaled=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppArgb);
         try
@@ -39,7 +43,7 @@ static class FrameOps
             {
                 a.SetWrapMode(WrapMode.TileFlipXY);
                 g.CompositingMode=CompositingMode.SourceCopy;
-                g.InterpolationMode=cubic?InterpolationMode.HighQualityBicubic:InterpolationMode.Bilinear;
+                g.InterpolationMode=InterpolationMode.Bilinear;
                 g.PixelOffsetMode=PixelOffsetMode.Half;
                 g.DrawImage(input,new Rectangle(Point.Empty,size),0,0,input.Width,input.Height,GraphicsUnit.Pixel,a);
             }

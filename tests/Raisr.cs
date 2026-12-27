@@ -142,8 +142,8 @@ static class RaisrTests
             Check(!managed.Accelerated,"reference path");
             var before=Snapshot(input);
             using(var basis=managed.Scale(input,0,null))
-            using(var scaled=managed.Scale(input,100,null))
-            using(var vector=fast.Scale(input,100,null))
+            using(var scaled=managed.ScaleReference(input,100,null))
+            using(var vector=fast.ScaleReference(input,100,null))
             {
                 Check(vector.Size==Raisr.OutputSize(input.Size,ratio),"dimensions");
                 var original=Snapshot(basis);
@@ -178,16 +178,81 @@ static class RaisrTests
                 }
                 if(w<6)Check(changes==0,"subpatch image");
                 if(w>100 && h>60)Check(changes>100,"filter changes the valid region");
+                using(var steady=managed.Scale(input,100,null))
+                using(var adapted=fast.Scale(input,100,null))
                 using(var reduced=fast.Scale(input,35,null))
                 {
-                    var q=Snapshot(reduced);
+                    var q=Snapshot(reduced);var actual=Snapshot(adapted);
+                    Compare(Snapshot(steady),actual);
+                    if(ratio==4)Compare(Snapshot(vector),actual);
                     for(int p=0;p<q.Length;p++)
-                        if(Math.Abs((q[p]&255)-(original[p]&255))>1+Math.Abs((pixels[p]&255)-(original[p]&255)))
-                            throw new Exception("RAISR strength exceeds the full result");
+                    {
+                        if((actual[p]>>24)!=(original[p]>>24) || ((actual[p]>>24)==0 && actual[p]!=0))
+                            throw new Exception("RAISR adapted alpha");
+                        for(int channel=0;channel<=16;channel+=8)
+                        {
+                            int initial=(original[p]>>channel)&255;
+                            int expected=Math.Abs(((pixels[p]>>channel)&255)-initial);
+                            int full=Math.Abs(((actual[p]>>channel)&255)-initial);
+                            if(full>expected+1 || Math.Abs(((q[p]>>channel)&255)-initial)>1+full)
+                                throw new Exception("RAISR strength exceeds the full result");
+                        }
+                    }
                     Check(true,"bounded strength");
                 }
             }
             Check(System.Linq.Enumerable.SequenceEqual(before,Snapshot(input)),"caller owns input");
+        }
+    }
+    // A continuous, multi-directional pattern sampled onto a known sensor
+    // grid. Downsampling integrates square cells, independently of GDI+.
+    static void Reconstruction(string folder,int ratio)
+    {
+        const int w=192,h=144;
+        var target=new int[w*h];
+        for(int y=0;y<h;y++)
+        for(int x=0;x<w;x++)
+        {
+            double radius=Math.Sqrt((x-86)*(x-86)+(y-82)*(y-82));
+            target[y*w+x]=(int)Math.Round(124+28*Math.Sin(.75*x+.22*y)+31*Math.Cos(.42*x-.58*y)
+                +34*Math.Sin(.84*radius)+(x*3+y*2>401?26:-26));
+        }
+        using(var sensor=new Bitmap(2*w/ratio,2*h/ratio))
+        using(var filter=new Raisr(folder,sensor.Size,ratio))
+        {
+            for(int y=0;y<sensor.Height;y++)
+            for(int x=0;x<sensor.Width;x++)
+            {
+                int sum=0;
+                for(int j=0;j<ratio;j++)for(int i=0;i<ratio;i++)
+                    sum+=target[(y*ratio+j)/2*w+(x*ratio+i)/2];
+                int c=(int)Math.Round(sum/(double)(ratio*ratio));
+                sensor.SetPixel(x,y,Color.FromArgb(c,c,c));
+            }
+            using(var basis=FrameOps.Scale(sensor,new Size(w,h),false))
+            using(var raw=filter.ScaleReference(sensor,100,null))
+            using(var output=filter.Scale(sensor,100,null))
+            using(var repeated=filter.Scale(sensor,100,null))
+            {
+                var inputs=new[]{Snapshot(basis),Snapshot(raw),Snapshot(output)};
+                Check(System.Linq.Enumerable.SequenceEqual(inputs[2],Snapshot(repeated)),"repeatable gain");
+                var error=new double[3];
+                int n=0;
+                for(int y=8;y<h-8;y++)for(int x=8;x<w-8;x++)
+                {
+                    int p=y*w+x;
+                    for(int i=0;i<inputs.Length;i++)
+                    {
+                        int delta=(inputs[i][p]&255)-target[p];
+                        error[i]+=delta*delta;
+                    }
+                    n++;
+                }
+                Console.WriteLine("RAISR x{0} cell average Y RMSE: bilinear {1:F3}, reference {2:F3}, output {3:F3}",
+                    ratio*.5,Math.Sqrt(error[0]/n),Math.Sqrt(error[1]/n),Math.Sqrt(error[2]/n));
+                Check(error[2]<error[0],"lower error than bilinear");
+                if(ratio==3)Check(error[2]<error[1],"less ringing than the raw table");
+            }
         }
     }
     static void Recovery(string folder,int ratio)
@@ -248,6 +313,7 @@ static class RaisrTests
                 Exercise(args[0],ratio,14,9,false);
                 Exercise(args[0],ratio,1,1,true);
                 Recovery(args[0],ratio);
+                Reconstruction(args[0],ratio);
                 if(Array.IndexOf(args,"--bench")>=0){Timing(args[0],ratio,false);Timing(args[0],ratio,true);}
             }
         }

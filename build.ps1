@@ -50,13 +50,13 @@ try {
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
-        if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert','camera')) { $sources += 'modules/shared/Portable.cs' }
+        if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
         if ($id -in @('pets','timer','desktop')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
         if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
         if ($id -eq "cat") { foreach ($res in Get-ChildItem modules/sphynx/*.json) { $sources += "/resource:$($res.FullName),sTools.$($res.Name)" } }
-        if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
+        if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if ($id -eq 'layout') {
             foreach ($res in Get-ChildItem modules/layout/browser -File) {
                 $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
@@ -67,7 +67,7 @@ try {
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
         if ($id -in @('home','voice','wall','tasks','history','cooling','trace','layout','cat')) { $sources += 'modules/camera/MediaUi.cs' }
-        if ($id -eq 'camera') { $sources += @('modules/convert/Package.cs',"/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256","/resource:$raisr.gz,sTools.Raisr.bin") }
+        if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256","/resource:$raisr.gz,sTools.Raisr.bin") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         if ($Test -and $id -in @('camera','studio')) {
@@ -78,7 +78,7 @@ try {
             if ($LASTEXITCODE) { throw "$entry tests failed" }
         }
         if ($Test -and $id -eq 'camera') {
-            foreach ($suite in @('Resolution','Portrait','Matte','Gesture','Workbench','Relight','Raisr','Pro')) {
+            foreach ($suite in @('Resolution','Portrait','Matte','Gesture','Workbench','Relight','Raisr','Pro','VirtualCamera','Resize','CameraShot')) {
                 $testSources = $sources + @("/main:${suite}Tests", "tests/$suite.cs")
                 Build-ManagedModule exe "target/${suite}Tests.exe" $testSources
                 & "./target/${suite}Tests.exe"

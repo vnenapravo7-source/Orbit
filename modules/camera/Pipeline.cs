@@ -6,7 +6,7 @@ using System.Threading;
 sealed partial class CameraOptions
 {
     public int Turns,Zoom,Blur,Revision;
-    public bool Flip,Hidden,Cover,Hardware,VisionGpu,Hands,Clap,Preview;
+    public bool Flip,Hidden,Cover,Hardware,VisionGpu,Hands,Preview;
     public Backdrop Background;
     public string Image;
     public Adjustment Correction;
@@ -21,12 +21,11 @@ sealed partial class CameraOptions
 }
 
 // COM graph lives on its creating STA. Worker owns filter state and consumes
-// at most one frame at a time. ML and microphone listeners have separate MTAs.
-sealed class CameraPipeline : IDisposable
+// at most one frame at a time. Vision workers have separate MTAs.
+sealed partial class CameraPipeline : IDisposable
 {
     readonly AutoResetEvent ready=new AutoResetEvent(false);
     readonly Action<string> message,failed;
-    readonly Action<GestureInfo> showGesture;
     readonly GestureStream gestures;
     readonly string folder;
     readonly Stopwatch clock=Stopwatch.StartNew();
@@ -60,7 +59,7 @@ sealed class CameraPipeline : IDisposable
                           Action<string> notice,Action<string> error,Action onCover,Action<Pose> onGesture,
                           string identity=null,bool qualityFirst=false,Action<GestureInfo> progress=null)
     {
-        message=notice;failed=error;showGesture=progress;
+        message=notice;failed=error;
         gestures=new GestureStream(onGesture,onCover,progress);
         folder=modelDirectory;
         try
@@ -94,18 +93,12 @@ sealed class CameraPipeline : IDisposable
         return !stopping && current!=null && gestures.Accept(pose,current.Gestures,current.Hidden,
                                                             current.Cover,clock.ElapsedMilliseconds);
     }
-    bool Listening(string device)
-    {
-        var current=options;
-        return !stopping && current!=null && current.Clap && current.ClapDevice==device;
-    }
     void Run()
     {
         VisionWorker vision=null,hands=null;
         GpuEnhance gpu=null;
         CpuEnhance cpu=null;
         BackdropMixer mixer=null;
-        ClapListener clap=null;
         CameraOptions previous=null;
         var light=new AutoExposure();
         SuperResolution resolution=null;
@@ -127,15 +120,6 @@ sealed class CameraPipeline : IDisposable
                 {
                     if(current.Hidden || current.CompareOriginal)resolution.Reset();
                     gestures.Configure(current.Gestures,current.Hidden,current.Cover,clock.ElapsedMilliseconds);
-                    if(clap!=null && (!current.Clap || previous.ClapDevice!=current.ClapDevice))
-                    {
-                        clap.Dispose();clap=null;
-                    }
-                    if(current.Clap && clap==null)
-                    {
-                        string device=current.ClapDevice;
-                        clap=new ClapListener(device,message,showGesture,()=>Listening(device));
-                    }
                     // The hand model keeps running across privacy toggles. Its
                     // workload and failures are independent of segmentation.
                     if(hands!=null && (!current.Hands || previous.VisionGpu!=current.VisionGpu))
@@ -320,7 +304,6 @@ sealed class CameraPipeline : IDisposable
         }
         finally
         {
-            if (clap!=null) clap.Dispose();
             if(hands!=null)hands.Dispose();
             if (vision!=null) vision.Dispose();
             if (gpu!=null) gpu.Dispose();

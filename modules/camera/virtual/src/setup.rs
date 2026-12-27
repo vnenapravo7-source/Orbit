@@ -298,7 +298,7 @@ fn install(dir: &str, file: &str) -> Result<()> {
     }
     result
 }
-fn remove(dir: &str, file: &str) -> Result<()> {
+fn registered(dir: &str, file: &str) -> Result<Key> {
     let key = Key::open(HKEY_LOCAL_MACHINE, CLASS)?;
     key.matches("", MARKER)?;
     key.shape(1, 1)?;
@@ -315,32 +315,66 @@ fn remove(dir: &str, file: &str) -> Result<()> {
     if Path::new(file).try_exists()? {
         path_check(file, false)?;
         protected(file)?;
+    }
+    Ok(key)
+}
+fn update(dir: &str, file: &str) -> Result<()> {
+    // Secure, fixed Program Files directory. The old, verified registration
+    // stays in place. A failed write or sharing violation leaves it untouched.
+    let _registration = registered(dir, file)?;
+    let staged = format!(r"{file}.{}.new", std::process::id());
+    require(!Path::new(&staged).try_exists()?)?;
+    let result = (|| {
+        write_dll(&staged)?;
+        unsafe {
+            MoveFileExW(
+                &HSTRING::from(&staged),
+                &HSTRING::from(file),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+    })();
+    if result.is_err() && Path::new(&staged).try_exists()? {
+        path_check(&staged, false)?;
+        fs::remove_file(&staged)?;
+    }
+    result
+}
+fn remove(dir: &str, file: &str) -> Result<()> {
+    let key = registered(dir, file)?;
+    if Path::new(file).try_exists()? {
         fs::remove_file(file)?;
     }
-    drop(server);
     erase(key.0, SUB)?;
     drop(key);
     erase(HKEY_LOCAL_MACHINE, CLASS)?;
     fs::remove_dir(dir)?;
     Ok(())
 }
-fn verb(args: &[String]) -> Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+enum Operation {
+    Install,
+    Update,
+    Remove,
+}
+fn verb(args: &[String]) -> Result<Operation> {
     if args.len() != 1 {
         return Err(E_INVALIDARG.into());
     }
     match args[0].as_str() {
-        "--install" => Ok(true),
-        "--remove" => Ok(false),
+        "--install" => Ok(Operation::Install),
+        "--update" => Ok(Operation::Update),
+        "--remove" => Ok(Operation::Remove),
         _ => Err(E_INVALIDARG.into()),
     }
 }
 fn run() -> Result<()> {
-    let add = verb(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    let command = verb(&std::env::args().skip(1).collect::<Vec<_>>())?;
     let (dir, file) = paths()?;
-    if add {
-        install(&dir, &file)
-    } else {
-        remove(&dir, &file)
+    match command {
+        Operation::Install => install(&dir, &file),
+        Operation::Update => update(&dir, &file),
+        Operation::Remove => remove(&dir, &file),
     }
 }
 fn main() {
@@ -356,12 +390,15 @@ mod tests {
     fn immutable_payload_and_verbs() {
         assert_eq!(&DLL[..2], b"MZ");
         assert!(DLL.len() > 4096 && DLL.len() < 2 * 1024 * 1024);
-        assert!(verb(&["--install".into()]).unwrap());
-        assert!(!verb(&["--remove".into()]).unwrap());
+        assert_eq!(verb(&["--install".into()]).unwrap(), Operation::Install);
+        assert_eq!(verb(&["--remove".into()]).unwrap(), Operation::Remove);
+        assert_eq!(verb(&["--update".into()]).unwrap(), Operation::Update);
         for v in [
             vec![],
             vec!["other".into()],
             vec!["--install".into(), "file".into()],
+            vec!["--update".into(), "file".into()],
+            vec!["--remove".into(), "--update".into()],
         ] {
             assert!(verb(&v).is_err());
         }

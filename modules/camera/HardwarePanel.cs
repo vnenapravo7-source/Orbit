@@ -9,7 +9,19 @@ partial class Tool
     // Hardware and COM delegates are used only on the owning UI apartment.
     readonly List<Setting> hardware=new List<Setting>();
     readonly List<Action> hardwareViews=new List<Action>();
+    readonly MediaChoice adjustmentView=new MediaChoice("Настроить",FieldWidth,"Коррекция sTools","Датчик и объектив");
+    readonly Control[] softwareControls;
     bool updatingHardware;
+    void ShowAdjustments()
+    {
+        bool sensor=adjustmentView.SelectedIndex==1;
+        pages[0].Body.SuspendLayout();
+        try{foreach(var control in softwareControls)control.Visible=!sensor;}
+        finally{pages[0].Body.ResumeLayout();}
+        pages[4].Visible=sensor;
+        if(sensor)ReadHardware();
+        Reflow();
+    }
     double deviceRate;
     string DeviceId
     {
@@ -42,6 +54,7 @@ partial class Tool
         var body=pages[4].Body;
         while(body.Controls.Count>0)body.Controls[0].Dispose();
         body.Controls.Add(MediaStyle.Label("Включите камеру, чтобы увидеть настройки её датчика и объектива.",FieldWidth,74));
+        ShowAdjustments();
         if(config!=null)RefreshResolutionPanel();
     }
     void ShowHardware()
@@ -112,7 +125,7 @@ partial class Tool
         int n=(int)Math.Min(10000,Math.Max(1L,count));
         Func<int,int> tick=v=>(int)(p.Min+((count*v+n/2)/n)*p.Step);
         Func<int,int> position=v=>count==0?0:(int)((Math.Min(limit,Math.Max(v,p.Min))-(long)p.Min)*n/(count*p.Step));
-        var track=new MediaSlider(p.Name,0,n,position(Math.Min(p.Default,limit)),FieldWidth);
+        var track=new MediaSlider(p.Index==Setting.Exposure?"Выдержка":p.Name,0,n,position(Math.Min(p.Default,limit)),FieldWidth);
         track.Formatter=v=>SettingValue(p,p.Auto?p.Current:tick(v));
         track.ValueChanged+=delegate{if(!updatingHardware && track.Enabled)ApplyHardware(p,tick(track.Value),false,false);};
         var automatic=new MediaCheck("Авто",111,p.Auto);
@@ -154,10 +167,18 @@ partial class Tool
         var page=pages[4].Body;
         page.Controls[0].Dispose();
         deviceRate=fps;
-        hardware.AddRange(controls);
-        if(controls.Length==0)
+        var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var properties=new HashSet<int>();
+        foreach(var p in controls)
+            if(p!=null && !String.IsNullOrWhiteSpace(p.Name) && p.Step>0 && p.Min<p.Max &&
+               !properties.Contains(p.Index) && unique.Add(p.Name.Trim()))
+            {
+                properties.Add(p.Index);
+                hardware.Add(p);
+            }
+        if(hardware.Count==0)
         {
-            page.Controls.Add(MediaStyle.Label("Драйвер не передаёт настройки датчика. Программные фильтры выше доступны.",FieldWidth,74));
+            page.Controls.Add(Help("Камера не передаёт параметры датчика. Выберите «Коррекция sTools»."));
             return;
         }
         if(hardware.Any(p=>p.SupportsAuto))

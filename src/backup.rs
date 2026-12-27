@@ -303,6 +303,7 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
             "LightWarmth",
             "PortraitControls",
             "TargetHeight",
+            "OutputSelected",
             "Strength",
             "Barrel",
             "QualityFirst",

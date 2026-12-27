@@ -15,14 +15,6 @@ static class ProTests
         checks++;
         if(!test)throw new Exception(why);
     }
-    static IEnumerable<Bitmap> Frames(int n)
-    {
-        using(var image=new Bitmap(4,4))
-        for(int i=1;i<=n;i++)
-        {
-            image.SetPixel(0,0,Color.FromArgb(i,0,0));yield return image;
-        }
-    }
     static void Nvidia()
     {
         var target=RtxPackage.Match("NVIDIA GeForce RTX 5080");
@@ -72,19 +64,6 @@ static class ProTests
     static void Basic()
     {
         Nvidia();
-        foreach(int r in new[]{1,2})
-        for(int n=0;n<12;n++)
-        {
-            int read=0,outIndex=0;
-            foreach(var frame in TemporalSequence.Window(Frames(n),r,a=>{
-                read++;
-                Check(a.Length==2*r+1,"window shape");
-                for(int j=-r;j<=r;j++)
-                    Check(a[j+r].GetPixel(0,0).R==Math.Min(n,Math.Max(1,read+j)),"replicate frames");
-                return (Bitmap)a[r].Clone();
-            }))Check(frame.GetPixel(0,0).R==++outIndex,"center order");
-            Check(read==n && outIndex==n,"clip duration");
-        }
         var hd=new Size(1280,720);var fhd=new Size(1920,1080);
         var qhd=new Size(2560,1440);var uhd=new Size(3840,2160);
         Check(Maxine.Output(Effect.NvidiaSuper,hd,qhd)==qhd,"720 to 2K");
@@ -96,22 +75,7 @@ static class ProTests
         Check(caught,"unsupported RTX input must be reported");
         foreach(var mode in new[]{Effect.EspcnFast,Effect.NvidiaScale,Effect.Raisr,Effect.Upscale})
             Check(CameraAssets.Toggle(CameraAssets.LiveScale|Effect.Framing,mode,true)==(mode|Effect.Framing),"one live scale");
-        Check(CameraAssets.Toggle(Effect.Beauty,Effect.BeautyFine,true)==Effect.BeautyFine,"one retouch");
-        var p=new PortraitRecipe(new[]{-5,200},true);
-        Check(p.Side==512 && p.Values[0]==0 && p.Values[1]==100 && p.Values.Length==14,"profile bounds");
-        var roi=new FaceRegion(hd,new RectangleF(.2f,.2f,.3f,.4f),new[]{new PointF(.2f,.3f),new PointF(.4f,.42f)});
-        var center=roi.Project(new[]{.5f,.5f,0f},hd);
-        Check(Math.Abs(center[0]-.35)<.0001 && Math.Abs(center[1]-.392)<.0001,"normalized projection");
-        Check(!roi.Fits(new FaceRegion(hd,new RectangleF(.75f,.6f,.2f,.3f),null)),"old face rejected");
         Check(FrameProbe.Changed(new byte[15],new byte[15])==0,"equal frames");
-        using(var src=new Bitmap(16,16))
-        {
-            using(var g=Graphics.FromImage(src))g.Clear(Color.FromArgb(224,78,144));
-            var buf=roi.Read(src,128);
-            Check(buf[0]==224 && buf[1]==78 && buf[2]==144,"crop RGB + edge padding");
-            var rgb=FaceAnalysis.Tensor(buf,128,64,true);
-            Check(Math.Abs(rgb[0]-(224/127.5-1))<.0001 && Math.Abs(rgb[4096]-(78/127.5-1))<.0001,"NCHW");
-        }
     }
     static Bitmap Synthetic(int seed)
     {
@@ -147,27 +111,40 @@ static class ProTests
         try
         {
             using(var expected=Synthetic(0))
-            using(var clean=new TemporalNet(dir,false,false,Console.WriteLine))
-            using(var result=clean.Apply(frames,100,18,0,()=>false))
+            using(var clean=new TemporalNet(dir,false,Console.WriteLine))
+            using(var result=clean.Apply(frames,100,18,()=>false))
             {
                 double old=Error(frames[2],expected),now=Error(result,expected);
                 Console.WriteLine("FastDVDnet MAE {0:0.00} -> {1:0.00}",old,now);
                 Check(now<old*.72 && result.Size==expected.Size,"denoise on 5 CPU frames");
                 bool aborted=false;
-                try{using(clean.Apply(frames,100,18,0,()=>true)){}}
+                try{using(clean.Apply(frames,100,18,()=>true)){}}
                 catch(OperationCanceledException){aborted=true;}
                 Check(aborted,"temporal cancellation");
             }
-            using(var model=new TemporalNet(dir,false,true,Console.WriteLine))
-            using(var result=model.Apply(frames.Skip(1).Take(3).ToArray(),100,0,0,()=>false))
-            using(var ordinary=FrameOps.Scale(frames[2],result.Size,true))
-            {
-                double diff=Error(result,ordinary);
-                Console.WriteLine("RealBasicVSR {0} px, change vs interpolation {1:0.00}",result.Size,diff);
-                Check(result.Size==new Size(336,232) && diff>.4 && diff<64,"three pictures to 4x");
-            }
         }
         finally{foreach(var frame in frames)frame.Dispose();}
+        using(var engine=new SuperResolution(Console.WriteLine))
+        using(var synthetic=Synthetic(0))
+        using(var clean=FrameOps.Scale(synthetic,new Size(320,180),false))
+        {
+            var config=new CameraOptions{ModelFolder=dir,Features=Effect.Dvd,Strength=100,Report=new QualityReport(),
+                FrameBudgetMs=0,QualityTier=2};
+            for(int i=0;i<5;i++)
+            {
+                Bitmap shot=(Bitmap)clean.Clone();
+                try
+                {
+                    if(i==4)using(var g=Graphics.FromImage(shot))g.Clear(Color.Black);
+                    engine.Process(ref shot,config);
+                    var q=config.Report.Current;
+                    if(i<4)Check(q.Waiting==Effect.Dvd,"waiting for temporal context");
+                    else Check(q.Reduced==Effect.Dvd && q.Applied==Effect.Dvd && q.Failed==0 && q.Paused==0 &&
+                        shot.GetPixel(220,100).R==0,"fast mode runs temporal model without replaying prior scene");
+                }
+                finally{shot.Dispose();}
+            }
+        }
     }
     static void Effects(string dir)
     {
@@ -193,50 +170,134 @@ static class ProTests
             finally{frame.Dispose();}
         }
     }
-    static void Face(string dir)
+    static int Luma(Bitmap source,int x,int y)
     {
-        using(var input=new Bitmap(Path.Combine(dir,"astronaut.png")))
-        using(var source=FrameOps.Scale(input,input.Size,true))
+        var pixel=source.GetPixel(x,y);
+        return (77*pixel.R+150*pixel.G+29*pixel.B+128)>>8;
+    }
+    static double Mse(Bitmap source,Bitmap target)
+    {
+        Check(source.Size==target.Size,"same size for reference and test");
+        long total=0,n=0;
+        for(int y=8;y<source.Height-8;y++)
+        for(int x=8;x<source.Width-8;x++)
         {
-            var face=PortraitEngine.DetectFile(source,dir,false);
-            Check(!face.IsEmpty,"YuNet portrait");
-            var region=new FaceRegion(source.Size,face,null);
-            Console.WriteLine("Detected face {0}",face);
-            foreach(bool fine in new[]{false,true})
-            using(var engine=new FaceAnalysis(dir,false,fine))
+            long delta=Luma(source,x,y)-Luma(target,x,y);
+            total+=delta*delta;n++;
+        }
+        return total/(double)n;
+    }
+    static Bitmap Degrade(Bitmap original,Effect id)
+    {
+        if(id==Effect.Deblock)
+        {
+            using(var bytes=new MemoryStream())
+            using(var options=new EncoderParameters(1))
             {
-                var look=new PortraitRecipe(PortraitRecipe.Presets[2],fine);
-                var pixels=region.Read(source,look.Side);
-                var sw=Stopwatch.StartNew();
-                var map=engine.Analyze(region,pixels,look,()=>false);
-                Check(map!=null && map.Mesh.Length==1434,"478 landmarks");
-                Console.WriteLine("Retouch {0}px: {1} irises, {2} ms cold",look.Side,map.IrisCount,sw.ElapsedMilliseconds);
-                Check(map.IrisCount==2,"eye analysis");
-                using(var output=(Bitmap)source.Clone())
+                options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,26L);
+                original.Save(bytes,ImageCodecInfo.GetImageEncoders().Single(c=>c.MimeType=="image/jpeg"),options);
+                bytes.Position=0;
+                using(var loaded=new Bitmap(bytes))return FrameOps.Scale(loaded,original.Size,false);
+            }
+        }
+        var rng=new Random(8453);
+        int w=original.Width,h=original.Height;
+        var bitmap=new Bitmap(w,h);
+        for(int y=0;y<h;y++)
+        for(int x=0;x<w;x++)
+        {
+            int v=Luma(original,x,y);
+            if(id==Effect.Noise)v+=rng.Next(-21,22);
+            if(id==Effect.Night)v=(int)(.76*v*v/255+.5);
+            if(id==Effect.Motion || id==Effect.Detail)
+            {
+                int z=id==Effect.Motion?2:1,rows=id==Effect.Motion?0:1;
+                int sum=0,count=0;
+                for(int j=-rows;j<=rows;j++)
+                for(int i=-z;i<=z;i++)
                 {
-                    map.Render(output,region,0);
-                    Check(Diff(output,source)==0,"zero strength");
-                    map.Render(output,region,1);
-                    int n=Diff(output,source);
-                    Console.WriteLine("Retouch changed pixels: "+n);
-                    Check(n>300 && n<face.Width*face.Height*output.Width*output.Height*1.35,"localized retouch");
-                    Check(output.GetPixel(0,0)==source.GetPixel(0,0),"background unchanged");
+                    sum+=Luma(original,FrameOps.Clamp(x+i,w-1),FrameOps.Clamp(y+j,h-1));
+                    count++;
                 }
-                if(fine)continue;
-                for(int i=0;i<6;i++)
+                double mix=id==Effect.Motion?.9:.72;
+                v=(int)Math.Round((1-mix)*v+mix*sum/count);
+            }
+            v=FrameOps.Clamp(v,255);
+            bitmap.SetPixel(x,y,Color.FromArgb(v,v,v));
+        }
+        return bitmap;
+    }
+    // Compare with the clean reference. Mere pixel changes, or extra pixels
+    // from a regular resize, do not demonstrate improved restoration.
+    static void Accuracy(string dir)
+    {
+        var regressions=new List<string>();
+        using(var input=new Bitmap(Path.Combine(dir,"astronaut.png")))
+        using(var clean=input.Clone(new Rectangle(118,20,288,240),PixelFormat.Format32bppArgb))
+        {
+            foreach(var id in new[]{Effect.Noise,Effect.Detail,Effect.Deblock,Effect.Motion,Effect.Night})
+            using(var degraded=Degrade(clean,id))
+            using(var model=new ResolutionKernel(id,2,degraded.Width,degraded.Height,dir,false))
+            using(var recovered=model.Apply(degraded,100,()=>false))
+            {
+                double baseline=Mse(clean,degraded),final=Mse(clean,recovered);
+                Console.WriteLine("{0} Y RMSE {1:0.000} -> {2:0.000}",id,Math.Sqrt(baseline),Math.Sqrt(final));
+                Check(final<baseline,"reconstruction must improve "+id);
+            }
+            foreach(int k in new[]{3,4})
+            using(var low=FrameOps.Scale(clean,new Size(clean.Width*2/k,clean.Height*2/k),true))
+            using(var baseline=FrameOps.Scale(low,clean.Size,false))
+            foreach(var id in k==3?new[]{Effect.Upscale,Effect.Raisr}:
+                new[]{Effect.Upscale,Effect.EspcnFast,Effect.EspcnFine,Effect.Raisr})
+            {
+                Bitmap result;
+                if(id==Effect.Upscale)
+                    using(var model=new ResolutionKernel(id,k,low.Width,low.Height,dir,false))
+                        result=model.Apply(low,100,()=>false);
+                else if(id==Effect.Raisr)
+                    using(var model=new Raisr(dir,low.Size,k))result=model.Scale(low,100,()=>false);
+                else using(var model=new Espcn(dir,id,false,low.Size))result=model.Scale(low,100,()=>false);
+                using(result)
                 {
-                    int[] values=(int[])PortraitRecipe.Presets[2].Clone();
-                    for(int j=0;j<6;j++)values[j]=j==i?100:0;
-                    var changed=engine.Analyze(region,pixels,new PortraitRecipe(values,false),()=>false);
-                    using(var output=(Bitmap)source.Clone())
-                    {
-                        changed.Render(output,region,1);
-                        int n=Diff(output,source);
-                        Console.WriteLine("Isolated retouch channel {0}: {1} pixels",i,n);
-                        Check(n>4,"channel "+i);
-                    }
+                    double before=Mse(clean,baseline),after=Mse(clean,result);
+                    Console.WriteLine("{0} x{1} Y RMSE {2:0.000} -> {3:0.000}",id,k*.5,Math.Sqrt(before),Math.Sqrt(after));
+                    if(!(after<before))regressions.Add(id+" x"+(k*.5));
                 }
             }
+        }
+        Check(regressions.Count==0,"scaling must improve on bilinear at the same size, failed "+String.Join(", ",regressions));
+    }
+    static void Benchmark(string dir)
+    {
+        using(var input=new Bitmap(Path.Combine(dir,"astronaut.png")))
+        using(var hd=FrameOps.Scale(input,new Size(1280,720),true))
+        foreach(var mode in new[]{Effect.Noise,Effect.Detail,Effect.Upscale,Effect.EspcnFast,Effect.Raisr})
+        using(var engine=new SuperResolution(Console.WriteLine))
+        {
+            var o=new CameraOptions{ModelFolder=dir,Features=mode,Strength=85,Report=new QualityReport(),
+                TargetHeight=CameraAssets.Has(CameraAssets.LiveScale,mode)?1440:0,FrameBudgetMs=18};
+            int live=0;
+            for(int i=0;i<6;i++)
+            {
+                if(i==3)
+                {
+                    o=new CameraOptions{ModelFolder=dir,Features=mode,Strength=o.Strength,Report=o.Report,
+                        TargetHeight=o.TargetHeight,FrameBudgetMs=18,PrioritizeQuality=true};
+                }
+                var frame=(Bitmap)hd.Clone();
+                try
+                {
+                    engine.Process(ref frame,o);
+                    var q=o.Report.Current;
+                    Console.WriteLine("{0} {1} {2} {3:0.0}ms applied {4} paused {5} | {6}x{7}",
+                        mode,o.PrioritizeQuality?"full":"fps",i,q.Ms,q.Applied,q.Paused,q.Width,q.Height);
+                    Check(q.Failed==0 && frame.Size==FrameOps.Fit(hd.Size,o.TargetHeight),"live HD dimensions");
+                    if(o.PrioritizeQuality)Check(q.Applied==mode && q.Paused==0,"quality always processes "+mode);
+                    if(!o.PrioritizeQuality && (q.Applied&mode)!=0)live++;
+                }
+                finally{frame.Dispose();}
+            }
+            Check(live>0,"FPS mode never executed "+mode);
         }
     }
     static void Live(string dir)
@@ -246,11 +307,11 @@ static class ProTests
         using(var engine=new SuperResolution(Console.WriteLine))
         {
             var o=new CameraOptions{ModelFolder=dir,Strength=90,PrioritizeQuality=true,LightPerson=true,
-                Features=Effect.Framing|Effect.VideoMatte|Effect.Relight|Effect.Beauty,Report=new QualityReport()};
+                Features=Effect.Framing|Effect.VideoMatte|Effect.Relight,Report=new QualityReport()};
             var watch=Stopwatch.StartNew();
-            int withMask=0,withFace=0,withSkin=0;
+            int withMask=0,withFace=0,litPortraits=0;
             int count=0;
-            while(watch.ElapsedMilliseconds<44000 && withSkin<5)
+            while(watch.ElapsedMilliseconds<44000 && litPortraits<5)
             {
                 var frame=(Bitmap)source.Clone();
                 try
@@ -262,10 +323,10 @@ static class ProTests
                     var q=o.Report.Current;
                     Check(q!=null && q.Failed==0 && q.Paused==0,"live pipeline");
                     if(!q.Face.IsEmpty)withFace++;
-                    if(CameraAssets.Has(q.Applied,Effect.Beauty) && CameraAssets.Has(q.Applied,Effect.Relight) &&
+                    if(CameraAssets.Has(q.Applied,Effect.Relight) &&
                         CameraAssets.Has(q.Applied,Effect.Framing) && o.Mask!=null)
                     {
-                        withSkin++;
+                        litPortraits++;
                         Check(FrameProbe.Changed(FrameProbe.Read(frame),FrameProbe.Read(source))>1,"real portrait output");
                     }
                 }
@@ -273,23 +334,12 @@ static class ProTests
                 Thread.Sleep(29);
             }
             Console.WriteLine("Live: {0} frames; {1} mattes, {2} faces, {3} full combinations; {4} ms",
-                count,withMask,withFace,withSkin,watch.ElapsedMilliseconds);
-            Check(withMask>0 && withFace>0 && withSkin==5,"simultaneous face, RVM, configurable light, retouch");
+                count,withMask,withFace,litPortraits,watch.ElapsedMilliseconds);
+            Check(withMask>0 && withFace>0 && litPortraits==5,"simultaneous face, RVM, configurable light");
             o.Hidden=true;
             var closing=(Bitmap)source.Clone();
             try{engine.Process(ref closing,o);Check(o.Report.Current==null,"hidden clears portrait data");}
             finally{closing.Dispose();}
-        }
-    }
-    static void Clip(string dir,string root)
-    {
-        using(var codec=new Conversion(root))
-        {
-            if(!codec.Installed)codec.InstallArchive(Path.Combine(root,"ffmpeg.zip"));
-            string input=Path.Combine(root,"shot.mp4"),dest=Path.Combine(root,"temporal-result.mp4");
-            var o=new CameraOptions{ModelFolder=dir,Strength=100,Features=Effect.Dvd|Effect.RealVideo};
-            Console.WriteLine(FileQuality.Save(input,dest,true,o,Console.WriteLine,codec,CancellationToken.None));
-            Check(File.Exists(dest) && new FileInfo(dest).Length>1000,"temporal clip produced");
         }
     }
     [STAThread] static void Main(string[] args)
@@ -306,9 +356,9 @@ static class ProTests
             var folder=args[1];
             if(args.Length<3 || args[2]=="effects")Effects(folder);
             if(args.Length<3 || args[2]=="video")Video(folder);
-            if(args.Length<3 || args[2]=="face")Face(folder);
             if(args.Length<3 || args[2]=="live")Live(folder);
-            if(args.Length==4 && args[2]=="clip")Clip(folder,args[3]);
+            if(args.Length==3 && args[2]=="bench")Benchmark(folder);
+            if(args.Length<3 || args[2]=="accuracy")Accuracy(folder);
         }
         Console.WriteLine("Professional camera checks: "+checks);
     }

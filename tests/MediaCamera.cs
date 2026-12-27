@@ -68,42 +68,23 @@ static class MediaCamera
         Reject(()=>VideoInput.Convert24(rgb,3,2,12,false,false,4,100),"invalid turn");
         Reject(()=>VideoInput.Convert24(rgb,3,2,12,false,false,0,0),"invalid zoom");
     }
-    static bool Claps(int gap,int duration,bool tone,int n)
-    {
-        var detector=new DoubleClap();
-        var input=new short[16000*3];
-        var random=new Random(605);
-        for(int k=0;k<n;k++)
-            for(int i=0;i<duration*16;i++)
-                input[3200+k*gap*16+i]=(short)(tone ? 15000*Math.Sin(i*.071) : random.Next(-15000,15000));
-        int hits=0;
-        for(int i=0;i<input.Length;i+=137)
-        {
-            var block=input.Skip(i).Take(137).ToArray();
-            if(detector.Samples(block,block.Length))hits++;
-        }
-        return hits==1;
-    }
     static void Gestures()
     {
-        Check(Claps(400,42,false,2),"double clap");
-        Check(!Claps(400,42,false,1),"single clap");
-        Check(!Claps(400,60,true,2),"speech-like tone");
-        Check(!Claps(90,35,false,2),"echo");
-        Check(!Claps(930,40,false,2),"slow pair");
-        Check(!Claps(440,205,false,2),"long noise");
         var latch=new GestureLatch();
         var wave=new[]{.3f,.52f,.67f,.54f,.33f,.51f};
         for(int i=0;i<wave.Length;i++)
             Check(latch.Observe(Pose.Palm,wave[i],100*i)==(i==5?Pose.Wave:Pose.None),"wave direction "+i);
         Check(latch.Observe(Pose.Palm,.4f,850)==Pose.None,"wave cooldown");
-        foreach(var pose in new[]{Pose.Palm,Pose.Victory,Pose.Fist})
+        foreach(var pose in new[]{Pose.Palm,Pose.Victory,Pose.Fist,Pose.Horns,Pose.Shush})
         {
             latch=new GestureLatch();int count=0;
             for(int i=0;i<40;i++) if(latch.Observe(pose,.4f,i*100)==pose) count++;
             Check(count==1,"one action while held "+pose);
             latch.Observe(Pose.None,.4f,5000);
             for(int i=0;i<14;i++) if(latch.Observe(pose,.4f,5100+i*100)==pose) count++;
+            Check(count==1,"a single lost frame after a stall cannot re-arm "+pose);
+            for(int i=0;i<6;i++) latch.Observe(Pose.None,.4f,6500+i*100);
+            for(int i=0;i<14;i++) if(latch.Observe(pose,.4f,7100+i*100)==pose) count++;
             Check(count==2,"reactivation "+pose);
         }
         Check(HandPose.Classify(new float[63],.99f)==Pose.None,"degenerate hand");
@@ -153,10 +134,11 @@ static class MediaCamera
             var mixer=new BackdropMixer();
             mixer.Apply(image,Backdrop.Remove,mask,null,50);
             Check(image.GetPixel(5,5).ToArgb()==0 && image.GetPixel(69,5).A==255,"alpha and RGB removal");
-            byte[] png=Tool.Packet(image);
-            Check(BitConverter.ToInt32(png,0)==png.Length-4 && png[4]==0x89 && png[5]==0x50,"screenshot IPC");
-            using(var data=new MemoryStream(png,4,png.Length-4,false))
-            using(var decoded=new Bitmap(data)) Check(decoded.GetPixel(5,5).A==0,"PNG transparency");
+            using(var data=new MemoryStream())
+            {
+                image.Save(data,ImageFormat.Png);data.Position=0;
+                using(var decoded=new Bitmap(data)) Check(decoded.GetPixel(5,5).A==0,"editor PNG transparency");
+            }
             string photo=Path.Combine(dir,"background.png");
             using(var bg=new Bitmap(30,40))
             using(var g=Graphics.FromImage(bg))
@@ -725,7 +707,7 @@ partial class Tool
             form.PhotoList(1);
             form.mode.SelectedIndex=(int)Backdrop.Picture;
             form.blur.Value=79;
-            form.cover.Checked=form.palm.Checked=form.wave.Checked=form.fist.Checked=form.victory.Checked=form.clap.Checked=true;
+            form.cover.Checked=form.palm.Checked=form.wave.Checked=form.fist.Checked=form.victory.Checked=form.shush.Checked=form.horns.Checked=true;
             form.exposure.Value=-10;form.saturation.Value=12;form.auto.Checked=false;
             var shutter=new VideoInput.Setting{Index=VideoInput.Setting.Exposure,Min=-14,Max=0,Step=1,Current=-7,
                 Name="Test control",Default=-6,SupportsAuto=true,SupportsManual=true};
@@ -737,7 +719,18 @@ partial class Tool
                 item.Read=delegate{};
                 item.Apply=(value,automatic)=>{item.Current=value;item.Auto=automatic;writes++;};
             }
-            form.HardwarePanel(new[]{shutter,power},60);
+            var sat=new VideoInput.Setting{Index=3,Min=0,Max=128,Step=1,Current=64,
+                Name="Насыщенность",SupportsManual=true};
+            var focus=new VideoInput.Setting{Index=16,Min=0,Max=8,Step=1,Current=0,
+                Name="Фокус",SupportsManual=true};
+            form.HardwarePanel(new[]{shutter,power,sat,focus,focus,sat},60);
+            expect(form.hardware.Count==4 && !form.pages[4].Visible && form.saturation.Visible,"only software correction visible");
+            form.SelectTab(4);
+            expect(!form.saturation.Visible && form.pages[4].Visible &&
+                form.pages[4].Body.Controls.OfType<MediaSlider>().Count(x=>x.Text==sat.Name)==1 &&
+                form.pages[4].Body.Controls.OfType<MediaSlider>().Count(x=>x.Text==focus.Name)==1,"one slider per sensor control");
+            form.SelectTab(0);
+            expect(form.saturation.Visible && form.saturation.Value==12 && !form.pages[4].Visible,"back to corrections preserves color");
             expect(form.AntiFlickerMode==0 && writes==0,"no implicit hardware edits");
             form.SetAntiFlicker(1);expect(form.AntiFlickerMode==1 && writes==1,"50 Hz");
             form.SetAntiFlicker(2);expect(form.AntiFlickerMode==2 && writes==2,"60 Hz");
@@ -763,7 +756,7 @@ partial class Tool
             expect(form.mode.SelectedIndex==(int)Backdrop.Picture && form.photos.SelectedIndex==1 &&
                 form.config.Photos.SequenceEqual(new[]{one,two}) && form.blur.Value==79,"background and path order");
             expect(form.cover.Checked && form.palm.Checked && form.wave.Checked && form.fist.Checked &&
-                form.victory.Checked && form.clap.Checked,"six gesture switches");
+                form.victory.Checked && form.shush.Checked && form.horns.Checked,"seven visual gesture switches");
             expect(form.exposure.Value==-10 && form.saturation.Value==12 && !form.auto.Checked &&
                 form.improve.Checked && form.preset.SelectedIndex==6,"manual controls");
             expect(form.config.Controls["Test camera / Test control"].Auto,"hardware setting");

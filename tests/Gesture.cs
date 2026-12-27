@@ -4,7 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
-// In-memory camera and microphone inputs only. Never open a physical device,
+// In-memory camera and endpoint state only. Never open a physical device,
 // create a named pipe, toggle Windows audio, or send an actual capture command.
 sealed class GestureTests
 {
@@ -188,13 +188,14 @@ sealed class GestureTests
         feed.Hold(Pose.Fist);
         feed.Take(Pose.Fist);
         feed.Hold(Pose.Fist,26);
-        Check(feed.Queue.Count==0,"held fist cannot pause repeatedly");
+        Check(feed.Queue.Count==0,"held fist cannot repeatedly finish recording");
 
         foreach(HandActions m in Enum.GetValues(typeof(HandActions)))
         {
             if(m==HandActions.None || m==HandActions.All)continue;
             Pose wanted=m==HandActions.Wave?Pose.Wave:m==HandActions.Victory?Pose.Victory:
-                        m==HandActions.Fist?Pose.Fist:Pose.Palm;
+                        m==HandActions.Fist?Pose.Fist:m==HandActions.Shush?Pose.Shush:
+                        m==HandActions.Horns?Pose.Horns:Pose.Palm;
             foreach(int step in new[]{56,81,135,205})
             {
                 feed=new Feed(m);
@@ -203,7 +204,7 @@ sealed class GestureTests
                 feed.Take(wanted);
             }
         }
-        for(int mask=0;mask<=15;mask++)
+        for(int mask=0;mask<=(int)HandActions.All;mask++)
         {
             feed=new Feed((HandActions)mask);
             feed.Hold(Pose.Victory,19);
@@ -217,7 +218,61 @@ sealed class GestureTests
             feed=new Feed((HandActions)mask);
             feed.Hold(Pose.Palm,19);
             Check(feed.Queue.Count==((mask&1)!=0?1:0),"palm independent, mask "+mask);
+            feed=new Feed((HandActions)mask);
+            feed.Hold(Pose.Shush,19);
+            Check(feed.Queue.Count==((mask&16)!=0?1:0),"shush independent, mask "+mask);
+            feed=new Feed((HandActions)mask);
+            feed.Hold(Pose.Horns,19);
+            Check(feed.Queue.Count==((mask&32)!=0?1:0),"horns independent, mask "+mask);
         }
+        foreach(bool hidden in new[]{true,false})
+        {
+            feed=new Feed(HandActions.All,hidden);
+            Check(feed.Track.Tracks(HandActions.Shush),"shush enabled");
+            feed.Hold(Pose.Shush);
+            feed.Take(Pose.Shush);
+            feed.Hold(Pose.Shush,27);
+            Check(feed.Queue.Count==0,"a held finger cannot unmute");
+            var ambiguous=Hand();
+            ambiguous.UncertainRelease=true;
+            for(int i=0;i<20;i++)
+            {
+                feed.Track.Observe(Pose.None,ambiguous,true,feed.Now,feed.Now);
+                feed.Now+=90;
+            }
+            feed.Hold(Pose.Shush);
+            Check(feed.Queue.Count==0,"missing face is not a release");
+            feed.Hold(Pose.None,5);
+            feed.Hold(Pose.Shush);
+            Check(feed.Queue.Count==0,"partial occlusion is not a release");
+            feed.Hold(Pose.None,9);
+            feed.Hold(Pose.Shush);
+            feed.Take(Pose.Shush);
+            feed.Options(HandActions.All,!hidden);
+            feed.Hold(Pose.Shush);
+            Check(feed.Queue.Count==0,"a privacy change is not a release");
+            for(int i=0;i<9;i++)
+            {
+                feed.Track.Observe(Pose.None,Hand(),true,feed.Now,feed.Now);
+                feed.Now+=70;
+            }
+            feed.Hold(Pose.Shush);
+            feed.Take(Pose.Shush);
+            feed.Options(HandActions.Palm,false);
+            Check(!feed.Track.Tracks(HandActions.Shush),"release face model when disabled");
+            feed.Hold(Pose.Shush,30);
+            Check(feed.Queue.Count==0,"disabled command ignored");
+        }
+        feed=new Feed(HandActions.All,true);
+        feed.Hold(Pose.Horns);feed.Hold(Pose.None,9);feed.Hold(Pose.Victory);feed.Wave();
+        Check(feed.Queue.Count==0,"black output rejects recording and pictures even with all flags");
+        feed.Hold(Pose.Fist);feed.Take(Pose.Fist);
+        feed=new Feed(HandActions.Horns);
+        feed.Hold(Pose.Horns,8);feed.Hold(Pose.None,9);
+        Check(feed.Queue.Count==0,"a brief horns sign cannot start recording");
+        feed.Hold(Pose.Horns);feed.Take(Pose.Horns);
+        feed.Hold(Pose.Horns,28);
+        Check(feed.Queue.Count==0,"one recording per sign");
     }
 
     static void Hands()
@@ -258,6 +313,75 @@ sealed class GestureTests
         Check(HandPose.Classify(points,.99f)==Pose.None,"thumb up");
         set(4,Single.PositiveInfinity,5);
         Check(HandPose.Classify(points,.99f)==Pose.None,"non-finite coordinate");
+        set(4,99,122);
+        set(6,80,85);set(7,76,63);set(8,70,43);
+        Check(HandPose.Classify(points,.99f)==Pose.None && HandPose.IndexCandidate(points,.99f),
+            "an index by itself cannot operate the microphone");
+        set(18,147,92);set(19,151,73);set(20,157,58);
+        Check(HandPose.Classify(points,.99f)==Pose.Horns && !HandPose.IndexCandidate(points,.99f),
+            "index and little finger are not V or shush");
+        for(int i=0;i<21;i++)points[3*i]=224-points[3*i];
+        Check(HandPose.Classify(points,.99f)==Pose.Horns,"mirrored horns");
+        var proposal=new HandDetection{WeakProposal=true,Confidence=.65f};
+        bool index;
+        Check(HandPose.Assess(points,.85f,ref proposal,out index)==Pose.None && !index,
+            "weak palm proposal requires a confident hand model");
+        Check(HandPose.Assess(points,.98f,ref proposal,out index)==Pose.Horns && !index,
+            "strong finger evidence recovers an edge-on hand");
+        set(10,121,88);set(11,121,61);set(12,121,48);
+        Check(HandPose.Classify(points,.99f)!=Pose.Horns,"third finger disqualifies horns");
+        Check(!HandPose.IndexCandidate(null,.99f) && !HandPose.IndexCandidate(points,float.NaN),
+            "missing landmarks or confidence cannot mute");
+    }
+
+    static void Lips()
+    {
+        var hand=new float[63];
+        hand[15]=hand[18]=hand[24]=112;
+        hand[16]=132;hand[19]=114;hand[25]=90;
+        foreach(var frame in new[]{new Size(224,224),new Size(448,252),new Size(252,448)})
+        foreach(double angle in new[]{-.29,0,.29})
+        {
+            int x=frame.Width/2,y=frame.Height/2;
+            double c=Math.Cos(angle),s=Math.Sin(angle);
+            Func<int,int,PointF> point=(a,b)=>new PointF(
+                (float)((x+c*a-s*b)/frame.Width),(float)((y+s*a+c*b)/frame.Height));
+            var face=new RectangleF((x-55)/(float)frame.Width,(y-88)/(float)frame.Height,
+                                    110f/frame.Width,126f/frame.Height);
+            var landmarks=new[]{point(-21,-44),point(21,-44),point(0,-20),point(-16,-2),point(16,-2)};
+            var projection=new HandProjection(x,y,s,-c,224);
+            Check(PoseGeometry.IsShush(hand,projection,frame,face,landmarks)==true,
+                  "index across lips "+frame+" at "+angle);
+            Check(PoseGeometry.IsShush(hand,projection,frame,face,null)==null &&
+                  PoseGeometry.IsShush(hand,projection,frame,face,new PointF[5])==null,"no usable face");
+            Check(PoseGeometry.IsShush(hand,new HandProjection(x+31,y,s,-c,224),frame,face,landmarks)!=true,
+                "cheek");
+            Check(PoseGeometry.IsShush(hand,new HandProjection(x,y+47,s,-c,224),frame,face,landmarks)!=true,
+                "finger below the chin");
+            Check(PoseGeometry.IsShush(hand,new HandProjection(x,y-38,s,-c,224),frame,face,landmarks)!=true,
+                "finger over eyes");
+            Check(PoseGeometry.IsShush(hand,new HandProjection(x,y,1,0,224),frame,face,landmarks)!=true,
+                "sideways finger");
+            Check(PoseGeometry.IsShush(hand,new HandProjection(x,y,0,1,224),frame,face,landmarks)!=true,
+                "pointing down");
+            landmarks[4]=new PointF(float.NaN,0);
+            Check(PoseGeometry.IsShush(hand,projection,frame,face,landmarks)==null,"bad landmarks");
+        }
+        var tensor=new float[640*640*3];
+        const int area=640*640;
+        foreach(var original in new[]{new Size(640,640),new Size(640,360),new Size(360,640)})
+        using(var picture=new Bitmap(original.Width,original.Height))
+        using(var g=Graphics.FromImage(picture))
+        {
+            g.Clear(Color.FromArgb(33,101,176));
+            var image=new VisionImage(picture);
+            Size size=image.MouthInput(tensor);
+            Check(size==original,"aspect ratio and letterbox");
+            int mid=320*640+320;
+            Check(tensor[mid]==176 && tensor[mid+area]==101 && tensor[mid+2*area]==33,"YuNet BGR planes");
+            Check(size.Width==size.Height || tensor[0]==0 && tensor[area]==0 && tensor[2*area]==0,
+                  "no previous frame in padding");
+        }
     }
 
     static void Lens()
@@ -296,67 +420,25 @@ sealed class GestureTests
         }
     }
 
-    static int Burst(int[] at,int length,int amplitude,int chunk,bool tone=false,bool impulse=false)
+    static void Microphone()
     {
-        var d=new DoubleClap();
-        var audio=new short[16000*5];
-        var random=new Random(412);
-        for(int i=0;i<audio.Length;i++)audio[i]=(short)random.Next(-110,110);
-        foreach(int start in at)
-            for(int i=0;i<length*16;i++)
-                audio[start*16+i]=(short)(tone?amplitude*Math.Sin(.48*i):
-                    impulse?(i<3?amplitude:0):random.Next(-amplitude,amplitude));
-        int hit=0;
-        var block=new short[chunk];
-        for(int i=0;i<audio.Length;i+=chunk)
-        {
-            int n=Math.Min(block.Length,audio.Length-i);
-            Array.Copy(audio,i,block,0,n);
-            if(d.Samples(block,n))hit++;
-        }
-        return hit;
-    }
-    static void Claps()
-    {
-        foreach(int chunk in new[]{69,160,343,960,1733})
-        {
-            Check(Burst(new[]{300,680},52,13000,chunk)==1,"pair "+chunk);
-            Check(Burst(new[]{300,680},47,3900,chunk)==1,"soft pair "+chunk);
-            Check(Burst(new[]{300,680,2920,3300},55,13000,chunk)==2,"second pair "+chunk);
-            Check(Burst(new[]{300,680,890,1150},47,13000,chunk)==1,"refractory time "+chunk);
-            Check(Burst(new[]{300},55,13000,chunk)==0,"single "+chunk);
-            Check(Burst(new[]{300,680},260,16000,chunk)==0,"long noise "+chunk);
-            Check(Burst(new[]{300,680},49,18000,chunk,true)==0,"narrow-band "+chunk);
-            Check(Burst(new[]{300,680},58,30000,chunk,false,true)==0,"mechanical impulses "+chunk);
-            Check(Burst(new[]{300,380},35,12000,chunk)==0,"echo "+chunk);
-            Check(Burst(new[]{300,1220},42,13000,chunk)==0,"long gap "+chunk);
-        }
-        var pcm=new DoubleClap();
-        Check(!pcm.Samples(null,32000),"silent source");
         bool mute=false;
         int writes=0,reads=0;
         Func<bool> read=()=>{reads++;return mute;};
         Action<bool> apply=b=>{writes++;mute=b;};
-        Check(ClapListener.Toggle(read,apply,()=>true)==true && mute,"mute default input");
-        Check(ClapListener.Toggle(read,apply,()=>true)==false && !mute,"restore default input");
+        Check(DefaultMicrophone.Toggle(read,apply,()=>true)==true && mute,"mute default input");
+        Check(DefaultMicrophone.Toggle(read,apply,()=>true)==false && !mute,"restore default input");
         mute=true; // User or another application changed the endpoint.
-        Check(ClapListener.Toggle(read,apply,()=>true)==false && !mute,"read external state");
-        Check(!ClapListener.Toggle(read,apply,()=>false).HasValue && !mute,"default changed or listener stopped");
+        Check(DefaultMicrophone.Toggle(read,apply,()=>true)==false && !mute,"read external state");
+        Check(!DefaultMicrophone.Toggle(read,apply,()=>false).HasValue && !mute,"default changed or gesture disabled");
         Check(reads==7 && writes==3,"read before and after each command");
         bool error=false;
-        try {ClapListener.Toggle(read,v=>{},()=>true);}
+        try {DefaultMicrophone.Toggle(read,v=>{},()=>true);}
         catch(InvalidOperationException){error=true;}
         Check(error,"reject a device that ignores SetMute");
-        Check(ClapListener.Description(true,true,true).Contains("второй"),"explain silent Windows source");
-        Check(!ClapListener.Description(true,false,true).Contains("второй"),"separate listener");
-        var list=new List<ClapDevice>{new ClapDevice("abc","USB")};
-        Check(ClapDevice.Choose(list,"abc")==1 && list[1].Id=="abc","explicit input");
-        list=new List<ClapDevice>{new ClapDevice("abc","USB")};
-        Check(ClapDevice.Choose(list,"gone")==2 && list[2].Id=="gone" && list[0].Id==null,
-              "no fallback to an unselected physical microphone");
     }
     // Optional interoperability probe used by GestureSamples.py. It streams
-    // test values only. Models, audio and image datasets stay out of the app.
+    // test values only. Models and image datasets stay out of the app.
     static float[] Tensor(BinaryReader reader,int length)
     {
         var bytes=reader.ReadBytes(length*4);
@@ -377,6 +459,7 @@ sealed class GestureTests
         var writer=new BinaryWriter(Console.OpenStandardOutput());
         var square=new float[192*192*3];
         var crop=new float[224*224*3];
+        var mouth=new float[640*640*3];
         while(true)
         {
             int command=reader.ReadByte();
@@ -385,7 +468,7 @@ sealed class GestureTests
             if(length<1 || length>2097152)throw new ArgumentOutOfRangeException();
             byte[] data=reader.ReadBytes(length);
             if(data.Length!=length)throw new EndOfStreamException();
-            if(command==1)
+            if(command==1 || command==2)
             {
                 using(var stream=new MemoryStream(data))
                 using(var frame=new Bitmap(stream))
@@ -396,39 +479,33 @@ sealed class GestureTests
                     Send(writer,square);
                     HandDetection hand;
                     bool found=image.CropHand(new[]{Tensor(reader,2016*18),Tensor(reader,2016)},
-                                              crop,new HandDetection(),out hand);
+                                              crop,new HandDetection(),out hand,command==2);
                     writer.Write(found);
                     writer.Flush();
                     if(!found)continue;
                     Send(writer,crop);
-                    var pose=HandPose.Classify(Tensor(reader,63),reader.ReadSingle());
+                    var points=Tensor(reader,63);
+                    float certainty=reader.ReadSingle();
+                    bool index;
+                    var pose=HandPose.Assess(points,certainty,ref hand,out index);
+                    if(command==2)
+                    {
+                        writer.Write(index);
+                        writer.Flush();
+                        if(index)
+                        {
+                            Size size=image.MouthInput(mouth);
+                            Send(writer,mouth);
+                            var lengths=PortraitEngine.FaceModel.Lengths;
+                            var outputs=new float[lengths.Length][];
+                            for(int k=0;k<lengths.Length;k++)outputs[k]=Tensor(reader,lengths[k]);
+                            if(PoseGeometry.Match(outputs,size,image,hand.Projection,points)==true)pose=Pose.Shush;
+                        }
+                    }
                     writer.Write((byte)pose);
                     writer.Write((byte)(GestureLatch.Raised(pose,hand.Upright)?pose:Pose.None));
                     writer.Flush();
                 }
-            }
-            else if(command==2)
-            {
-                if((length&1)!=0)throw new InvalidDataException();
-                var audio=new short[length/2];
-                Buffer.BlockCopy(data,0,audio,0,length);
-                var block=new short[149];
-                foreach(int gain in new[]{100,25,50,175})
-                    for(int offset=0;offset<160;offset+=40)
-                    {
-                        var detector=new DoubleClap();
-                        detector.Samples(null,offset);
-                        int hits=0;
-                        for(int i=0;i<audio.Length;i+=block.Length)
-                        {
-                            int count=Math.Min(block.Length,audio.Length-i);
-                            for(int j=0;j<count;j++)
-                                block[j]=(short)Math.Min(32767,Math.Max(-32768,(int)audio[i+j]*gain/100));
-                            if(detector.Samples(block,count))hits++;
-                        }
-                        writer.Write((byte)hits);
-                    }
-                writer.Flush();
             }
             else throw new InvalidDataException();
         }
@@ -437,7 +514,7 @@ sealed class GestureTests
     {
         if(args.Length==1 && args[0]=="--samples"){Samples();return;}
         if(args.Length==1 && args[0]=="--guide")GuideVisibility();
-        Guide();Actions();Hands();Lens();Claps();
+        Guide();Actions();Hands();Lips();Lens();Microphone();
         Console.WriteLine("GestureTests OK · "+checks+" checks");
     }
 }

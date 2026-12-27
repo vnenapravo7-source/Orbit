@@ -1,0 +1,275 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// IMFAsyncCallback. The callback never owns the physical device or takes a
+// UI lock. After stop the native pipeline can only call a detached receiver.
+[ComVisible(true), Guid("A27003CF-2354-4F2A-8D6A-AB7CFF15437E")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IVirtualVideoEvents
+{
+    [PreserveSig] int GetParameters(out uint flags,out uint queue);
+    [PreserveSig] int Invoke(IntPtr result);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class VirtualVideoEvents : IVirtualVideoEvents
+{
+    Action<int> failure;
+
+    internal VirtualVideoEvents(Action<int> callback){failure=callback;}
+    internal void Detach(){Interlocked.Exchange(ref failure,null);}
+    public int GetParameters(out uint flags,out uint queue)
+    {
+        flags=queue=0;
+        return unchecked((int)0x80004001); // E_NOTIMPL requests the default MF queue.
+    }
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int GetStatus(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int GetObject(IntPtr self,out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int GetNumber(IntPtr self,out int value);
+
+    internal static int ReadStatus(IntPtr result)
+    {
+        if(result==IntPtr.Zero)return VirtualMedia.Pointer;
+        int hr=VirtualMedia.Method<GetStatus>(result,4)(result);
+        if(hr<0)return hr;
+        IntPtr value=IntPtr.Zero,mediaEvent=IntPtr.Zero;
+        try
+        {
+            // An IMFAsyncResult can carry an IMFMediaEvent, a different
+            // object or no object at all. Query the interface before use.
+            if(VirtualMedia.Method<GetObject>(result,6)(result,out value)<0 || value==IntPtr.Zero)return 0;
+            Guid iid=new Guid("DF598932-F10C-4E39-BBA2-C308F101DAA3");
+            if(Marshal.QueryInterface(value,ref iid,out mediaEvent)<0 || mediaEvent==IntPtr.Zero)return 0;
+            int type,code;
+            hr=VirtualMedia.Method<GetNumber>(mediaEvent,33)(mediaEvent,out type);
+            if(hr<0 || type!=1)return hr; // MEError
+            hr=VirtualMedia.Method<GetNumber>(mediaEvent,35)(mediaEvent,out code);
+            if(hr<0)return hr;
+            return code<0?code:unchecked((int)0x80004005);
+        }
+        finally
+        {
+            if(mediaEvent!=IntPtr.Zero)Marshal.Release(mediaEvent);
+            if(value!=IntPtr.Zero)Marshal.Release(value);
+        }
+    }
+    public int Invoke(IntPtr result)
+    {
+        if(Volatile.Read(ref failure)==null)return 0;
+        int code;
+        try {code=ReadStatus(result);}
+        catch(Exception ex){code=ex.HResult;}
+        if(code<0)
+        {
+            var send=Interlocked.Exchange(ref failure,null);
+            try {if(send!=null)send(code);}
+            catch(Exception ex){return ex.HResult;}
+        }
+        return 0;
+    }
+}
+
+// One session owns the MTA, MFStartup credit, camera, and callback reference.
+// The lifecycle is also used by the no-device regression suite.
+class VirtualMedia
+{
+    internal const int Pointer=unchecked((int)0x80004003);
+    internal const string Publish="Запуск источника Windows";
+    internal const string Channel="Канал кадров";
+    internal static readonly Guid[] Categories={
+        new Guid("E5323777-F976-4F5B-9B55-B94699C46E44"), // KSCATEGORY_VIDEO_CAMERA
+        new Guid("6994AD05-93EF-11D0-A3CC-00A0C9223196"), // KSCATEGORY_VIDEO
+        new Guid("65E8773D-8F56-11D0-A3B9-00A0C9223196")  // KSCATEGORY_CAPTURE
+    };
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("ole32.dll",ExactSpelling=true)]
+    static extern int CoInitializeEx(IntPtr reserved,uint apartment);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("ole32.dll",ExactSpelling=true)]
+    static extern void CoUninitialize();
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfplat.dll",ExactSpelling=true)]
+    static extern int MFStartup(uint version,uint flags);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfplat.dll",ExactSpelling=true)]
+    static extern int MFShutdown();
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfsensorgroup.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
+    static extern int MFCreateVirtualCamera(int type,int lifetime,int access,string name,string source,
+        [In,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=6)] Guid[] categories,uint count,out IntPtr camera);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool ProcessIdToSessionId(uint process,out uint session);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int SetNumber(IntPtr self,ref Guid key,uint value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int SetGuid(IntPtr self,ref Guid key,ref Guid value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int StartStream(IntPtr self,IntPtr callback);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Unary(IntPtr self);
+
+    internal static T Method<T>(IntPtr obj,int slot) where T:class
+    {
+        if(obj==IntPtr.Zero)throw new COMException("Нет объекта камеры.",Pointer);
+        IntPtr table=Marshal.ReadIntPtr(obj);
+        if(table==IntPtr.Zero)throw new COMException("Нет таблицы интерфейса камеры.",Pointer);
+        IntPtr fn=Marshal.ReadIntPtr(table,slot*IntPtr.Size);
+        if(fn==IntPtr.Zero)throw new COMException("Метод камеры недоступен.",unchecked((int)0x80004002));
+        return (T)(object)Marshal.GetDelegateForFunctionPointer(fn,typeof(T));
+    }
+    internal static string Explain(string stage,int result)
+    {
+        string advice;
+        switch((uint)result)
+        {
+            case 0x80070005:
+                advice=stage==Channel?"Проверьте доступ службы FrameServer к каналу.":
+                    "Разрешите приложениям доступ к камере в настройках Windows.";break;
+            case 0x80040154:case 0x8007007e:case 0x80070002:
+                advice="Проверьте установку источника sTools Camera и компоненты Media Foundation.";break;
+            case 0x80070020:case 0x800700aa:case 0xc00d3704:
+                advice="Закройте приложения, занявшие камеру, и повторите.";break;
+            case 0x80070422:case 0x80070426:
+                advice="Проверьте доступность службы камеры Windows (FrameServer).";break;
+            case 0x80004003:
+                advice="Windows не вернула ожидаемые данные. Проверьте версию источника и перезапустите передачу.";break;
+            case 0x80070057:case 0xc00d36b4:
+                advice="Проверьте выбранное разрешение и частоту кадров.";break;
+            case 0x80004002:case 0x80131523:case 0x80131524:
+                advice="Нужна Windows 11 x64 с поддержкой виртуальных камер.";break;
+            case 0x800705b4:case 0x80131505:
+                advice="Предыдущий сеанс ещё завершается. Повторите запуск.";break;
+            default:
+                advice="Остановите передачу в других программах и повторите.";break;
+        }
+        return stage+" · 0x"+result.ToString("X8")+". "+advice;
+    }
+    // Marshal.ThrowExceptionForHR(E_POINTER) becomes a misleading managed
+    // NullReferenceException. Preserve the native status and the failed call.
+    internal static void Check(int result,string stage)
+    {
+        if(result<0)throw new CameraError(stage,result);
+    }
+    sealed class CameraError:COMException
+    {
+        internal CameraError(string stage,int code):base(Explain(stage,code),code){}
+    }
+    internal static string Describe(Exception error,string stage)
+    {
+        var native=error as CameraError;
+        if(native!=null)return native.Message;
+        var win=error as System.ComponentModel.Win32Exception;
+        if(win!=null)return Explain(stage,unchecked((int)0x80070000)|(win.NativeErrorCode&65535));
+        if(error is NullReferenceException)
+            return stage+" · ошибка sTools (0x"+error.HResult.ToString("X8")+"). Остановите и включите модуль камеры.";
+        return Explain(stage,error.HResult);
+    }
+    // IMFAttributes slots include three entries inherited from IUnknown.
+    internal static void Apply(IntPtr obj,Guid id,uint pid,uint session,uint mode)
+    {
+        if(id==Guid.Empty || pid==0 || session==0 || mode>6)throw new ArgumentOutOfRangeException();
+        Guid pipeKey=new Guid("98f79cd3-346f-478d-8a29-e00742bb3ce8"),
+            processKey=new Guid("e273a436-76f0-4475-b0dd-621434491c4b"),
+            sessionKey=new Guid("3daa89c3-abc0-4809-9c19-f78c3b44dcd4"),
+            formatKey=new Guid("42828700-b8a9-43f8-80b1-019df56a68e8");
+        Check(Method<SetGuid>(obj,24)(obj,ref pipeKey,ref id),"Идентификатор канала");
+        var set=Method<SetNumber>(obj,21);
+        Check(set(obj,ref processKey,pid),"Процесс камеры");
+        Check(set(obj,ref sessionKey,session),"Сеанс Windows");
+        Check(set(obj,ref formatKey,mode),"Формат вывода");
+    }
+
+    internal virtual int Initialize(){return CoInitializeEx(IntPtr.Zero,0);}
+    internal virtual int Startup(){return MFStartup(0x00020070,0);}
+    internal virtual int Create(out IntPtr camera)
+    {
+        // SoftwareCameraSource, Session, CurrentUser. Use the same three
+        // default device categories explicitly throughout this session.
+        return MFCreateVirtualCamera(0,0,0,VirtualCameraSession.Name,VirtualSetup.SourceId,
+            Categories,(uint)Categories.Length,out camera);
+    }
+    internal virtual void Configure(IntPtr camera,Guid id,uint mode)
+    {
+        using(var here=Process.GetCurrentProcess())
+        {
+            uint session;
+            if(!ProcessIdToSessionId((uint)here.Id,out session))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            Check(session==0?unchecked((int)0x80070005):0,"Нет пользовательского сеанса");
+            Apply(camera,id,(uint)here.Id,session,mode);
+        }
+    }
+    internal virtual IntPtr Callback(VirtualVideoEvents sink)
+    {
+        return Marshal.GetComInterfaceForObject(sink,typeof(IVirtualVideoEvents));
+    }
+    internal virtual int Start(IntPtr camera,IntPtr callback)
+    {
+        return Method<StartStream>(camera,36)(camera,callback);
+    }
+    internal virtual int Stop(IntPtr camera){return Method<Unary>(camera,37)(camera);}
+    internal virtual int Shutdown(IntPtr camera){return Method<Unary>(camera,43)(camera);}
+    internal virtual void Release(IntPtr obj){Marshal.Release(obj);}
+    internal virtual int Finish(){return MFShutdown();}
+    internal virtual void Uninitialize(){CoUninitialize();}
+
+    static void Cleanup(ref string error,string stage,Action close)
+    {
+        try{close();}
+        catch(Exception ex){if(error==null)error=Describe(ex,stage);}
+    }
+    internal string Run(Guid id,uint mode,Func<bool> cancelled,Action<int> onFault,Action publish)
+    {
+        IntPtr camera=IntPtr.Zero,callback=IntPtr.Zero;
+        bool apartment=false,mf=false,started=false;
+        string error=null,stage="Подготовка COM";
+        var sink=new VirtualVideoEvents(onFault);
+        try
+        {
+            Check(Initialize(),stage);apartment=true; // S_FALSE also owns one CoUninitialize.
+            stage="Запуск Media Foundation";
+            Check(Startup(),stage);mf=true;
+            if(!cancelled())
+            {
+                stage="Создание виртуальной камеры";
+                Check(Create(out camera),stage);
+                Check(camera==IntPtr.Zero?Pointer:0,stage);
+                stage="Параметры источника";
+                Configure(camera,id,mode);
+                stage="Оповещения Windows";
+                callback=Callback(sink);
+                Check(callback==IntPtr.Zero?Pointer:0,stage);
+                if(!cancelled())
+                {
+                    stage=Publish;
+                    Check(Start(camera,callback),stage);
+                    started=true;
+                    stage=Channel;
+                    if(!cancelled())publish();
+                }
+            }
+        }
+        catch(Exception ex){if(!cancelled())error=Describe(ex,stage);}
+        finally
+        {
+            sink.Detach();
+            if(started)Cleanup(ref error,"Остановка камеры",()=>Check(Stop(camera),"Остановка камеры"));
+            if(camera!=IntPtr.Zero)
+            {
+                Cleanup(ref error,"Закрытие источника",()=>Check(Shutdown(camera),"Закрытие источника"));
+                Cleanup(ref error,"Освобождение источника",()=>Release(camera));
+            }
+            if(callback!=IntPtr.Zero)Cleanup(ref error,"Отключение оповещений",()=>Release(callback));
+            if(mf)Cleanup(ref error,"Остановка Media Foundation",()=>Check(Finish(),"Остановка Media Foundation"));
+            if(apartment)Cleanup(ref error,"Завершение COM",Uninitialize);
+            GC.KeepAlive(sink);
+        }
+        return error;
+    }
+}

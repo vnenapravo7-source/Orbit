@@ -12,25 +12,62 @@ partial class Tool
     readonly MediaCheck shareStudio=new MediaCheck("Передавать в «Студию»",FieldWidth);
     Label studioInfo;
     VirtualSetup.Availability component=VirtualSetup.Availability.Unavailable;
-    MediaButton publish,install;
-    Label componentState,componentInfo,onClosing;
+    MediaButton publish,install,removeSource,checkSource;
+    Label componentState,componentInfo,onClosing,transmission;
     readonly MediaCheck keepTray=new MediaCheck("Оставлять трансляцию в трее",FieldWidth);
     bool changing;
     NotifyIcon liveIcon;
+    string outputFailure;
+
+    int BroadcastHeight
+    {
+        get{return VirtualFrames.ResolveHeight(ResolutionHeight,CaptureHeight,session==null?Size.Empty:session.Input.Size);}
+    }
+    void SyncBroadcastFormat()
+    {
+        if(broadcast==null || session==null || changing)return;
+        int height=BroadcastHeight;
+        bool fast=rate.SelectedIndex==1;
+        if(broadcast.Format==VirtualFrames.Format(height,fast))return;
+        // The session-only object has an immutable list of media types.
+        // Replace the output, keeping the camera, effects and tray alive.
+        var old=broadcast;
+        broadcast=null;
+        old.Dispose();
+        try
+        {
+            Attach(height,fast);
+            State("Применяю "+height+"p. Если звонок прервёт видео, снова выберите sTools Camera.");
+        }
+        catch(Exception ex)
+        {
+            StopBroadcast();
+            OutputError(VirtualMedia.Describe(ex,"Смена формата"));
+        }
+    }
 
     void CreateVirtualPanel(Control body)
     {
         body.Controls.AddRange(new Control[]{
-            componentState=MediaStyle.Label("sTools Camera",FieldWidth,42),
+            componentState=MediaStyle.Label("sTools Camera",FieldWidth,36),
             publish=Button("Начать передачу",FieldWidth,ToggleBroadcast,true),
-            MediaStyle.Label("Для звонков выберите sTools Camera. Приложения могут выбрать меньший размер. Вывод 4K доступен до 30 к/с.",FieldWidth,100),
-            keepTray,onClosing=MediaStyle.Label("",FieldWidth,84),
-            componentInfo=MediaStyle.Label("",FieldWidth,92),
-            install=Button("Установить · UAC",FieldWidth,ChangeComponent),
-            shareStudio,studioInfo=MediaStyle.Label("",FieldWidth,108)
+            transmission=Help(""),
+            keepTray,onClosing=Help(""),
+            componentInfo=Help(""),
+            install=Button("Установить · UAC",FieldWidth,()=>ChangeComponent(
+                component==VirtualSetup.Availability.Missing?VirtualSetup.Action.Install:VirtualSetup.Action.Update)),
+            removeSource=Button("Удалить · UAC",161,()=>ChangeComponent(VirtualSetup.Action.Remove)),
+            checkSource=Button("Проверить",167,delegate{outputFailure=null;InspectComponent();}),
+            shareStudio,studioInfo=Help("")
         });
         componentState.ForeColor=MediaStyle.Text;
-        publish.Enabled=install.Enabled=false;
+        publish.Enabled=install.Enabled=removeSource.Enabled=false;
+    }
+    void OutputError(string value)
+    {
+        outputFailure=value;
+        OutputControls();
+        State(value);
     }
     void ConfigureStudio()
     {
@@ -67,7 +104,8 @@ partial class Tool
         catch(Exception ex)
         {
             component=VirtualSetup.Availability.Unavailable;
-            State("Не удалось проверить источник видео. "+ex.GetBaseException().Message);
+            outputFailure=VirtualMedia.Describe(ex,"Проверка источника");
+            State(outputFailure);
         }
         OutputControls();
     }
@@ -87,17 +125,26 @@ partial class Tool
         onClosing.Text=keepTray.Checked
             ?"После закрытия окна передача и жесты останутся включены. Остановка через красный значок в трее."
             :"Сверните окно на время звонка. Закрытие остановит передачу. Чёрный кадр действует и в звонке.";
-        install.Visible=installed || missing || outdated;
-        install.Enabled=!changing && !active;
-        install.Text=changing?"Подтвердите в Windows…":missing?"Установить · UAC":"Удалить · UAC";
-        componentState.Text="sTools Camera · "+(active?(broadcast.Running?(hidden?"чёрный кадр":"в эфире"):"подключение"):
-            installed?(session==null?"включите камеру":"готова"):missing?"не установлена":"недоступна");
+        install.Visible=missing || outdated;
+        removeSource.Visible=installed || outdated;
+        install.Enabled=checkSource.Enabled=removeSource.Enabled=!changing && !active;
+        install.Text=missing?"Установить источник · UAC":"Обновить источник · UAC";
+        componentState.Text="sTools Camera · "+(changing?"ожидание Windows":active?
+            (!broadcast.Running?"подключение":hidden?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
+            installed?(session==null?"включите камеру":"готова"):outdated?"нужно обновление":missing?"не установлена":"недоступна");
+        transmission.ForeColor=outputFailure==null?MediaStyle.Sub:MediaStyle.Accent;
+        transmission.Text=outputFailure??(active?
+            "Выход до "+broadcast.TargetHeight+"p, "+broadcast.Rate+" к/с. "+
+            (broadcast.Connected?"Приложение получает "+broadcast.ConsumerHeight+"p.":
+                "В звонке выберите sTools Camera.") :
+            "Приложение для звонков может выбрать меньший размер. Вывод 4K доступен до 30 к/с.");
+        hint.SetToolTip(transmission,transmission.Text);
         if(installed)
-            componentInfo.Text="Видео доступно только текущему пользователю. Удаление источника из Windows потребует прав администратора.";
+            componentInfo.Text="Видео доступно текущему пользователю. Удаление источника потребует прав администратора.";
         else if(missing)
             componentInfo.Text="Для передачи нужен источник sTools. Установка в Program Files потребует прав администратора. Автозапуска нет.";
         else if(outdated)
-            componentInfo.Text="Версия источника отличается. Удалите прежний компонент и установите заново. Настройки сохранятся.";
+            componentInfo.Text="Закройте приложения для звонков и обновите источник. Windows запросит подтверждение. Настройки сохранятся.";
         else if(component==VirtualSetup.Availability.Unsupported)
             componentInfo.Text="Нужна Windows 11 x64 с поддержкой виртуальных камер. Снимки и предпросмотр доступны отдельно.";
         else if(component==VirtualSetup.Availability.Conflict)
@@ -106,24 +153,26 @@ partial class Tool
         Text="sTools · Камера"+(active || SharingVideo?(hidden?" · чёрный кадр":" · передача видео"):"");
         if(liveIcon!=null)
         {
-            liveIcon.Text=hidden?"sTools Camera · чёрный кадр":"sTools Camera · идёт передача";
+            liveIcon.Text=componentState.Text;
             liveIcon.ContextMenuStrip.Items[1].Text=PrivacyTitle();
         }
     }
-    async void ChangeComponent()
+    async void ChangeComponent(VirtualSetup.Action action)
     {
-        if(changing || broadcast!=null || !install.Enabled || !install.Visible)return;
-        bool add=component==VirtualSetup.Availability.Missing;
+        var button=action==VirtualSetup.Action.Remove?removeSource:install;
+        if(changing || broadcast!=null || !button.Enabled || !button.Visible)return;
+        outputFailure=null;
         changing=true;
         OutputControls();
         try
         {
-            await Task.Run(()=>VirtualSetup.Change(add));
-            if(!IsDisposed)State(add?"Источник установлен. Передача запускается отдельно.":"Источник удалён из Windows.");
+            await Task.Run(()=>VirtualSetup.Change(action));
+            if(!IsDisposed)State(action==VirtualSetup.Action.Install?"Источник установлен. Передача запускается отдельно.":
+                action==VirtualSetup.Action.Update?"Источник обновлён. Теперь можно включить передачу.":"Источник удалён из Windows.");
         }
         catch(Exception ex)
         {
-            if(!IsDisposed)State(ex.GetBaseException().Message);
+            if(!IsDisposed)OutputError(ex.GetBaseException().Message);
         }
         finally
         {
@@ -185,40 +234,50 @@ partial class Tool
         {
             StopBroadcast();
             if(!Visible || WindowState==FormWindowState.Minimized && !SharingVideo)Disconnect();
-            else State("Передача остановлена. Остался только предпросмотр.");
+            else State(outputFailure??"Передача остановлена. Остался только предпросмотр.");
             return;
         }
         if(changing || session==null)return;
+        outputFailure=null;
         InspectComponent();
         if(component!=VirtualSetup.Availability.Ready)return;
-        int id=generation;
-        VirtualCameraSession output=null;
         try
         {
-            liveIcon=new NotifyIcon{Icon=OnAir(),Text="sTools Camera · подключение",ContextMenuStrip=BroadcastMenu(),Visible=true};
+            // Assign before showing, so even a failed tray registration is
+            // disposed by StopBroadcast and cannot leave a hidden output.
+            liveIcon=new NotifyIcon();
+            liveIcon.Icon=OnAir();
+            liveIcon.Text="sTools Camera · подключение";
+            liveIcon.ContextMenuStrip=BroadcastMenu();
+            liveIcon.Visible=true;
             liveIcon.MouseClick+=(s,e)=>{
-                if(broadcast!=output)return;
-                if(e.Button==MouseButtons.Left)ShowOutput();
+                if(broadcast!=null && e.Button==MouseButtons.Left)ShowOutput();
             };
-            int height=ResolutionHeight>0?ResolutionHeight:CaptureHeight;
-            output=new VirtualCameraSession(height,rate.SelectedIndex==1,
-                text=>Post(id,()=>{if(broadcast==output){OutputControls();State(text);}}),
-                text=>Post(id,()=>{
-                    if(broadcast!=output)return;
-                    StopBroadcast();
-                    if(!Visible || WindowState==FormWindowState.Minimized && !SharingVideo)Disconnect();
-                    State(text);
-                }));
-            broadcast=output;
-            OutputControls();
+            Attach(BroadcastHeight,rate.SelectedIndex==1);
             Configure(false);
             State("Подключаю sTools Camera. Управление доступно через красный значок в трее.");
         }
-        catch
+        catch(Exception ex)
         {
             StopBroadcast();
-            throw;
+            OutputError(VirtualMedia.Describe(ex,"Подключение sTools Camera"));
         }
+    }
+    void Attach(int height,bool fast)
+    {
+        int id=generation;
+        VirtualCameraSession output=null;
+        output=new VirtualCameraSession(height,fast,
+            text=>Post(id,()=>{if(broadcast==output){OutputControls();State(text);}}),
+            text=>Post(id,()=>{
+                if(broadcast!=output)return;
+                StopBroadcast();
+                if(!Visible || WindowState==FormWindowState.Minimized && !SharingVideo)Disconnect();
+                OutputError(text);
+            }));
+        outputFailure=null;
+        broadcast=output;
+        OutputControls();
     }
     void StopBroadcast()
     {
@@ -233,7 +292,7 @@ partial class Tool
             if(icon!=null)icon.Dispose();
         }
         if(old==null)return;
-        try{old.Dispose();}
+        try{old.Dispose();outputFailure=old.LastError;}
         finally
         {
             OutputControls();

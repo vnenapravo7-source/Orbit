@@ -16,7 +16,7 @@ sealed class VirtualFrames : IDisposable
     readonly object gate=new object();
     readonly Stopwatch clock=Stopwatch.StartNew();
     long lastRequested=-5000,stamp=-5000;
-    int revision=-1;
+    int revision=-1,epoch;
     bool closed,privateFrame=true,requested;
     internal bool NeedsFrame
     {
@@ -30,6 +30,23 @@ sealed class VirtualFrames : IDisposable
         int index=Array.IndexOf(Heights,height);
         if(index<0)throw new ArgumentOutOfRangeException();
         return (uint)((index&1)|((index&2)<<1)|(fast && height<2160?2:0));
+    }
+    internal static int ResolveHeight(int selected,int capture,Size actual)
+    {
+        if(selected!=0)
+        {
+            if(Array.IndexOf(Heights,selected)<0)throw new ArgumentOutOfRangeException("selected");
+            return selected;
+        }
+        // "Как на камере" follows the negotiated physical size. For an
+        // uncommon mode pick the first 16:9 canvas that fits both axes.
+        if(actual.Width>0 && actual.Height>0)
+        {
+            foreach(int height in Heights)
+                if(height>=actual.Height && height*16/9>=actual.Width)return height;
+            return Heights[Heights.Length-1];
+        }
+        return Array.IndexOf(Heights,capture)<0?Heights[0]:capture;
     }
     internal VirtualFrames(int width,int height)
     {
@@ -47,10 +64,7 @@ sealed class VirtualFrames : IDisposable
             if(closed)return false;
             int next=Heights[request-1];
             if(next==h)return true;
-            if(front!=null)Array.Clear(front,0,front.Length);
-            if(back!=null)Array.Clear(back,0,back.Length);
-            front=back=null;
-            stamp=-5000;requested=false;
+            Forget();
             h=next;w=h*16/9;bytes=w*h*3/2;
             return true;
         }
@@ -60,9 +74,22 @@ sealed class VirtualFrames : IDisposable
         lock(gate)
         {
             if(closed)return;
-            if(revision!=version || hide)stamp=-5000;
+            if(revision!=version || hide!=privateFrame)Forget();
             revision=version;privateFrame=hide;
         }
+    }
+    void Forget()
+    {
+        epoch++;
+        if(front!=null)Array.Clear(front,0,front.Length);
+        if(back!=null)Array.Clear(back,0,back.Length);
+        front=back=null;
+        stamp=lastRequested=-5000;
+        requested=false;
+    }
+    internal void Detach()
+    {
+        lock(gate)Forget();
     }
     internal static void Black(byte[] data)
     {
@@ -85,21 +112,26 @@ sealed class VirtualFrames : IDisposable
     internal void Offer(Bitmap frame,int version)
     {
         byte[] destination;
-        int targetWidth,targetHeight;
+        int targetWidth,targetHeight,generation;
         lock(gate)
         {
             if(closed || privateFrame || !requested || revision!=version || clock.ElapsedMilliseconds-lastRequested>600)return;
             // Never encode more frames than the consumer asks for (e.g.
             // a 30 Hz browser connected to a 60 Hz preview).
             requested=false;
+            generation=epoch;
             targetWidth=w;targetHeight=h;
             destination=back??new byte[bytes];back=null;
         }
-        ConvertFrame(frame,destination,targetWidth,targetHeight);
+        try {ConvertFrame(frame,destination,targetWidth,targetHeight);}
+        catch {Array.Clear(destination,0,destination.Length);throw;}
         lock(gate)
         {
-            if(closed || h!=targetHeight){Array.Clear(destination,0,destination.Length);return;}
-            if(privateFrame || revision!=version){back=destination;return;}
+            if(closed || epoch!=generation || privateFrame || revision!=version)
+            {
+                Array.Clear(destination,0,destination.Length);
+                return;
+            }
             back=front;front=destination;stamp=clock.ElapsedMilliseconds;
         }
     }
@@ -108,7 +140,7 @@ sealed class VirtualFrames : IDisposable
         lock(gate)
         {
             if(output.Length!=bytes)throw new ArgumentException();
-            lastRequested=clock.ElapsedMilliseconds;requested=true;
+            lastRequested=clock.ElapsedMilliseconds;requested=!closed && !privateFrame;
             if(!closed && !privateFrame && front!=null && lastRequested-stamp<=250)
             {
                 Buffer.BlockCopy(front,0,output,0,bytes);
@@ -172,10 +204,8 @@ sealed class VirtualFrames : IDisposable
     {
         lock(gate)
         {
-            closed=true;stamp=-5000;
-            if(front!=null)Array.Clear(front,0,bytes);
-            if(back!=null)Array.Clear(back,0,bytes);
-            front=back=null;
+            closed=true;
+            Forget();
         }
     }
 }
