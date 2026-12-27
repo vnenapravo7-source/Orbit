@@ -1,0 +1,241 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+// Build with modules/Common.cs /main:WindowChromeTests. The optional
+// --window test touches only these synthetic forms on an isolated desktop.
+internal sealed class Tool : Orbit
+{
+    internal static void UseRoot(string path) { Root = path; }
+    internal readonly Label CaptionSample;
+    internal readonly Button SampleAction;
+    public Tool() : this(false, false) { }
+    internal Tool(bool dialog, bool overlay)
+    {
+        Text = "sTools · Аудиохаб";
+        StartPosition = FormStartPosition.Manual;
+        Location = new Point(34, 41);
+        if (dialog) FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        if (overlay) FormBorderStyle = FormBorderStyle.None;
+        Size = new Size(620, 370);
+        var group = new Panel { Dock = DockStyle.Fill };
+        CaptionSample = new Label { Text = "Яркость · Съёмка · Аудиохаб · ЙЁЩ", Dock = DockStyle.Fill };
+        SampleAction = ButtonFor("Настроить громкость", delegate { });
+        SampleAction.Dock = DockStyle.Bottom;
+        group.Controls.Add(CaptionSample);
+        group.Controls.Add(SampleAction);
+        Controls.Add(group);
+    }
+
+    internal void RevealAgain() { Reveal(); }
+    internal void Rebuild() { RecreateHandle(); }
+
+    internal void ChangeDpi(int dpi, Rectangle suggested)
+    {
+        IntPtr data = Marshal.AllocHGlobal(16);
+        try
+        {
+            Marshal.Copy(new[] { suggested.Left, suggested.Top, suggested.Right, suggested.Bottom }, 0, data, 4);
+            var change = Message.Create(Handle, 0x02E0, (IntPtr)(dpi | (dpi << 16)), data);
+            WndProc(ref change);
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+}
+
+internal static class WindowChromeTests
+{
+    const int Caption = 0x00C00000, Thick = 0x40000, Boxes = 0xB0000;
+    const int Popup = unchecked((int)0x80000000);
+    const int Edges = 0x20301;
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    static extern int SetWindowLong(IntPtr h, int index, int bits);
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp);
+
+    static void Check(bool ok, string detail)
+    {
+        if (!ok) throw new Exception("Window chrome: " + detail);
+    }
+    static void Geometry()
+    {
+        const int keep = 0x18000000; // WS_VISIBLE and WS_DISABLED
+        int raw = keep | Caption | Thick | Boxes;
+        int normal = Orbit.FrameStyle(raw, -16, true, true, true);
+        int fixedSize = Orbit.FrameStyle(raw, -16, false, true, true);
+        Check(normal == (keep | Popup | Thick | Boxes), "resizable chrome");
+        Check(fixedSize == (keep | Popup), "fixed chrome");
+        Check(Orbit.FrameStyle(normal, -16, true, true, true) == normal, "activation changed style");
+        Check(Orbit.FrameStyle(0x40000000 | raw, -16, true, true, true) == (0x40000000 | raw), "child style");
+        const int layered = 0x080C00A0; // no-activate, layered, appwindow, toolwindow and transparent
+        Check(Orbit.FrameStyle(layered | Edges, -20, false, false, false) == layered, "overlay semantics");
+        Check(Orbit.WorkBounds(new Rectangle(-1920, -180, 1920, 1080), new Rectangle(-1872, -180, 1872, 1080))
+            == new Rectangle(48, 0, 1872, 1080), "negative monitor and left taskbar");
+        Check(Orbit.WorkBounds(new Rectangle(1920, 0, 3440, 1440), new Rectangle(1920, 68, 3440, 1372))
+            == new Rectangle(0, 68, 3440, 1372), "top taskbar");
+        var size = new Size(920, 660);
+        int[] edges = { 13, 12, 14, 10, 0, 11, 16, 15, 17 };
+        foreach (int dpi in new[] { 96, 120, 144, 168, 192, 288 })
+        {
+            int k = 0;
+            foreach (int y in new[] { 0, size.Height / 2, size.Height - 1 })
+                foreach (int x in new[] { 0, size.Width / 2, size.Width - 1 })
+                    Check(Orbit.HitEdge(new Point(x, y), size, dpi) == edges[k++], "resize grip");
+            Check(Orbit.TextPixels(dpi) == (int)Math.Round(dpi * 14.0 / 96, MidpointRounding.AwayFromZero),
+                "font rounding");
+        }
+    }
+
+    static void Styles(Form form, bool resize)
+    {
+        int style = GetWindowLong(form.Handle, -16);
+        Check((style & Caption) == 0 && (style & Popup) != 0, "native title");
+        Check(((style & Thick) != 0) == resize, "unexpected resize frame");
+        // USER can synthesize WS_EX_WINDOWEDGE whenever WS_THICKFRAME is present.
+        // Its non-client area must stay empty, even when USER sets this flag.
+        int edges = GetWindowLong(form.Handle, -20) & Edges;
+        Check(edges == 0 || (resize && edges == 0x100), "non-client edge " + edges.ToString("X"));
+        if (form.Visible && form.WindowState == FormWindowState.Normal)
+        {
+            Check(form.ClientSize == form.Size, "native frame consumes space");
+            var point = form.PointToScreen(new Point(1, form.Height / 2));
+            int packed = unchecked((point.X & 0xFFFF) | (point.Y << 16));
+            Check(SendMessage(form.Handle, 0x0084, IntPtr.Zero, (IntPtr)packed).ToInt32()
+                == (resize ? 10 : 1), "wrong left hit-test");
+            IntPtr data = Marshal.AllocHGlobal(16);
+            try
+            {
+                Marshal.Copy(new[] { -850, 17, -210, 487 }, 0, data, 4);
+                Check(SendMessage(form.Handle, 0x0083, IntPtr.Zero, data) == IntPtr.Zero &&
+                    Marshal.ReadInt32(data,0) == -850 && Marshal.ReadInt32(data,4) == 17 &&
+                    Marshal.ReadInt32(data,8) == -210 && Marshal.ReadInt32(data,12) == 487,
+                    "WM_NCCALCSIZE added a non-client border");
+            }
+            finally { Marshal.FreeHGlobal(data); }
+        }
+    }
+
+    static Control Header(Form form)
+    {
+        Control found = null;
+        foreach (Control control in form.Controls)
+        {
+            if (control.AccessibleRole != AccessibleRole.TitleBar) continue;
+            Check(found == null, "two title bars");
+            found = control;
+        }
+        return found;
+    }
+
+    static Button CaptionButton(Form form, string name)
+    {
+        foreach (Control control in Header(form).Controls)
+            if (control.AccessibleName == name && control is Button) return (Button)control;
+        throw new Exception("Inaccessible caption button " + name);
+    }
+
+    static Size CaptionSize(Tool form)
+    {
+        return TextRenderer.MeasureText(form.CaptionSample.Text, form.CaptionSample.Font, Size.Empty,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
+
+    static void Session()
+    {
+        using (var form = new Tool())
+        {
+            Styles(form, true); // same early hidden HWND as the hotkey host
+            Check(!form.Visible, "early handle showed the window");
+            form.RevealAgain();
+            Application.DoEvents();
+            Styles(form, true);
+            Check(Header(form) != null && Header(form).Controls.Count == 3, "missing window controls");
+            Check(!form.CaptionSample.UseCompatibleTextRendering && !form.SampleAction.UseCompatibleTextRendering,
+                "different text engines");
+            var normal = form.Bounds;
+            var baseline = CaptionSize(form);
+            for (int i = 0; i < 4; i++)
+            {
+                SendMessage(form.Handle, 0x0086, (IntPtr)(i & 1), IntPtr.Zero);
+                SetWindowLong(form.Handle, -16, GetWindowLong(form.Handle, -16) | Caption);
+                SetWindowLong(form.Handle, -20, GetWindowLong(form.Handle, -20) | Edges);
+                form.Hide();
+                form.RevealAgain();
+                Application.DoEvents();
+                Styles(form, true);
+                Check(CaptionSize(form) == baseline, "Cyrillic text moved after activation");
+            }
+            form.Rebuild();
+            Application.DoEvents();
+            Styles(form, true);
+            Check(Header(form).Controls.Count == 3, "handle recreation");
+            foreach (int dpi in new[] { 96, 120, 144, 192, 144, 120, 96 })
+            {
+                form.ChangeDpi(dpi, normal);
+                Check(form.Font.Unit == GraphicsUnit.Pixel && form.Font.Size == Orbit.TextPixels(dpi),
+                    "wrong font at " + dpi);
+                Check(form.CaptionSample.Font.Equals(form.Font), "label stopped inheriting the font");
+                Check(Header(form).Height == (46 * dpi + 48) / 96, "title drift");
+            }
+            var cycled = CaptionSize(form);
+            form.ChangeDpi(144, normal);
+            form.ChangeDpi(96, normal);
+            Check(CaptionSize(form) == cycled, "Cyrillic text moved across DPI");
+            CaptionButton(form,"Развернуть").PerformClick();
+            Application.DoEvents();
+            var work = Screen.FromControl(form).WorkingArea;
+            Check(form.WindowState == FormWindowState.Maximized && work.Contains(form.Bounds), "taskbar covered");
+            form.Hide();
+            form.RevealAgain();
+            Check(form.WindowState == FormWindowState.Maximized, "reopen reset maximization");
+            CaptionButton(form,"Свернуть").PerformClick();
+            form.RevealAgain();
+            Check(form.WindowState == FormWindowState.Maximized, "lost previous maximized state");
+            CaptionButton(form,"Восстановить").PerformClick();
+            Application.DoEvents();
+            Check(form.WindowState == FormWindowState.Normal, "restore button");
+            Styles(form, true);
+            using (var dialog = new Tool(true, false))
+            {
+                Styles(dialog, false);
+                dialog.Shown += delegate
+                {
+                    Styles(dialog, false);
+                    Check(Header(dialog).Controls.Count == 1, "fixed dialog resize actions");
+                    CaptionButton(dialog,"Закрыть").PerformClick();
+                };
+                Check(dialog.ShowDialog(form) == DialogResult.Cancel, "dialog lifecycle");
+            }
+            Check(form.Enabled, "modal owner left disabled");
+        }
+        using (var overlay = new Tool(false, true))
+        {
+            overlay.Show();
+            Styles(overlay, false);
+            Check(Header(overlay) == null, "custom overlay acquired a title");
+        }
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Geometry();
+        if (Array.IndexOf(args, "--window") >= 0)
+        {
+            Orbit.ConfigureDpi();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            string root = Path.Combine(Path.GetTempPath(), "sTools-Chrome-" + Guid.NewGuid().ToString("N"));
+            Tool.UseRoot(root);
+            try { Session(); }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            Console.WriteLine("Window creation, activation, recreation, DPI and restore OK");
+        }
+        else Console.WriteLine("Frame styles, hit testing, font and work area geometry OK");
+    }
+}

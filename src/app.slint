@@ -1,3 +1,5 @@
+import "../assets/fonts/sToolsSans-Regular.ttf";
+import "../assets/fonts/sToolsSans-SemiBold.ttf";
 import { ComboBox, AboutSlint } from "std-widgets.slint";
 export struct StorageRow {key:string,title:string,size:string,blocked:bool,whole:bool}
 export struct Shortcut {title:string,binding:string}
@@ -205,7 +207,7 @@ component Icon inherits Soft {
  }
 }
 export component Hub inherits Window {
- default-font-family:"Segoe UI";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
+ default-font-family:"sTools Sans";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
  in property<string> version;
  in property<[Card]> cards;
  in-out property<bool> top-tabs;
@@ -355,21 +357,21 @@ export component Hub inherits Window {
    Soft{x:7px;y:7px;width:parent.width - 14px;height:118px;border-radius:17px;
     VerticalLayout{padding:11px;spacing:1px;
      HorizontalLayout{height:34px;spacing:10px;Icon{code:m.id;inset:m.active;}
-      Txt{text:m.title;font-weight:600;font-size:15px;wrap:word-wrap;horizontal-stretch:1;}}
+      Txt{text:m.title;font-weight:600;font-size:14px;wrap:word-wrap;horizontal-stretch:1;}}
      Txt{text:root.removal==m.id ? "Удалить все данные модуля?" : m.info;color:root.removal==m.id ? Theme.accent : Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
      if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : root.cleaning ? "Удаление…" : "Установка…";}
-     if !m.stopping && !m.installing && root.removal==m.id:HorizontalLayout{spacing:6px;height:28px;
+     if !m.stopping && !m.installing && root.removal==m.id:HorizontalLayout{spacing:4px;height:28px;
       FlatButton{label:"Отмена";hit=>{root.removal="";}}
       FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("remove",m.id,0);}}
      }
-     if !m.stopping && !m.installing && root.removal!=m.id:HorizontalLayout{spacing:8px;height:28px;
-      if !m.installed:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
+     if !m.stopping && !m.installing && root.removal!=m.id:HorizontalLayout{spacing:grid.cols==4 ? 4px : 8px;height:28px;
+      if !m.installed && !m.removable:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
       if m.removable:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{if !root.downloading {root.removal=m.id;}}}
       if m.active && m.id!="desktop":FlatButton{label:"Открыть";hit=>{root.nav(m.id);}}
       if m.active && m.id=="desktop":Txt{text:"Работает";color:Theme.sub;font-size:13px;}
-      if m.installed && !m.active:Rectangle{horizontal-stretch:1;}
+      if (m.installed || m.removable) && !m.active:Rectangle{horizontal-stretch:1;}
       if m.ready && m.installed:Switch{on:m.active;label:(m.active ? "Выключить " : "Включить ")+m.title;hit=>{root.action("toggle",m.id,0);}}
-      if m.ready && !m.installed:FlatButton{label:"Скачать";width:87px;accent:true;hit=>{root.action("install",m.id,0);}}
+      if m.ready && !m.installed:FlatButton{label:"Скачать";width:grid.cols==4 ? 71px : 87px;accent:true;hit=>{root.action("install",m.id,0);}}
      }
     }
    }
@@ -404,7 +406,7 @@ export component Hub inherits Window {
      }
      Rectangle{height:1px;background:Theme.low;}
      Txt{text:"Обновление sTools";font-size:19px;font-weight:600;height:30px;}
-     Txt{text:"Лёгкая версия с GitHub. Проверка SHA-256 перед установкой. Обновление заменит EXE без резервной копии.";height:49px;wrap:word-wrap;color:Theme.sub;}
+     Txt{text:"Загрузка с GitHub с проверкой SHA-256. Старая версия EXE не сохраняется.";height:49px;wrap:word-wrap;color:Theme.sub;}
      HorizontalLayout{height:36px;spacing:14px;
       Txt{text:"Загружать обновления в фоне раз в сутки";horizontal-stretch:1;wrap:word-wrap;}
       Switch{label:"Загружать обновления в фоне";on:root.background-updates;hit=>{root.action("background-updates","",0);}}
@@ -818,6 +820,7 @@ component BrightAction inherits Rectangle {
 }
 
 export component BrightPanel inherits Window {
+    default-font-family: "sTools Sans";
     title: "sTools · Яркость";
     no-frame: true;
     always-on-top: true;

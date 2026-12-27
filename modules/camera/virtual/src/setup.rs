@@ -347,7 +347,11 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
             protected(file)?;
         }
     }
-    Ok(Registration { key, server, selected })
+    Ok(Registration {
+        key,
+        server,
+        selected,
+    })
 }
 
 fn update(dir: &str) -> Result<()> {
@@ -428,8 +432,14 @@ mod tests {
         let files = slots(r"C:\Program Files\sTools Camera");
         assert_ne!(files[0], files[1]);
         assert!(files[1].len() > files[0].len());
-        assert_eq!(files[0], r"C:\Program Files\sTools Camera\sTools.CameraSource.dll");
-        assert_eq!(files[1], r"C:\Program Files\sTools Camera\sTools.CameraSource.B.dll");
+        assert_eq!(
+            files[0],
+            r"C:\Program Files\sTools Camera\sTools.CameraSource.dll"
+        );
+        assert_eq!(
+            files[1],
+            r"C:\Program Files\sTools Camera\sTools.CameraSource.B.dll"
+        );
         assert_eq!(&DLL[..2], b"MZ");
         assert!(DLL.len() > 4096 && DLL.len() < 2 * 1024 * 1024);
         assert_eq!(verb(&["--install".into()]).unwrap(), Operation::Install);

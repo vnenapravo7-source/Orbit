@@ -336,9 +336,9 @@ static class MatteTests
                 Bitmap frame=(Bitmap)original.Clone();
                 try
                 {
-                    options.Mask=pipeline.RefineMask(frame,options,
+                    var currentMask=pipeline.RefineMask(frame,options,
                         background!=Backdrop.Off?fallback:null);
-                    if(background!=Backdrop.Off)mixer.Apply(frame,background,options.Mask,options.Image,blur);
+                    if(background!=Backdrop.Off)mixer.Apply(frame,background,currentMask,options.Image,blur);
                     if(bypass)return PixelsOf(frame);
                     int[] before=background==Backdrop.Remove?PixelsOf(frame):null;
                     pipeline.Process(ref frame,options);
@@ -350,7 +350,7 @@ static class MatteTests
                         if(CameraAssets.Has(flags,Effect.Hair) && CameraAssets.Has(flags,Effect.VideoMatte))
                             Check(CameraAssets.Has(report.Standby,Effect.Hair),"MODNet reserved when RVM active");
                         if(CameraAssets.Has(expected,Effect.VideoMatte|Effect.Hair))
-                            Check(options.Mask!=fallback && options.Mask.Side==512,"real refined matte");
+                            Check(currentMask!=fallback && currentMask.Side==512,"real refined matte");
                         var result=PixelsOf(frame);
                         Check(!Array.Exists(result,p=>p>>24==0 && p!=0),"no source RGB under removed pixels");
                         if(before!=null && !CameraAssets.Has(flags,Effect.Framing))

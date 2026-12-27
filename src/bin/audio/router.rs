@@ -137,7 +137,7 @@ unsafe fn serve() -> Result<(), String> {
         }
         if !await_scan(&rx, &mut settings, Duration::from_millis(1100), |new| {
             if let Some(items) = &current_devices {
-                buses.sync(new,items);
+                buses.sync(new, items);
             }
         }) {
             break;
@@ -147,17 +147,26 @@ unsafe fn serve() -> Result<(), String> {
 }
 // A fader should only change the signal. Preserve the regular hot-plug
 // deadline during long drags and rescan immediately after a routing change.
-fn await_scan(rx: &Receiver<Settings>, settings: &mut Settings, maximum: Duration, mut dsp: impl FnMut(&Settings)) -> bool {
-    let now=Instant::now();
-    while now.elapsed()<maximum {
+fn await_scan(
+    rx: &Receiver<Settings>,
+    settings: &mut Settings,
+    maximum: Duration,
+    mut dsp: impl FnMut(&Settings),
+) -> bool {
+    let now = Instant::now();
+    while now.elapsed() < maximum {
         match rx.recv_timeout(maximum.saturating_sub(now.elapsed())) {
             Ok(s) => {
-                let new=rx.try_iter().last().unwrap_or(s);
-                let reroute=new.plan!=settings.plan;
-                let update=new.plan.virtual_devices && new!=*settings;
-                *settings=new;
-                if reroute {return true;}
-                if update {dsp(settings);}
+                let new = rx.try_iter().last().unwrap_or(s);
+                let reroute = new.plan != settings.plan;
+                let update = new.plan.virtual_devices && new != *settings;
+                *settings = new;
+                if reroute {
+                    return true;
+                }
+                if update {
+                    dsp(settings);
+                }
             }
             Err(RecvTimeoutError::Disconnected) => return false,
             Err(RecvTimeoutError::Timeout) => return true,
@@ -167,25 +176,29 @@ fn await_scan(rx: &Receiver<Settings>, settings: &mut Settings, maximum: Duratio
 }
 #[test]
 fn rapid_eq_edits_update_the_stream_without_reenumerating_windows_sessions() {
-    let (tx,rx)=channel();
-    let mut current=Settings::default();
-    current.plan.virtual_devices=true;
+    let (tx, rx) = channel();
+    let mut current = Settings::default();
+    current.plan.virtual_devices = true;
     for gain in 20..45 {
-        tx.send(Settings {ceiling:Some(gain),..current.clone()}).unwrap();
+        tx.send(Settings {
+            ceiling: Some(gain),
+            ..current.clone()
+        })
+        .unwrap();
     }
-    let mut updates=vec![];
-    let timeout=Duration::from_secs(2);
-    assert!(await_scan(&rx,&mut current,timeout,|live|{
+    let mut updates = vec![];
+    let timeout = Duration::from_secs(2);
+    assert!(await_scan(&rx, &mut current, timeout, |live| {
         updates.push(live.ceiling);
-        let mut next=live.clone();
+        let mut next = live.clone();
         next.plan.priority[0].push("out:test".into());
         tx.send(next).unwrap();
     }));
-    assert_eq!(updates,[Some(44)]);
-    assert_eq!(current.plan.priority[0],["out:test"]);
-    assert!(await_scan(&rx,&mut current,Duration::ZERO,|_|panic!()));
+    assert_eq!(updates, [Some(44)]);
+    assert_eq!(current.plan.priority[0], ["out:test"]);
+    assert!(await_scan(&rx, &mut current, Duration::ZERO, |_| panic!()));
     drop(tx);
-    assert!(!await_scan(&rx,&mut current,timeout,|_|panic!()));
+    assert!(!await_scan(&rx, &mut current, timeout, |_| panic!()));
 }
 #[test]
 fn all_rendering_processes_are_routed_once() {

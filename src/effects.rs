@@ -122,7 +122,10 @@ fn band(key: &str) -> Result<usize, String> {
         .filter(|&i| i < SLOTS)
         .ok_or_else(|| "Неизвестная точка".into())
 }
-fn title(key: &str, mut devices: impl Iterator<Item = Device>) -> Result<slint::SharedString, String> {
+fn title(
+    key: &str,
+    mut devices: impl Iterator<Item = Device>,
+) -> Result<slint::SharedString, String> {
     if key == "global" {
         return Ok("Общий EQ · Gaming и Chat".into());
     }
@@ -435,7 +438,11 @@ impl State {
 fn global_equalizer_does_not_depend_on_the_default_device() {
     assert!(title("global", std::iter::empty()).is_ok());
     assert!(title("out:gone", std::iter::empty()).is_err());
-    let device=Device { key:"out:usb".into(), title:"USB".into(), ..Default::default() };
+    let device = Device {
+        key: "out:usb".into(),
+        title: "USB".into(),
+        ..Default::default()
+    };
     assert_eq!(title("out:usb", [device].into_iter()).unwrap(), "USB");
 }
 

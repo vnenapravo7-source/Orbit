@@ -109,18 +109,26 @@ fn normalize(mut readings: Vec<Reading>) -> Vec<Item> {
     // A PnP service may expose only the Bluetooth address; a second service
     // may only expose the container. Bridge those records before choosing
     // providers, and never let a shared dongle join conflicting addresses.
-    let mut addresses=BTreeMap::new();
+    let mut addresses = BTreeMap::new();
     for r in &readings {
-        if let (Some(container),Some(address))=(r.physical.container,r.physical.address) {
-            addresses.entry(container).and_modify(|stored| {
-                if *stored!=Some(address){*stored=None;}
-            }).or_insert(Some(address));
+        if let (Some(container), Some(address)) = (r.physical.container, r.physical.address) {
+            addresses
+                .entry(container)
+                .and_modify(|stored| {
+                    if *stored != Some(address) {
+                        *stored = None;
+                    }
+                })
+                .or_insert(Some(address));
         }
     }
     for r in &mut readings {
-        if let Some(address)=r.physical.container.and_then(|id|addresses.get(&id)) {
-            if address.is_none(){r.physical.container=None;}
-            else {r.physical.address=*address;}
+        if let Some(address) = r.physical.container.and_then(|id| addresses.get(&id)) {
+            if address.is_none() {
+                r.physical.container = None;
+            } else {
+                r.physical.address = *address;
+            }
         }
     }
     readings.sort_by(|a, b| {
@@ -579,25 +587,25 @@ mod tests {
     }
     #[test]
     fn identity_bridge_is_order_independent_and_shared_radios_do_not_mix() {
-        let address=0xffee_4433_1221;
-        let bridge=|name:&str,container:u128,origin:Origin,pct:i32,addr:Option<u64>| {
-            let mut r=sample(name,container,origin,pct);
-            r.physical.address=addr;
+        let address = 0xffee_4433_1221;
+        let bridge = |name: &str, container: u128, origin: Origin, pct: i32, addr: Option<u64>| {
+            let mut r = sample(name, container, origin, pct);
+            r.physical.address = addr;
             r
         };
-        let rows=normalize(vec![
-            bridge("hid:1",7,Origin::Standard,63,None),
-            bridge("BTH",0,Origin::Bluetooth,45,Some(address)),
-            bridge("LE",7,Origin::Gatt,76,Some(address))
+        let rows = normalize(vec![
+            bridge("hid:1", 7, Origin::Standard, 63, None),
+            bridge("BTH", 0, Origin::Bluetooth, 45, Some(address)),
+            bridge("LE", 7, Origin::Gatt, 76, Some(address)),
         ]);
-        assert_eq!(rows.len(),1);
-        assert_eq!((&*rows[0].0,rows[0].2),("BTH",76));
-        let rows=normalize(vec![
-            bridge("hid:1",7,Origin::Standard,63,None),
-            bridge("BTH",7,Origin::Bluetooth,45,Some(address)),
-            bridge("LE",7,Origin::Gatt,76,Some(address+1))
+        assert_eq!(rows.len(), 1);
+        assert_eq!((&*rows[0].0, rows[0].2), ("BTH", 76));
+        let rows = normalize(vec![
+            bridge("hid:1", 7, Origin::Standard, 63, None),
+            bridge("BTH", 7, Origin::Bluetooth, 45, Some(address)),
+            bridge("LE", 7, Origin::Gatt, 76, Some(address + 1)),
         ]);
-        assert_eq!(rows.iter().map(|r|r.2).collect::<Vec<_>>(),[45,76,63]);
+        assert_eq!(rows.iter().map(|r| r.2).collect::<Vec<_>>(), [45, 76, 63]);
     }
     #[test]
     fn source_failures_cannot_fabricate_rows_or_mask_success() {

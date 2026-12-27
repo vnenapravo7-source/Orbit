@@ -117,6 +117,9 @@ try {
         if ($LASTEXITCODE) { throw 'Native checks failed' }
         cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
         if ($LASTEXITCODE) { throw 'Virtual camera tests failed' }
+        Build-ManagedModule exe 'target/WindowChromeTests.exe' @('/main:WindowChromeTests','tests/WindowChrome.cs','modules/Common.cs')
+        & ./target/WindowChromeTests.exe
+        if ($LASTEXITCODE) { throw 'Window chrome tests failed' }
         Build-ManagedModule exe 'target/CameraIdentityTests.exe' @('/main:CameraIdentityTests','tests/CameraIdentity.cs','modules/camera/CameraIdentity.cs')
         & ./target/CameraIdentityTests.exe
         if ($LASTEXITCODE) { throw 'Camera identity tests failed' }

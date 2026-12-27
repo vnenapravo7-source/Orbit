@@ -25,6 +25,7 @@ public sealed partial class VideoInput
         pending=new byte[count];
         scratch=new byte[count];
         NegotiatedRate=30;
+        sampleTime=Environment.TickCount;
         ready=signalFrame;
         signal=new Signal{Ready=Receive};
     }

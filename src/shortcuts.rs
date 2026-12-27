@@ -205,13 +205,18 @@ impl State {
                 if module == "audio" {
                     unregister(ui);
                     register(&self.db, ui);
-                } else if module=="camera" {
-                    if let Some(camera)=self.workers.get("camera") {
-                        if let Err(e)=packages::update_camera_keys(camera.id(),&env(&self.db,"camera")) {
-                            self.db.0.execute(
-                                "INSERT OR REPLACE INTO hotkeys(action,mods,vk) VALUES (?,?,?)",
-                                rusqlite::params![id,current.0,current.1],
-                            ).map_err(err)?;
+                } else if module == "camera" {
+                    if let Some(camera) = self.workers.get("camera") {
+                        if let Err(e) =
+                            packages::update_camera_keys(camera.id(), &env(&self.db, "camera"))
+                        {
+                            self.db
+                                .0
+                                .execute(
+                                    "INSERT OR REPLACE INTO hotkeys(action,mods,vk) VALUES (?,?,?)",
+                                    rusqlite::params![id, current.0, current.1],
+                                )
+                                .map_err(err)?;
                             return Err(format!("Не удалось обновить сочетания камеры. {e}"));
                         }
                     }

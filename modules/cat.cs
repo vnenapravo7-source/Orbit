@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Text;
@@ -79,13 +80,50 @@ internal static class Sphynx
         catch (FileNotFoundException) { return false; }
     }
 
+    internal static bool RetryHttp(int status)
+    {
+        return status == 403 || status == 404 || status == 408 || status == 410 ||
+            status == 429 || (status >= 500 && status <= 599);
+    }
+
+    // Some networks return an HTTP error on the human-readable release URL,
+    // yet serve the exact same public asset through GitHub's binary API.
+    // Retry once only for a transport error. A local I/O error, a certificate
+    // failure or an unexpected file must still stop the installation.
+    internal static void Acquire(Portable p, Action<string> fetch)
+    {
+        Check(p);
+        try { fetch(Source); return; }
+        catch (Portable.CurlFailure ex)
+        {
+            // DNS, connect, HTTP (--fail), timeout, empty reply, receive.
+            if (ex.Code != 6 && ex.Code != 7 && ex.Code != 22 && ex.Code != 28 &&
+                ex.Code != 52 && ex.Code != 56) throw;
+        }
+        catch (WebException ex)
+        {
+            using (var response = ex.Response as HttpWebResponse)
+            {
+                if (ex.Status == WebExceptionStatus.ProtocolError)
+                {
+                    if (response == null || !RetryHttp((int)response.StatusCode)) throw;
+                }
+                else if (ex.Status != WebExceptionStatus.Timeout && ex.Status != WebExceptionStatus.ConnectFailure &&
+                    ex.Status != WebExceptionStatus.NameResolutionFailure && ex.Status != WebExceptionStatus.ReceiveFailure)
+                    throw;
+            }
+        }
+        Check(p);
+        fetch(Portable.SphynxAsset);
+    }
+
     internal static string Download(Portable p, string root)
     {
         Check(p);
         string home = Folder(root, "KuroCat");
         string path = Path.Combine(Folder(home, Version), Archive);
         Regular(path);
-        p.Fetch(Source, Size, Digest, path);
+        Acquire(p, delegate(string url) { p.Fetch(url, Size, Digest, path); });
         return path;
     }
 

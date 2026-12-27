@@ -62,26 +62,49 @@ fn source(key: &str) -> Option<&str> {
 // A quick GDI result may acquire a real monitor identity after the slower
 // probe. Keep the existing overlay only for that same desktop rectangle.
 // A known target identity must never migrate to a different known display.
-fn same_screen(before:&str,after:&str,same_area:bool)->bool {
-    let Some((old_source,old_id))=before.strip_prefix("shade:").and_then(|v|v.split_once('|')) else {return false};
-    let Some((new_source,new_id))=after.strip_prefix("shade:").and_then(|v|v.split_once('|')) else {return false};
-    let same_output=old_source.eq_ignore_ascii_case(new_source);
-    if old_source.is_empty() || new_source.is_empty() || old_id.is_empty() || new_id.is_empty(){return false;}
-    if old_id=="gdi" || new_id=="gdi" {
+fn same_screen(before: &str, after: &str, same_area: bool) -> bool {
+    let Some((old_source, old_id)) = before
+        .strip_prefix("shade:")
+        .and_then(|v| v.split_once('|'))
+    else {
+        return false;
+    };
+    let Some((new_source, new_id)) = after.strip_prefix("shade:").and_then(|v| v.split_once('|'))
+    else {
+        return false;
+    };
+    let same_output = old_source.eq_ignore_ascii_case(new_source);
+    if old_source.is_empty() || new_source.is_empty() || old_id.is_empty() || new_id.is_empty() {
+        return false;
+    }
+    if old_id == "gdi" || new_id == "gdi" {
         return same_output && same_area;
     }
-    old_id==new_id && (same_output || old_id.starts_with("ddc:") && !old_id.starts_with(r"ddc:\\.\DISPLAY"))
+    old_id == new_id
+        && (same_output || old_id.starts_with("ddc:") && !old_id.starts_with(r"ddc:\\.\DISPLAY"))
 }
 impl Shade {
-    fn move_to(&mut self,area:RECT)->Status{
-        if self.area==area{return Ok(());}
-        let (width,height)=(area.right-area.left,area.bottom-area.top);
-        if width<=0 || height<=0 {return Err("Пустая область монитора".into());}
-        unsafe {
-            SetWindowPos(self.hwnd,Some(HWND_TOPMOST),area.left,area.top,width,height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW).map_err(err)?;
+    fn move_to(&mut self, area: RECT) -> Status {
+        if self.area == area {
+            return Ok(());
         }
-        self.area=area;
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        if width <= 0 || height <= 0 {
+            return Err("Пустая область монитора".into());
+        }
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                area.left,
+                area.top,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .map_err(err)?;
+        }
+        self.area = area;
         Ok(())
     }
 }
@@ -94,24 +117,42 @@ impl Shades {
         self.0.clear();
     }
     pub fn reconcile(&mut self, rows: &mut [Item]) {
-        let mut previous=std::mem::take(&mut self.0);
-        let screens=if previous.is_empty(){vec![]}else{desktop()};
+        let mut previous = std::mem::take(&mut self.0);
+        let screens = if previous.is_empty() {
+            vec![]
+        } else {
+            desktop()
+        };
         for row in rows {
-            let Some(name)=source(&row.0) else {continue;};
-            row.2=100;
-            let Some((_,area))=screens.iter().find(|(s,_)|s.eq_ignore_ascii_case(name)) else {continue;};
-            let mut candidates=previous.iter().filter(|(id,shade)|same_screen(id,&row.0,shade.area==*area));
-            let Some((id,_))=candidates.next() else {continue;};
-            if candidates.next().is_some(){continue;}
-            let id=id.clone();
-            let Some(mut shade)=previous.remove(&id) else {continue;};
-            if let Err(message)=shade.move_to(*area){
+            let Some(name) = source(&row.0) else {
+                continue;
+            };
+            row.2 = 100;
+            let Some((_, area)) = screens.iter().find(|(s, _)| s.eq_ignore_ascii_case(name)) else {
+                continue;
+            };
+            let mut candidates = previous
+                .iter()
+                .filter(|(id, shade)| same_screen(id, &row.0, shade.area == *area));
+            let Some((id, _)) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_some() {
+                continue;
+            }
+            let id = id.clone();
+            let Some(mut shade) = previous.remove(&id) else {
+                continue;
+            };
+            if let Err(message) = shade.move_to(*area) {
                 eprintln!("Перемещение затемнения: {message}");
                 continue;
             }
-            if row.0.ends_with("|gdi"){row.0=id;}
-            row.2=shade.percent;
-            self.0.insert(row.0.clone(),shade);
+            if row.0.ends_with("|gdi") {
+                row.0 = id;
+            }
+            row.2 = shade.percent;
+            self.0.insert(row.0.clone(), shade);
         }
     }
     pub fn change(&mut self, key: &str, v: i32) -> Status {
@@ -206,17 +247,17 @@ mod tests {
     }
     #[test]
     fn software_dimming_is_bound_to_the_actual_monitor() {
-        let quick=r"shade:\\.\DISPLAY1|gdi";
-        let known=r"shade:\\.\DISPLAY1|ddc:ABC:123";
-        let replacement=r"shade:\\.\DISPLAY1|ddc:ABC:321";
-        let moved=r"shade:\\.\DISPLAY3|ddc:ABC:123";
-        assert!(same_screen(quick,known,true));
-        assert!(same_screen(known,quick,true));
-        assert!(!same_screen(quick,known,false));
-        assert!(!same_screen(known,replacement,true));
-        assert!(same_screen(known,moved,false));
-        assert!(!same_screen(moved,quick,true));
-        assert!(!same_screen(known,"ddc:ABC:123",true));
+        let quick = r"shade:\\.\DISPLAY1|gdi";
+        let known = r"shade:\\.\DISPLAY1|ddc:ABC:123";
+        let replacement = r"shade:\\.\DISPLAY1|ddc:ABC:321";
+        let moved = r"shade:\\.\DISPLAY3|ddc:ABC:123";
+        assert!(same_screen(quick, known, true));
+        assert!(same_screen(known, quick, true));
+        assert!(!same_screen(quick, known, false));
+        assert!(!same_screen(known, replacement, true));
+        assert!(same_screen(known, moved, false));
+        assert!(!same_screen(moved, quick, true));
+        assert!(!same_screen(known, "ddc:ABC:123", true));
     }
     #[test]
     fn can_dark_and_restore_on_desktop() {

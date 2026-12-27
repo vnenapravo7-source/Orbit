@@ -41,7 +41,7 @@ partial class Tool : Orbit
                                    "Слабый свет","Детализация","Свои настройки"),
         mode=new MediaChoice("Фон",FieldWidth,"Исходный фон","Удалить фон","Размыть фон","Заменить фон"),
         photos=new MediaChoice("Выберите изображение",FieldWidth);
-    readonly MediaCheck mirror=new MediaCheck("Зеркало",108,true),
+    readonly MediaCheck mirror=new MediaCheck("Зеркало",128,true),
         improve=new MediaCheck("Коррекция",159), auto=new MediaCheck("Автосвет по центру",FieldWidth,true),
         balance=new MediaCheck("Автобаланс белого",FieldWidth,true),
         protect=new MediaCheck("Смягчить пересветы",FieldWidth,true),
@@ -528,15 +528,15 @@ partial class Tool : Orbit
         if (session!=null) { Disconnect(); return; }
         StartCamera(0);
     }
-    void StartCamera(int attempt)
+    Exception TryOpenCamera(int attempt)
     {
-        if(session!=null || IsDisposed)return;
+        if(session!=null || IsDisposed)return null;
         var name=devices.SelectedItem as string;
-        if (String.IsNullOrEmpty(name)) { RefreshDevices(); return; }
+        if (String.IsNullOrEmpty(name)) { RefreshDevices(); return null; }
         if (name.IndexOf(VirtualCameraSession.Name,StringComparison.OrdinalIgnoreCase)>=0)
         {
             State("Выберите физическую камеру. sTools Camera служит для вывода в другие приложения.");
-            return;
+            return null;
         }
         recovery.Visible=false;
         int id=++generation;
@@ -566,12 +566,9 @@ partial class Tool : Orbit
             ConfigureStudio();
             OutputControls();
             Configure(true);
+            return null;
         }
-        catch(Exception ex)
-        {
-            var error=ex.GetBaseException();
-            InputFailure("Камера недоступна · 0x"+error.HResult.ToString("X8")+". "+error.Message);
-        }
+        catch(Exception ex){return ex.GetBaseException();}
     }
     void Post(int id,Action callback)
     {

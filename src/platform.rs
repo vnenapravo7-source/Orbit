@@ -20,10 +20,10 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         ROOT.with(|r| {
             if let Some(weak) = r.borrow().as_ref() {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if page=="camera" {
-                        ui.invoke_action("show-camera".into(),"".into(),0);
+                    if page == "camera" {
+                        ui.invoke_action("show-camera".into(), "".into(), 0);
                     } else {
-                        let _ = ui.show();
+                        let _ = crate::chrome::show(&ui);
                         ui.window().set_minimized(false);
                         ui.invoke_nav(page.into());
                     }
@@ -54,7 +54,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if wp.0 == 1 {
                     ui.invoke_action("panel".into(), "".into(), 0);
                 } else {
-                    let _ = ui.show();
+                    let _ = crate::chrome::show(&ui);
                     ui.window().set_minimized(false);
                 }
             }
@@ -72,11 +72,11 @@ impl Drop for Tray {
         }
     }
 }
-pub fn existing(camera:bool) -> bool {
+pub fn existing(camera: bool) -> bool {
     unsafe {
         if let Ok(h) = FindWindowW(w!("sTools_Tray_v031"), None) {
             if camera {
-                return PostMessageW(Some(h), WM_APP+1, WPARAM(4), LPARAM(0)).is_ok();
+                return PostMessageW(Some(h), WM_APP + 1, WPARAM(4), LPARAM(0)).is_ok();
             }
             return PostMessageW(Some(h), WM_APP, WPARAM(0), LPARAM(WM_LBUTTONUP as isize)).is_ok();
         }
@@ -254,12 +254,12 @@ unsafe fn menu(hwnd: HWND, ui: &crate::Hub) -> windows::core::Result<()> {
         match id.as_str() {
             "exit" | "guard" => ui.invoke_action(id.as_str().into(), "".into(), 0),
             "open" => {
-                let _ = ui.show();
+                let _ = crate::chrome::show(ui);
                 ui.window().set_minimized(false);
             }
             k if hub::core::available(k) => {
                 if crate::native(k) {
-                    let _ = ui.show();
+                    let _ = crate::chrome::show(ui);
                     ui.window().set_minimized(false);
                 }
                 ui.invoke_nav(k.into());

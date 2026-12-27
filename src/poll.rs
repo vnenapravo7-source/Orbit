@@ -271,7 +271,8 @@ fn detached_supervisor_can_be_awaited_without_blocking_the_ui() {
         release.recv_timeout(Duration::from_secs(3)).unwrap();
     });
     let mut pool = Pool::default();
-    pool.probes.insert("brightness".into(), Probe { submit, task });
+    pool.probes
+        .insert("brightness".into(), Probe { submit, task });
     assert!(pool.detach("audio").is_none());
     let stopping = pool.detach("brightness").unwrap();
     dropped.recv_timeout(Duration::from_secs(3)).unwrap();

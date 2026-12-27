@@ -20,7 +20,7 @@ sealed class QualityReport
 }
 sealed class FrameQuality
 {
-    internal Effect Failed,Paused,Waiting,Applied,Cpu,Standby,Reduced,Region;
+    internal Effect Failed,Paused,Waiting,Applied,Cpu,Standby,Reduced;
     internal Dictionary<Effect,int> Changes;
     internal int CorrectionChange=-1;
     internal string Note;
@@ -235,7 +235,6 @@ sealed partial class SuperResolution:IDisposable
     internal void Reset()
     {
         FreeScale();
-        ReleasePortrait();
         motion.Dispose();
         if(portrait!=null){portrait.Dispose();portrait=null;}
         foreach(var kernel in active.Values)kernel.Dispose();

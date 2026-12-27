@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::PWSTR;
-use windows::Win32::{Foundation::*,System::Threading::*};
+use windows::Win32::{Foundation::*, System::Threading::*};
 
-fn normal(path:&Path) -> Status {
-    let m=fs::symlink_metadata(path).map_err(err)?;
-    if m.is_file() && m.file_attributes() & 0x400==0 {Ok(())}
-    else {Err("Ожидался файл обновления без ссылок.".into())}
+fn normal(path: &Path) -> Status {
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    if m.is_file() && m.file_attributes() & 0x400 == 0 {
+        Ok(())
+    } else {
+        Err("Ожидался файл обновления без ссылок.".into())
+    }
 }
 
 fn stage(target: &Path, nonce: u64) -> PathBuf {
@@ -24,88 +27,126 @@ fn stage(target: &Path, nonce: u64) -> PathBuf {
 }
 
 fn helper(version: &str) -> PathBuf {
-    packages::root().join("updates").join(format!("sTools-{version}.apply.exe"))
+    packages::root()
+        .join("updates")
+        .join(format!("sTools-{version}.apply.exe"))
 }
 
 fn flags(cmd: &mut Command) {
-    for flag in ["--software","--camera"] {
-        if std::env::args_os().any(|a| a==flag) {cmd.arg(flag);}
+    for flag in ["--software", "--camera"] {
+        if std::env::args_os().any(|a| a == flag) {
+            cmd.arg(flag);
+        }
     }
 }
 
-fn cleanup(path:&Path) {
-    if let Err(e)=fs::remove_file(path) {
-        if e.kind()!=io::ErrorKind::NotFound {eprintln!("Очистка загрузки · {e}");}
+fn cleanup(path: &Path) {
+    if let Err(e) = fs::remove_file(path) {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("Очистка загрузки · {e}");
+        }
     }
 }
 
 impl Update {
-    fn prepare(&self, dest:&Path) -> Status {
+    fn prepare(&self, dest: &Path) -> Status {
         normal(&self.path)?;
-        let mut output=OpenOptions::new().create_new(true).write(true).open(dest).map_err(err)?;
-        let result=(||->Status{
-            io::copy(&mut File::open(&self.path).map_err(err)?.take(MAX_EXE as u64+1),
-                &mut output).map_err(err)?;
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(dest)
+            .map_err(err)?;
+        let result = (|| -> Status {
+            io::copy(
+                &mut File::open(&self.path)
+                    .map_err(err)?
+                    .take(MAX_EXE as u64 + 1),
+                &mut output,
+            )
+            .map_err(err)?;
             output.sync_all().map_err(err)?;
             drop(output);
-            verify(dest,&self.digest)
+            verify(dest, &self.digest)
         })();
-        if result.is_err(){cleanup(dest);}
+        if result.is_err() {
+            cleanup(dest);
+        }
         result
     }
 
     pub fn replace(&self) -> Status {
-        if version(&self.tag).is_none() || version(&self.tag)<=version(env!("CARGO_PKG_VERSION")) {
+        if version(&self.tag).is_none() || version(&self.tag) <= version(env!("CARGO_PKG_VERSION"))
+        {
             return Err("Проверьте версию обновления.".into());
         }
-        let target=std::env::current_exe().map_err(err)?;
+        let target = std::env::current_exe().map_err(err)?;
         normal(&target)?;
-        let original=executable_hash(&target)?;
-        let mut bytes=[0u8;8];
+        let original = executable_hash(&target)?;
+        let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(err)?;
-        let nonce=u64::from_le_bytes(bytes);
-        let staged=stage(&target,nonce);
+        let nonce = u64::from_le_bytes(bytes);
+        let staged = stage(&target, nonce);
         self.prepare(&staged)?;
-        let installer=helper(&self.tag);
-        let result=(||->Status{
+        let installer = helper(&self.tag);
+        let result = (|| -> Status {
             if installer.try_exists().map_err(err)? {
                 normal(&installer)?;
-                verify(&installer,&self.digest)?;
+                verify(&installer, &self.digest)?;
             } else {
                 // Both files live in the private updates cache.
-                fs::rename(&self.path,&installer).map_err(err)?;
+                fs::rename(&self.path, &installer).map_err(err)?;
             }
             normal(&installer)?;
-            let _guard=OpenOptions::new().read(true).share_mode(1).open(&installer).map_err(err)?;
-            verify(&installer,&self.digest)?;
-            let mut next=Command::new(&installer);
-            next.arg("--apply-update").arg(std::process::id().to_string())
-                .arg(nonce.to_string()).arg(&original).arg(&self.digest)
-                .stdin(Stdio::piped()).stdout(Stdio::piped());
+            let _guard = OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&installer)
+                .map_err(err)?;
+            verify(&installer, &self.digest)?;
+            let mut next = Command::new(&installer);
+            next.arg("--apply-update")
+                .arg(std::process::id().to_string())
+                .arg(nonce.to_string())
+                .arg(&original)
+                .arg(&self.digest)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
             flags(&mut next);
-            let mut worker=next.spawn().map_err(err)?;
-            let mut stdout=worker.stdout.take().ok_or("Нет канала установки")?;
-            let (send,recv)=std::sync::mpsc::channel();
+            let mut worker = next.spawn().map_err(err)?;
+            let mut stdout = worker.stdout.take().ok_or("Нет канала установки")?;
+            let (send, recv) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mut byte=[0];
-                let _=send.send(stdout.read_exact(&mut byte).is_ok() && byte[0]==1);
+                let mut byte = [0];
+                let _ = send.send(stdout.read_exact(&mut byte).is_ok() && byte[0] == 1);
             });
-            if recv.recv_timeout(Duration::from_secs(12))!=Ok(true) {
+            if recv.recv_timeout(Duration::from_secs(12)) != Ok(true) {
                 drop(worker.stdin.take());
-                let _=worker.kill();
-                let _=worker.wait();
-                return Err("Установщик не подтвердил готовность. Текущая версия остаётся на месте.".into());
+                let _ = worker.kill();
+                let _ = worker.wait();
+                return Err(
+                    "Установщик не подтвердил готовность. Текущая версия остаётся на месте.".into(),
+                );
             }
-            worker.stdin.take().ok_or("Канал установки закрыт")?.write_all(&[1]).map_err(err)?;
+            worker
+                .stdin
+                .take()
+                .ok_or("Канал установки закрыт")?
+                .write_all(&[1])
+                .map_err(err)?;
             // The new image owns the staged file only after acknowledgment.
             Ok(())
         })();
         if result.is_err() {
             cleanup(&staged);
-            if !self.path.exists() && normal(&installer).is_ok() && verify(&installer,&self.digest).is_ok() {
-                if let Err(e)=fs::rename(installer,&self.path){eprintln!("Кэш обновления · {e}");}
+            if !self.path.exists()
+                && normal(&installer).is_ok()
+                && verify(&installer, &self.digest).is_ok()
+            {
+                if let Err(e) = fs::rename(installer, &self.path) {
+                    eprintln!("Кэш обновления · {e}");
+                }
             }
-        } else if self.path.is_file() && verify(&self.path,&self.digest).is_ok() {
+        } else if self.path.is_file() && verify(&self.path, &self.digest).is_ok() {
             cleanup(&self.path);
         }
         result
@@ -114,134 +155,196 @@ impl Update {
 
 struct Parent(HANDLE);
 impl Drop for Parent {
-    fn drop(&mut self){unsafe{let _=CloseHandle(self.0);}}
-}
-
-impl Parent {
-    fn connect(id:u32) -> Result<(Self,PathBuf),String> {
-        if id==0 || id==std::process::id(){return Err("Нет запущенной копии sTools.".into());}
+    fn drop(&mut self) {
         unsafe {
-            let process=Self(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SYNCHRONIZE,false,id).map_err(err)?);
-            let mut buffer=vec![0u16;32768];
-            let mut len=buffer.len() as u32;
-            QueryFullProcessImageNameW(process.0,PROCESS_NAME_FORMAT(0),PWSTR(buffer.as_mut_ptr()),&mut len).map_err(err)?;
-            let file=PathBuf::from(OsString::from_wide(&buffer[..len as usize]));
-            normal(&file)?;
-            Ok((process,file))
+            let _ = CloseHandle(self.0);
         }
     }
 }
 
-fn replace_checked(staged:&Path, target:&Path, before:&str, after:&str) -> Status {
+impl Parent {
+    fn connect(id: u32) -> Result<(Self, PathBuf), String> {
+        if id == 0 || id == std::process::id() {
+            return Err("Нет запущенной копии sTools.".into());
+        }
+        unsafe {
+            let process = Self(
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    id,
+                )
+                .map_err(err)?,
+            );
+            let mut buffer = vec![0u16; 32768];
+            let mut len = buffer.len() as u32;
+            QueryFullProcessImageNameW(
+                process.0,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            )
+            .map_err(err)?;
+            let file = PathBuf::from(OsString::from_wide(&buffer[..len as usize]));
+            normal(&file)?;
+            Ok((process, file))
+        }
+    }
+}
+
+fn replace_checked(staged: &Path, target: &Path, before: &str, after: &str) -> Status {
     normal(staged)?;
     normal(target)?;
-    verify(target,before)?;
-    verify(staged,after)?;
+    verify(target, before)?;
+    verify(staged, after)?;
     // On Windows a same-volume rename replaces the target in one operation.
     // Retry short-lived sharing violations from file indexers after process exit.
     for attempt in 0..=24 {
-        match fs::rename(staged,target) {
-            Ok(())=>return Ok(()),
-            Err(e) if attempt<24 && matches!(e.raw_os_error(),Some(5|32|33))=>{
+        match fs::rename(staged, target) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < 24 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(e)=>return Err(format!("Не удалось заменить sTools. {e}")),
+            Err(e) => return Err(format!("Не удалось заменить sTools. {e}")),
         }
     }
     unreachable!()
 }
 
-fn run_target(path:&Path,digest:&str,updated:bool)->Status {
+fn run_target(path: &Path, digest: &str, updated: bool) -> Status {
     normal(path)?;
-    let _guard=OpenOptions::new().read(true).share_mode(1).open(path).map_err(err)?;
-    verify(path,digest)?;
-    let mut launch=Command::new(path);
+    let _guard = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .map_err(err)?;
+    verify(path, digest)?;
+    let mut launch = Command::new(path);
     if updated {
-        launch.arg("--after-update").arg(std::process::id().to_string());
+        launch
+            .arg("--after-update")
+            .arg(std::process::id().to_string());
     }
-    launch.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    launch
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     flags(&mut launch);
-    launch.spawn().map(|_|()).map_err(err)
+    launch.spawn().map(|_| ()).map_err(err)
 }
 
 pub fn apply_update() -> Status {
-    let mut args=std::env::args().skip(2);
-    let pid=args.next().ok_or("Нет PID")?.parse::<u32>().map_err(err)?;
-    let nonce=args.next().ok_or("Нет номера обновления")?.parse::<u64>().map_err(err)?;
-    let before=args.next().ok_or("Нет контрольной суммы приложения")?;
-    let after=args.next().ok_or("Нет контрольной суммы обновления")?;
-    let me=std::env::current_exe().map_err(err)?;
-    if fs::canonicalize(&me).map_err(err)?!=fs::canonicalize(helper(env!("CARGO_PKG_VERSION"))).map_err(err)?
-        || before==after {
+    let mut args = std::env::args().skip(2);
+    let pid = args.next().ok_or("Нет PID")?.parse::<u32>().map_err(err)?;
+    let nonce = args
+        .next()
+        .ok_or("Нет номера обновления")?
+        .parse::<u64>()
+        .map_err(err)?;
+    let before = args.next().ok_or("Нет контрольной суммы приложения")?;
+    let after = args.next().ok_or("Нет контрольной суммы обновления")?;
+    let me = std::env::current_exe().map_err(err)?;
+    if fs::canonicalize(&me).map_err(err)?
+        != fs::canonicalize(helper(env!("CARGO_PKG_VERSION"))).map_err(err)?
+        || before == after
+    {
         return Err("Неверный путь установки.".into());
     }
     // Never accept a destination path, command line or executable from IPC.
     // Select the running image and bind both sides to their verified digests.
-    let (parent,target)=Parent::connect(pid)?;
-    let staged=stage(&target,nonce);
-    verify(&me,&after)?;
+    let (parent, target) = Parent::connect(pid)?;
+    let staged = stage(&target, nonce);
+    verify(&me, &after)?;
     normal(&staged)?;
-    verify(&staged,&after)?;
-    verify(&target,&before)?;
+    verify(&staged, &after)?;
+    verify(&target, &before)?;
     io::stdout().write_all(&[1]).map_err(err)?;
     io::stdout().flush().map_err(err)?;
-    let mut start=[0];
+    let mut start = [0];
     io::stdin().read_exact(&mut start).map_err(err)?;
-    if start!=[1] {return Err("Установка отменена.".into());}
-    if unsafe{WaitForSingleObject(parent.0, 60_000)}!=WAIT_OBJECT_0 {
+    if start != [1] {
+        return Err("Установка отменена.".into());
+    }
+    if unsafe { WaitForSingleObject(parent.0, 60_000) } != WAIT_OBJECT_0 {
         cleanup(&staged);
         return Err("Приложение не завершилось за минуту. Обновление отложено.".into());
     }
-    let result=match replace_checked(&staged,&target,&before,&after) {
-        Ok(())=>run_target(&target,&after,true),
-        Err(e)=>{
+    let result = match replace_checked(&staged, &target, &before, &after) {
+        Ok(()) => run_target(&target, &after, true),
+        Err(e) => {
             cleanup(&staged);
             // The original executable must not wait for this error dialog.
-            if let Err(why)=run_target(&target,&before,false){Err(format!("{e} {why}"))}else{Err(e)}
+            if let Err(why) = run_target(&target, &before, false) {
+                Err(format!("{e} {why}"))
+            } else {
+                Err(e)
+            }
         }
     };
-    if let Err(e)=&result {
-        use windows::{core::{w,HSTRING},Win32::UI::WindowsAndMessaging::*};
+    if let Err(e) = &result {
+        use windows::{
+            core::{w, HSTRING},
+            Win32::UI::WindowsAndMessaging::*,
+        };
         // The helper reports only errors that occurred after acknowledgement.
-        unsafe{MessageBoxW(None,&HSTRING::from(e.as_str()),w!("Обновление sTools"),MB_ICONERROR|MB_OK);}
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(e.as_str()),
+                w!("Обновление sTools"),
+                MB_ICONERROR | MB_OK,
+            );
+        }
     }
     result
 }
 
-fn remove_verified(path:&Path, hashes:&[&str]) -> Status {
-    if !path.try_exists().map_err(err)? || normal(path).is_err(){return Ok(());}
-    let Ok(actual)=executable_hash(path) else{return Ok(())};
-    if hashes.contains(&actual.as_str()){
+fn remove_verified(path: &Path, hashes: &[&str]) -> Status {
+    if !path.try_exists().map_err(err)? || normal(path).is_err() {
+        return Ok(());
+    }
+    let Ok(actual) = executable_hash(path) else {
+        return Ok(());
+    };
+    if hashes.contains(&actual.as_str()) {
         fs::remove_file(path).map_err(err)?;
     }
     Ok(())
 }
 
 pub fn cleanup_update() -> Status {
-    let path=std::env::current_exe().map_err(err)?;
-    let dir=path.parent().ok_or("Недоступен путь приложения")?;
-    let tag=env!("CARGO_PKG_VERSION");
-    let hash=executable_hash(&path)?;
-    remove_verified(&helper(tag),&[&hash])?;
-    remove_verified(&packages::root().join("updates").join(format!("sTools-{tag}.part")),&[&hash])?;
+    let path = std::env::current_exe().map_err(err)?;
+    let dir = path.parent().ok_or("Недоступен путь приложения")?;
+    let tag = env!("CARGO_PKG_VERSION");
+    let hash = executable_hash(&path)?;
+    remove_verified(&helper(tag), &[&hash])?;
+    remove_verified(
+        &packages::root()
+            .join("updates")
+            .join(format!("sTools-{tag}.part")),
+        &[&hash],
+    )?;
     // Only 0.5.2 and earlier wrote these names. An unrelated .old file
     // must not be deleted even if its name happens to match a legacy slot.
-    if let Some(stem)=path.file_stem().and_then(|n| n.to_str()){
-        let prefix=format!("{stem}.");
+    if let Some(stem) = path.file_stem().and_then(|n| n.to_str()) {
+        let prefix = format!("{stem}.");
         for entry in fs::read_dir(dir).map_err(err)? {
-            let item=entry.map_err(err)?;
-            let name=item.file_name();
-            if name.to_str().and_then(|n|n.strip_prefix(&prefix))
-                .and_then(|n|n.strip_suffix(".old"))
-                .is_some_and(|id|id.parse::<u64>().is_ok_and(|v|v.to_string()==id)) {
-                remove_verified(&item.path(),LEGACY)?;
+            let item = entry.map_err(err)?;
+            let name = item.file_name();
+            if name
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .and_then(|n| n.strip_suffix(".old"))
+                .is_some_and(|id| id.parse::<u64>().is_ok_and(|v| v.to_string() == id))
+            {
+                remove_verified(&item.path(), LEGACY)?;
             }
         }
     }
     Ok(())
 }
 
-const LEGACY:&[&str]=&[
+const LEGACY: &[&str] = &[
     "acbcc37a444a2b2813ecd16dca94b270d0cf509098b875a0164c1900b8fdbbd4",
     "858946582ed12205ad1ef4ee0599dbddb9beb2f5632fcc5856a426d8d8f98d56",
     "3500f4922063615a40de58b86910f0e93e4f4bd052cab2da7286143f5a9e4aa6",
@@ -261,43 +364,47 @@ const LEGACY:&[&str]=&[
 ];
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
-    use sha2::{Digest,Sha256};
+    use sha2::{Digest, Sha256};
     #[test]
-    fn install_in_place_without_old_or_partial_files(){
-        let dir=std::env::temp_dir().join(format!("sTools install {}",std::process::id()));
+    fn install_in_place_without_old_or_partial_files() {
+        let dir = std::env::temp_dir().join(format!("sTools install {}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let target=dir.join("Программа с пробелами.exe");
-        let archive=dir.join("verified.part");
-        let staged=stage(&target,123);
-        let before=b"MZ previous app";
-        let after=b"MZ new app";
-        let digest=format!("{:x}",Sha256::digest(before));
-        let update=Update {tag:"8.0.0".into(),path:archive.clone(),digest:format!("{:x}",Sha256::digest(after))};
-        fs::write(&target,before).unwrap();
-        fs::write(&archive,b"broken").unwrap();
+        let target = dir.join("Программа с пробелами.exe");
+        let archive = dir.join("verified.part");
+        let staged = stage(&target, 123);
+        let before = b"MZ previous app";
+        let after = b"MZ new app";
+        let digest = format!("{:x}", Sha256::digest(before));
+        let update = Update {
+            tag: "8.0.0".into(),
+            path: archive.clone(),
+            digest: format!("{:x}", Sha256::digest(after)),
+        };
+        fs::write(&target, before).unwrap();
+        fs::write(&archive, b"broken").unwrap();
         assert!(update.prepare(&staged).is_err());
         assert!(!staged.exists());
-        fs::write(&archive,after).unwrap();
+        fs::write(&archive, after).unwrap();
         update.prepare(&staged).unwrap();
         assert!(update.prepare(&staged).is_err());
-        assert!(replace_checked(&staged,&target,"wrong",&update.digest).is_err());
-        assert_eq!(fs::read(&target).unwrap(),before);
-        fs::write(&staged,b"MZ corrupted").unwrap();
-        assert!(replace_checked(&staged,&target,&digest,&update.digest).is_err());
-        assert_eq!(fs::read(&target).unwrap(),before);
+        assert!(replace_checked(&staged, &target, "wrong", &update.digest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), before);
+        fs::write(&staged, b"MZ corrupted").unwrap();
+        assert!(replace_checked(&staged, &target, &digest, &update.digest).is_err());
+        assert_eq!(fs::read(&target).unwrap(), before);
         fs::remove_file(&staged).unwrap();
         update.prepare(&staged).unwrap();
-        replace_checked(&staged,&target,&digest,&update.digest).unwrap();
-        assert_eq!(fs::read(&target).unwrap(),after);
+        replace_checked(&staged, &target, &digest, &update.digest).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), after);
         assert!(!staged.exists());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(),2);
-        let other=target.with_extension("998.old");
-        fs::write(&other,before).unwrap();
-        remove_verified(&other,LEGACY).unwrap();
-        assert_eq!(fs::read(&other).unwrap(),before);
-        remove_verified(&other,&[&digest]).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let other = target.with_extension("998.old");
+        fs::write(&other, before).unwrap();
+        remove_verified(&other, LEGACY).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), before);
+        remove_verified(&other, &[&digest]).unwrap();
         assert!(!other.exists());
         fs::remove_dir_all(&dir).unwrap();
     }

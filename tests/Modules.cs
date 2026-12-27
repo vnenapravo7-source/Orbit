@@ -32,15 +32,41 @@ class Checks {
               (string)Call("tasks","Endpoint",v6,0,true)=="[::1]:8080","tasks TCP/UDP endpoints");
         Check(Call("history","Parse","20260415125959\tПик\t42\t753\tApp\t15.2\t18").ToString().Contains("PID 42") &&
               Call("history","Parse","truncated")==null,"history records");
-        Check(((byte[])Call("cat","Inline","data:image/png;base64,AQID")).Length==3,"cat embedded data");
-        try{Call("cat","Inline","https://example.invalid/skin.png");throw new Exception("external skin");}
-        catch(TargetInvocationException ex){Check(ex.InnerException is InvalidDataException,"cat rejects external URL");}
-        var scene=Assembly.LoadFile(Path.GetFullPath("dist/packages/wall.exe")).GetType("Tool+Scene");
-        var settings=Activator.CreateInstance(scene);
-        scene.GetMethod("Validate").Invoke(settings,null);
-        scene.GetField("Fps").SetValue(settings,1000);
-        try{scene.GetMethod("Validate").Invoke(settings,null);throw new Exception("unbounded FPS");}
-        catch(TargetInvocationException ex){Check(ex.InnerException is InvalidDataException,"wall FPS cap");}
+        foreach(string id in new[]{"cat","wall","timer","pets","desktop","trace","cooling"})
+        {
+            var app=Assembly.LoadFile(Path.GetFullPath("dist/packages/"+id+".exe"));
+            var tool=app.GetType("Tool",true);
+            const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Static;
+            if(id!="trace" && id!="cooling")
+                Check(tool.GetMethod("Preload",flags)!=null,id+" supplies catalog download");
+            if(id!="desktop")
+            using(var table=app.GetManifestResourceStream("sTools.Components.tsv"))
+            {
+                Check(table!=null,id+" embeds the cleanup manifest");
+                using(var data=new StreamReader(table))
+                {
+                    bool owns=false;
+                    string line;
+                    while((line=data.ReadLine())!=null)
+                    {
+                        var cells=line.Split('\t');
+                        if(cells[0]!=id)continue;
+                        Check(cells.Length==7 && cells[6]!="-" && cells[5].Length==64,id+" package metadata");
+                        if(id=="wall" || id=="cat")
+                        {
+                            var owner=id=="cat"?app.GetType("Sphynx",true):tool;
+                            string name=id=="cat"?"Digest":"AsciiArchive";
+                            string size=id=="cat"?"Size":"Compressed";
+                            Check(cells[5]==(string)owner.GetField(name,flags).GetRawConstantValue() &&
+                                Int64.Parse(cells[4])==(long)owner.GetField(size,flags).GetRawConstantValue(),
+                                id+" catalog download matches exact removal allowlist");
+                        }
+                        owns=true;
+                    }
+                    Check(owns,id+" owns downloadable files");
+                }
+            }
+        }
     }
     [STAThread] static void Main(){
         string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;

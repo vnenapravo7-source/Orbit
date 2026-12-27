@@ -9,8 +9,8 @@ use std::process::Stdio;
 use std::rc::Rc;
 
 mod profiles;
-pub fn forget(db:&rusqlite::Connection,id:&str)->Status {
-    profiles::forget(db,id)
+pub fn forget(db: &rusqlite::Connection, id: &str) -> Status {
+    profiles::forget(db, id)
 }
 
 const INDEX: &str = include_str!("../modules/shared/components.tsv");
@@ -29,15 +29,22 @@ struct Asset {
 fn index() -> &'static [Asset] {
     static DATA: std::sync::OnceLock<Vec<Asset>> = std::sync::OnceLock::new();
     DATA.get_or_init(|| {
-        INDEX.lines().map(|line| {
-            let mut fields = line.split('\t');
-            let mut field = || fields.next().expect("invalid component descriptor");
-            Asset {
-                owner: field(), key: field(), label: field(), path: field(),
-                bytes: field().parse().expect("component size"),
-                hash: field(), archive: field() != "-",
-            }
-        }).collect()
+        INDEX
+            .lines()
+            .map(|line| {
+                let mut fields = line.split('\t');
+                let mut field = || fields.next().expect("invalid component descriptor");
+                Asset {
+                    owner: field(),
+                    key: field(),
+                    label: field(),
+                    path: field(),
+                    bytes: field().parse().expect("component size"),
+                    hash: field(),
+                    archive: field() != "-",
+                }
+            })
+            .collect()
     })
 }
 
@@ -49,13 +56,20 @@ pub fn extra_size(id: &str) -> u64 {
     if !bundled_program(id) {
         return 0;
     }
-    index().iter().filter(|a| a.owner == id).map(|a| a.bytes).sum()
+    index()
+        .iter()
+        .filter(|a| a.owner == id)
+        .map(|a| a.bytes)
+        .sum()
 }
 
 fn plain(path: &Path) -> io::Result<fs::Metadata> {
     let m = path.symlink_metadata()?;
     if m.file_attributes() & 0x400 != 0 {
-        return Err(io::Error::other(format!("Ссылка в каталоге компонентов · {}",path.display())));
+        return Err(io::Error::other(format!(
+            "Ссылка в каталоге компонентов · {}",
+            path.display()
+        )));
     }
     Ok(m)
 }
@@ -93,13 +107,16 @@ pub fn ready(id: &str) -> bool {
         return true;
     }
     let root = packages::root();
-    index().iter().filter(|a| a.owner == id).all(|a| {
-        matches!(regular(&root, a.path), Ok(Some((_, len))) if len == a.bytes)
-    })
+    index()
+        .iter()
+        .filter(|a| a.owner == id)
+        .all(|a| matches!(regular(&root, a.path), Ok(Some((_, len))) if len == a.bytes))
 }
 
 fn remove_file(root: &Path, a: Asset) -> Status {
-    profiles::checked(root, a.path, Some(a.bytes), a.hash, true).map(|_| ()).map_err(err)
+    profiles::checked(root, a.path, Some(a.bytes), a.hash, true)
+        .map(|_| ())
+        .map_err(err)
 }
 
 // A partially removed portable program is no longer ready to run. Retain the
@@ -113,7 +130,8 @@ fn recorded(db: &rusqlite::Connection, id: &str) -> bool {
         "SELECT EXISTS(SELECT 1 FROM prefs_v03 WHERE id=?1)",
         [id],
         |r| r.get::<_, bool>(0),
-    ).unwrap_or(false)
+    )
+    .unwrap_or(false)
 }
 
 fn launcher(root: &Path, id: &str, erase: bool) -> Result<bool, String> {
@@ -125,11 +143,15 @@ fn launcher(root: &Path, id: &str, erase: bool) -> Result<bool, String> {
 pub fn retire(root: &Path) -> Status {
     let mut failures = Vec::new();
     for a in index().iter().filter(|a| a.owner == "retired") {
-        if let Err(e) = remove_file(root,*a) {
+        if let Err(e) = remove_file(root, *a) {
             failures.push(e);
         }
     }
-    if failures.is_empty() {Ok(())} else {Err(failures.join(" · "))}
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join(" · "))
+    }
 }
 
 fn archive_cleanup(id: &str) -> Status {
@@ -142,9 +164,13 @@ fn archive_cleanup(id: &str) -> Status {
     }
     let result = (|| {
         let mut child = packages::command(id)?
-            .arg(std::process::id().to_string()).arg("--remove-content")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-            .spawn().map_err(err)?;
+            .arg(std::process::id().to_string())
+            .arg("--remove-content")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(err)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             match child.try_wait() {
@@ -154,8 +180,9 @@ fn archive_cleanup(id: &str) -> Status {
                 }
                 failed => {
                     // This is only the private cleanup helper we just spawned.
-                    let reason = failed.err().map(err).unwrap_or_else(||
-                        "Превышено время проверки архива. Повторите удаление.".into());
+                    let reason = failed.err().map(err).unwrap_or_else(|| {
+                        "Превышено время проверки архива. Повторите удаление.".into()
+                    });
                     if let Err(e) = child.kill() {
                         return Err(format!("{reason} Не удалось остановить проверку: {e}"));
                     }
@@ -166,8 +193,16 @@ fn archive_cleanup(id: &str) -> Status {
         }
         let report = child.wait_with_output().map_err(err)?;
         if !report.status.success() {
-            let message: String = String::from_utf8_lossy(&report.stderr).trim().chars().take(240).collect();
-            return Err(if message.is_empty() {"Закройте приложение и повторите удаление.".into()} else {message});
+            let message: String = String::from_utf8_lossy(&report.stderr)
+                .trim()
+                .chars()
+                .take(240)
+                .collect();
+            return Err(if message.is_empty() {
+                "Закройте приложение и повторите удаление.".into()
+            } else {
+                message
+            });
         }
         Ok(())
     })();
@@ -195,9 +230,10 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
     }
     let mut archive = false;
     for a in index().iter().filter(|a| {
-        let owns=a.owner==id || (id=="history" && a.key=="argus" && !keep_argus)
+        let owns = a.owner == id
+            || (id == "history" && a.key == "argus" && !keep_argus)
             || (id == "camera" && uninstall && a.owner == "retired");
-        owns && key.is_none_or(|k| k==a.key)
+        owns && key.is_none_or(|k| k == a.key)
     }) {
         if a.key == "argus" && keep_argus {
             continue;
@@ -212,42 +248,53 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
         archive_cleanup(id)?;
     }
     if uninstall {
-        profiles::remove(&root,id)?;
-        launcher(&root,id,true)?;
+        profiles::remove(&root, id)?;
+        launcher(&root, id, true)?;
     }
     Ok(())
 }
 
 pub fn refresh(app: &State, ui: &Hub) {
-    let root=packages::root();
+    let root = packages::root();
     ui.set_data_folder(root.display().to_string().into());
-    let mut groups=Vec::<(Asset,u64)>::new();
+    let mut groups = Vec::<(Asset, u64)>::new();
     for a in index() {
-        let size = match regular(&root,a.path) {
-            Ok(None)=>continue,
-            Ok(Some((_,bytes)))=>bytes,
-            Err(e)=>{
+        let size = match regular(&root, a.path) {
+            Ok(None) => continue,
+            Ok(Some((_, bytes))) => bytes,
+            Err(e) => {
                 ui.set_status(err(e).into());
-                continue
+                continue;
             }
         };
-        if let Some((_,total))=groups.iter_mut().find(|(b,_)| b.key==a.key) {
-            *total+=size;
-        }else{
-            groups.push((*a,size));
+        if let Some((_, total)) = groups.iter_mut().find(|(b, _)| b.key == a.key) {
+            *total += size;
+        } else {
+            groups.push((*a, size));
         }
     }
-    let mut rows=Vec::new();
-    for (a,total) in groups {
-        let owner=CATALOG.iter().find(|m| m.0==a.owner).map_or("Камера",|m|m.1);
-        let title=format!("{} · {}",owner,a.label);
-        let disabled=app.active(a.owner) || app.stopping.contains_key(a.owner) ||
-            (a.key=="argus" && (app.active("history") || app.stopping.contains_key("history")));
-        let amount=if total>=1_048_576 {format!("{:.1} МиБ",total as f64/1_048_576.)}
-            else {format!("{} КиБ",total.div_ceil(1024))};
-        rows.push(StorageRow{
-            key:a.key.into(), title:title.into(), size:amount.into(),
-            blocked:disabled, whole:bundled_program(a.owner),
+    let mut rows = Vec::new();
+    for (a, total) in groups {
+        let owner = CATALOG
+            .iter()
+            .find(|m| m.0 == a.owner)
+            .map_or("Камера", |m| m.1);
+        let title = format!("{} · {}", owner, a.label);
+        let disabled = app.active(a.owner)
+            || app.stopping.contains_key(a.owner)
+            || (a.key == "argus"
+                && (app.active("history") || app.stopping.contains_key("history")));
+        let amount = if total >= 1_048_576 {
+            format!("{:.1} МиБ", total as f64 / 1_048_576.)
+        } else {
+            format!("{} КиБ", total.div_ceil(1024))
+        };
+        rows.push(StorageRow {
+            key: a.key.into(),
+            title: title.into(),
+            size: amount.into(),
+            blocked: disabled,
+            whole: bundled_program(a.owner),
         });
     }
     ui.set_storage_rows(Rc::new(slint::VecModel::from(rows)).into());
@@ -265,7 +312,8 @@ mod tests {
              INSERT INTO prefs_v03 VALUES('timer',0);
              INSERT INTO hotkeys VALUES('timer.key');
              CREATE TRIGGER retry BEFORE DELETE ON hotkeys BEGIN SELECT RAISE(ABORT,'busy');END;",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(recorded(&db, "timer"));
         assert!(forget(&db, "timer").is_err());
         assert!(recorded(&db, "timer"));
@@ -277,50 +325,78 @@ mod tests {
 
     #[test]
     fn manifest_ownership() {
-        let mut paths=std::collections::BTreeSet::new();
-        let mut keys=std::collections::BTreeMap::new();
+        let mut paths = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeMap::new();
         for row in INDEX.lines() {
-            let parts=row.split('\t').collect::<Vec<_>>();
-            assert_eq!(parts.len(),7);
+            let parts = row.split('\t').collect::<Vec<_>>();
+            assert_eq!(parts.len(), 7);
             assert!(parts.iter().all(|p| !p.is_empty()));
-            for p in [parts[3],parts[6]] {
-                assert!(!p.contains(['\\',':']) && p.split('/').all(|c| !matches!(c,""|"."|"..")));
+            for p in [parts[3], parts[6]] {
+                assert!(
+                    !p.contains(['\\', ':']) && p.split('/').all(|c| !matches!(c, "" | "." | ".."))
+                );
             }
         }
         for a in index() {
             assert!(paths.insert(a.path.to_lowercase()));
-            assert!(a.owner=="retired"||CATALOG.iter().any(|m|m.0==a.owner));
-            assert!(a.bytes>0&&a.hash.len()==64&&a.hash.bytes().all(|n|n.is_ascii_hexdigit()));
-            if let Some(prev)=keys.insert(a.key,a.owner) {assert_eq!(prev,a.owner)}
+            assert!(a.owner == "retired" || CATALOG.iter().any(|m| m.0 == a.owner));
+            assert!(
+                a.bytes > 0 && a.hash.len() == 64 && a.hash.bytes().all(|n| n.is_ascii_hexdigit())
+            );
+            if let Some(prev) = keys.insert(a.key, a.owner) {
+                assert_eq!(prev, a.owner)
+            }
         }
-        assert_eq!(extra_size("cat"),12_457_493);
-        assert_eq!(extra_size("wall"),54_989_293);
-        assert_eq!(extra_size("camera"),0);
-        let voice = index().iter().filter(|a| a.owner=="voice").collect::<Vec<_>>();
-        let converter = index().iter().filter(|a| a.owner=="convert").collect::<Vec<_>>();
-        assert_eq!((voice.len(),voice.iter().map(|a|a.bytes).sum::<u64>()),(12,4_223_126_021));
-        assert_eq!((converter.len(),converter.iter().map(|a|a.bytes).sum::<u64>()),(2,110_626_123));
-        assert_eq!(index().iter().filter(|a|a.owner=="retired").count(),14);
+        assert_eq!(extra_size("cat"), 12_457_493);
+        assert_eq!(extra_size("wall"), 54_989_293);
+        assert_eq!(extra_size("camera"), 0);
+        let voice = index()
+            .iter()
+            .filter(|a| a.owner == "voice")
+            .collect::<Vec<_>>();
+        let converter = index()
+            .iter()
+            .filter(|a| a.owner == "convert")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            (voice.len(), voice.iter().map(|a| a.bytes).sum::<u64>()),
+            (12, 4_223_126_021)
+        );
+        assert_eq!(
+            (
+                converter.len(),
+                converter.iter().map(|a| a.bytes).sum::<u64>()
+            ),
+            (2, 110_626_123)
+        );
+        assert_eq!(index().iter().filter(|a| a.owner == "retired").count(), 20);
     }
     #[test]
     fn cleanup_preserves_unknown_and_changed_data() {
-        let home=std::env::temp_dir().join(format!("stools-clean-{}",std::process::id()));
+        let home = std::env::temp_dir().join(format!("stools-clean-{}", std::process::id()));
         fs::create_dir(&home).unwrap();
-        let folder=home.join("camera-models");
+        let folder = home.join("camera-models");
         fs::create_dir(&folder).unwrap();
-        let part=Asset{owner:"retired",key:"test",label:"test",path:"camera-models/a",
-            bytes:3,hash:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",archive:false};
-        let path=folder.join("a");
-        fs::write(home.join("camera.json"),"user").unwrap();
-        fs::write(&path,"xyz").unwrap();
-        assert!(remove_file(&home,part).is_err());
-        assert_eq!(fs::read(&path).unwrap(),b"xyz");
-        assert!(regular(&home,"../other").is_err());
-        fs::write(&path,"abc").unwrap();
-        remove_file(&home,part).unwrap();
-        remove_file(&home,part).unwrap();
+        let part = Asset {
+            owner: "retired",
+            key: "test",
+            label: "test",
+            path: "camera-models/a",
+            bytes: 3,
+            hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            archive: false,
+        };
+        let path = folder.join("a");
+        fs::write(home.join("camera.json"), "user").unwrap();
+        fs::write(&path, "xyz").unwrap();
+        assert!(remove_file(&home, part).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"xyz");
+        assert!(regular(&home, "../other").is_err());
+        fs::write(&path, "abc").unwrap();
+        remove_file(&home, part).unwrap();
+        remove_file(&home, part).unwrap();
         assert!(!path.exists());
-        fs::write(folder.join("user.onnx"),"user").unwrap();
+        fs::write(folder.join("user.onnx"), "user").unwrap();
         retire(&home).unwrap();
         assert!(folder.join("user.onnx").is_file() && home.join("camera.json").is_file());
         assert!(fs::remove_dir_all(&home).is_ok());

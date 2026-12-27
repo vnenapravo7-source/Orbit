@@ -256,7 +256,7 @@ fn executable_hash(path: &Path) -> Result<String, String> {
     if size + 2 > MAX_EXE as u64 || &header != b"MZ" {
         return Err("Повреждён исполняемый файл.".into());
     }
-    Ok(format!("{:x}",hasher.finalize()))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 fn verify(path: &Path, digest: &str) -> Status {
     if executable_hash(path)? != digest {
@@ -296,7 +296,7 @@ pub fn check(cancel: &AtomicBool) -> Result<Option<Update>, String> {
         .lines()
         .find_map(|s| s.strip_suffix("  sTools.exe"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("Нет контрольной суммы полной сборки")?
+        .ok_or("Не найдена контрольная сумма sTools.exe")?
         .to_owned();
     let path = dir.join(format!("sTools-{tag}.part"));
     fetch_verified(&path, &digest, || {
@@ -362,6 +362,7 @@ fn reuses_only_complete_update_matching_current_manifest() {
     let other = format!("{:x}", Sha256::digest(b"not an executable"));
     assert!(fetch_verified(&path, &other, || {
         std::fs::write(&path, b"not an executable").map_err(err)
-    }).is_err());
+    })
+    .is_err());
     std::fs::remove_file(path).unwrap();
 }

@@ -45,3 +45,9 @@ retired	retired	Устаревшие модели	camera-models/skin512.onnx	535
 retired	retired	Устаревшие модели	camera-models/skin_segmenter.onnx	16453469	e5538d87d7de2308b04c55c8927ba7f2e471d9e88975d93a7298252e87eead6e	-
 retired	retired	Устаревшие модели	camera-models/fastdvdnet-5-192.onnx	9930014	1e48fe1deee1f9d0160aee4d3ed98db1d89866ee94c8d2d269de08e9e58c1f03	-
 retired	retired	Устаревшие модели	camera-models/realbasicvsr-3-128.onnx	33672523	c7290f8324e262985697dd0e866471c9dca6b669fe5dcecb1ef1b3f11172d46a	-
+retired	retired	Устаревшие модели	camera-models/gfpgan_1.4.onnx	340299087	accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385	-
+retired	retired	Устаревшие модели	camera-models/intel-raisr-1.5x.bin	104560	38e58df189952a3c39a0b8b40e716bc4607138993700e20f90b81bbea94e060c	-
+retired	retired	Устаревшие модели	camera-models/intel-raisr-2x.bin	418192	4f17a198a594e4680d49bc90c890fdd5d29de829c4b7527929b9bbd5e0403918	-
+retired	retired	Устаревшие модели	camera-models/real_esrgan_x2.onnx	69552244	5be2d62ab3b0357986efb20a19638334c0e7a2a055ccbc52c77063da0482b3bb	-
+retired	retired	Устаревшие модели	camera-models/swin2SR-classical-sr-x2-64.onnx	54428699	6dde3fe2440543ccae7c40d175609f83c18aeaa3d8456745c4329ef97ae744bd	-
+retired	retired	Устаревшие модели	camera-models/swin2SR-lightweight-x2-64.onnx	8078888	c2abbfe0cc8e685b5e11964970f8ebe3d24072e904fd5545a30ac31ec1e110db	-

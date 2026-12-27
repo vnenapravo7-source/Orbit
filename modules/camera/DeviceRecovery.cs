@@ -27,7 +27,7 @@ public sealed partial class VideoInput
         if(!Guid.TryParseExact(category,"B",out guid))return null;
         foreach(string value in new[]{pieces[1],pieces[2]})
         {
-            if(value.Length==0 || value=="." || value=="..")return null;
+            if(value.Length==0 || value=="." || value.Contains(".."))return null;
             foreach(char c in value)if(!(c>='0' && c<='9' || c>='a' && c<='z' ||
                 c>='A' && c<='Z' || "_&+-.".IndexOf(c)>=0))return null;
         }
@@ -80,18 +80,30 @@ partial class Tool
     void LockCamera(bool locked)
     {
         recovering=locked;
-        refresh.Enabled=recovery.Enabled=size.Enabled=rate.Enabled=!locked;
-        start.Enabled=devices.Enabled=!locked && devices.SelectedIndex>=0;
+        bool idle=!locked && session==null;
+        refresh.Enabled=recovery.Enabled=size.Enabled=rate.Enabled=idle;
+        start.Enabled=!locked && devices.SelectedIndex>=0;
+        devices.Enabled=idle && devices.SelectedIndex>=0;
     }
     bool MayResume(int token,string key)
     {
         return token==recoveryToken && !IsDisposed && Visible && WindowState!=FormWindowState.Minimized &&
             session==null && !String.IsNullOrEmpty(key) && key==DeviceId;
     }
-    async void CaptureFailed(string reason,int attempt)
+    void StartCamera(int attempt)
+    {
+        var problem=TryOpenCamera(attempt);
+        if(problem!=null)OpenFailure(problem,attempt);
+    }
+    void OpenFailure(Exception error,int attempt)
+    {
+        string reason="Камера недоступна · 0x"+error.HResult.ToString("X8")+". "+error.Message;
+        CaptureFailed(reason,attempt,session==null && VideoInput.FormatError(error.HResult));
+    }
+    void CaptureFailed(string reason,int attempt,bool rejected=false)
     {
         string key=DeviceId;
-        if(reason!=VideoInput.NoFrames || attempt>=2 || String.IsNullOrEmpty(key) ||
+        if(!rejected && reason!=VideoInput.NoFrames || attempt>=2 || String.IsNullOrEmpty(key) ||
            !Visible || WindowState==FormWindowState.Minimized || hidden || broadcast!=null || SharingVideo)
         {
             InputFailure(reason==VideoInput.NoFrames?
@@ -99,55 +111,80 @@ partial class Tool
             return;
         }
         Disconnect();
-        int token=++recoveryToken;
-        LockCamera(true);
-        State("Нет кадров. Повторяю подключение при "+RetryHeight(CaptureHeight,attempt+1)+"p и 30 к/с…");
-        await Task.Delay(attempt==0?550:1050);
-        if(IsDisposed)return;
-        LockCamera(false);
-        if(MayResume(token,key))StartCamera(attempt+1);
+        State((rejected?"Режим недоступен. ":"Нет кадров. ")+"Повторяю подключение при "+
+            RetryHeight(CaptureHeight,attempt+1)+"p и 30 к/с…");
+        Reconnect(key,attempt+1);
     }
-    async void ReleaseCamera()
+    void ReleaseCamera()
     {
         if(session!=null || !recovery.Visible || recovering || changing)return;
         string key=DeviceId;
-        int index=devices.SelectedIndex;
-        if(index<0 || String.IsNullOrEmpty(key)){RefreshDevices();return;}
+        if(devices.SelectedIndex<0 || String.IsNullOrEmpty(key)){RefreshDevices();return;}
+        Reconnect(key,0);
+    }
+    internal static bool DevicePending(Exception error)
+    {
+        // Device not ready, device busy / in use, or a stale PnP snapshot.
+        // Never repeat elevation or retry access denied or cancelled requests.
+        switch(unchecked((uint)error.HResult))
+        {
+            case 0x80070015:case 0x80070020:case 0x800700aa:
+            case 0x8007048f:case 0x80070490:return true;
+            default:return false;
+        }
+    }
+    async void Reconnect(string key,int attempt)
+    {
+        bool restart=attempt==0;
         int token=++recoveryToken;
         LockCamera(true);
-        State("Перезапуск устройства Windows прервёт видео в других программах. Подтвердите действие в запросе UAC.");
-        bool resume=false;
+        Exception problem=null;
         try
         {
-            await Task.Run(()=>VideoInput.RestartSelected(index,key));
-            if(IsDisposed || token!=recoveryToken)return;
-            State("Windows перезапустила камеру. Жду её подключения…");
-            // Do not open the first available camera if the selected one has
-            // moved to another index or has not yet finished re-enumerating.
-            for(int i=0;i<14;i++)
+            if(restart)
             {
-                await Task.Delay(500);
-                if(IsDisposed || token!=recoveryToken)return;
+                int index=devices.SelectedIndex;
+                State("Перезапуск устройства Windows прервёт видео в других программах. Подтвердите действие в запросе UAC.");
+                await Task.Run(()=>VideoInput.RestartSelected(index,key));
+                if(!MayResume(token,key))return;
+                State("Windows перезапустила камеру. Жду её подключения…");
+            }
+            // Index and even the number of sources can change between tries.
+            // Re-resolve the exact moniker, never another camera of the same model.
+            int probes=0,limit=restart?14:3;
+            for(int i=0;i<limit;i++)
+            {
+                await Task.Delay(i==0 && !restart?(attempt==1?550:1050):500);
+                if(!MayResume(token,key))return;
                 var ids=new System.Collections.Generic.List<string>();
-                var names=await Task.Run(()=>VideoInput.Names(ids));
-                if(IsDisposed || token!=recoveryToken)return;
+                System.Collections.Generic.List<string> names;
+                try {names=await Task.Run(()=>VideoInput.Names(ids));}
+                catch(Exception error)
+                {
+                    if(i+1==limit || !DevicePending(error.GetBaseException()))throw;
+                    continue;
+                }
+                if(!MayResume(token,key))return;
                 int selected=ids.IndexOf(key);
-                if(selected<0)continue;
+                if(selected<0 || selected!=ids.LastIndexOf(key))continue;
                 deviceIds.Clear();deviceIds.AddRange(ids);
                 devices.Set(names,selected);
-                resume=MayResume(token,key);
-                break;
+                if(!MayResume(token,key))return;
+                problem=TryOpenCamera(attempt);
+                if(problem==null)return;
+                if(session!=null || !DevicePending(problem) || ++probes>=3)break;
             }
-            if(!resume)State("Устройство перезапущено. Нажмите «Обновить» и выберите эту же камеру.");
+            if(problem==null)InputFailure("Камера не появилась в Windows. Нажмите «Обновить» и выберите эту же камеру.");
         }
         catch(Exception ex)
         {
             var cause=ex.GetBaseException();
             var win=cause as System.ComponentModel.Win32Exception;
-            if(!IsDisposed)State(win!=null && win.NativeErrorCode==1223?
+            if(MayResume(token,key))InputFailure(win!=null && win.NativeErrorCode==1223?
                 "Перезапуск камеры отменён.":cause.Message);
+            return;
         }
         finally { if(!IsDisposed)LockCamera(false); }
-        if(resume && MayResume(token,key))StartCamera(0);
+        if(problem!=null)OpenFailure(problem,attempt);
     }
 }

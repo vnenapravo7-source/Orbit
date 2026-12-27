@@ -25,7 +25,10 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<(), String> {
     let run = || -> rusqlite::Result<()> {
         let tx = db.unchecked_transaction()?;
         tx.execute("DELETE FROM prefs_v03 WHERE id=?1", [id])?;
-        tx.execute("DELETE FROM hotkeys WHERE action GLOB ?1", [format!("{id}.*")])?;
+        tx.execute(
+            "DELETE FROM hotkeys WHERE action GLOB ?1",
+            [format!("{id}.*")],
+        )?;
         match id {
             "audio" => {
                 tx.execute_batch(
@@ -96,7 +99,10 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
             ("history-alerts.txt", "part"),
             ("history.off", ""),
         ],
-        "cooling" => &[("cooling-settings.json", "new"), ("cooling-presets.json", "new")],
+        "cooling" => &[
+            ("cooling-settings.json", "new"),
+            ("cooling-presets.json", "new"),
+        ],
         "home" => &[
             ("home-favorites.txt", "tmp"),
             ("home-hidden.txt", "tmp"),
@@ -139,7 +145,8 @@ fn hex(name: &str, width: usize) -> bool {
 
 fn guid(name: &str) -> bool {
     // All adapters use Guid.NewGuid().ToString("N") for transient names.
-    hex(name, 32) && name.as_bytes()[12] == b'4'
+    hex(name, 32)
+        && name.as_bytes()[12] == b'4'
         && matches!(name.as_bytes()[16], b'8' | b'9' | b'a' | b'b')
 }
 
@@ -150,7 +157,8 @@ fn staged(name: &str, target: &str, extension: &str) -> bool {
     if extension.is_empty() {
         return guid(rest); // LocalSpeech stages without an extension.
     }
-    rest.split_once('.').is_some_and(|(key, ext)| ext == extension && guid(key))
+    rest.split_once('.')
+        .is_some_and(|(key, ext)| ext == extension && guid(key))
 }
 
 fn pid(s: &str) -> bool {
@@ -187,32 +195,51 @@ fn package(id: &str, version: &str, name: &str) -> Action<'static> {
         // The current launcher is already handled by storage.rs.
         return previous(version, id).map_or(Keep, Digest);
     }
-    if id == "camera" && version == CURRENT &&
-        (base.strip_suffix(".keys").is_some_and(pid)
-         || base.strip_suffix(".keys-new").and_then(|s| s.split_once('.'))
-            .is_some_and(|(child, hub)| pid(child) && pid(hub)))
+    if id == "camera"
+        && version == CURRENT
+        && (base.strip_suffix(".keys").is_some_and(pid)
+            || base
+                .strip_suffix(".keys-new")
+                .and_then(|s| s.split_once('.'))
+                .is_some_and(|(child, hub)| pid(child) && pid(hub)))
     {
         return File;
     }
-    if base == "startup.txt" || base.split_once('.').is_some_and(|(p, ext)| {
-        pid(p) && matches!(ext, "gz" | "part")
-    }) {
+    if base == "startup.txt"
+        || base
+            .split_once('.')
+            .is_some_and(|(p, ext)| pid(p) && matches!(ext, "gz" | "part"))
+    {
         return File;
     }
     Keep
 }
 
 fn speech_file(name: &str) -> bool {
-    matches!(name, "whisper-cli.exe" | "parakeet-cli.exe" | "whisper.dll" |
-        "parakeet.dll" | "ggml.dll" | "ggml-base.dll")
-        || name.strip_prefix("ggml-cpu-").and_then(|s| s.strip_suffix(".dll")).is_some_and(|s| {
-            !s.is_empty() && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    matches!(
+        name,
+        "whisper-cli.exe"
+            | "parakeet-cli.exe"
+            | "whisper.dll"
+            | "parakeet.dll"
+            | "ggml.dll"
+            | "ggml-base.dll"
+    ) || name
+        .strip_prefix("ggml-cpu-")
+        .and_then(|s| s.strip_suffix(".dll"))
+        .is_some_and(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
 }
 
 fn clock(s: &str) -> bool {
-    s.len() == 6 && s.bytes().all(|c| c.is_ascii_digit())
-        && &s[..2] < "24" && &s[2..4] < "60" && &s[4..] < "60"
+    s.len() == 6
+        && s.bytes().all(|c| c.is_ascii_digit())
+        && &s[..2] < "24"
+        && &s[2..4] < "60"
+        && &s[4..] < "60"
 }
 
 fn date(s: &str) -> bool {
@@ -232,25 +259,64 @@ fn date(s: &str) -> bool {
 
 fn hour_file(name: &str) -> bool {
     name.split_once('.').is_some_and(|(stamp, ext)| {
-        matches!(ext, "tsv" | "perf") && stamp.len() == 10
+        matches!(ext, "tsv" | "perf")
+            && stamp.len() == 10
             && stamp.bytes().all(|c| c.is_ascii_digit())
-            && date(&stamp[..8]) && &stamp[8..] < "24"
+            && date(&stamp[..8])
+            && &stamp[8..] < "24"
     })
 }
 
 fn smooth_image(name: &str) -> bool {
     // Smooth 0.6.0 keep_picture: stash/<16 hex>/<localized label> yyyy-MM-dd HHmmss.png
-    let Some((head, ext)) = name.rsplit_once('.') else { return false };
-    let Some((head, time)) = head.rsplit_once(' ') else { return false };
-    let Some((label, day)) = head.rsplit_once(' ') else { return false };
-    matches!(ext, "png" | "tmp") && matches!(label,
-        "Picture" | "Screenshot" | "Obrázek" | "Snímek" | "Bild" | "Imagen" | "Captura" |
-        "Image" | "Capture d'écran" | "Kép" | "Képernyőkép" | "Immagine" | "画像" |
-        "スクリーンショット" | "그림" | "스크린샷" | "Obraz" | "Zrzut ekranu" | "Imagem" |
-        "Captura de tela" | "Изображение" | "Снимок экрана" | "Resim" | "Ekran alıntısı" |
-        "Hình ảnh" | "Chụp màn hình" | "图片" | "截图" | "圖片" | "螢幕截圖")
-        && clock(time) && day.len() == 10 && day.as_bytes()[4] == b'-'
-        && day.as_bytes()[7] == b'-' && date(&day.replace('-', ""))
+    let Some((head, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let Some((head, time)) = head.rsplit_once(' ') else {
+        return false;
+    };
+    let Some((label, day)) = head.rsplit_once(' ') else {
+        return false;
+    };
+    matches!(ext, "png" | "tmp")
+        && matches!(
+            label,
+            "Picture"
+                | "Screenshot"
+                | "Obrázek"
+                | "Snímek"
+                | "Bild"
+                | "Imagen"
+                | "Captura"
+                | "Image"
+                | "Capture d'écran"
+                | "Kép"
+                | "Képernyőkép"
+                | "Immagine"
+                | "画像"
+                | "スクリーンショット"
+                | "그림"
+                | "스크린샷"
+                | "Obraz"
+                | "Zrzut ekranu"
+                | "Imagem"
+                | "Captura de tela"
+                | "Изображение"
+                | "Снимок экрана"
+                | "Resim"
+                | "Ekran alıntısı"
+                | "Hình ảnh"
+                | "Chụp màn hình"
+                | "图片"
+                | "截图"
+                | "圖片"
+                | "螢幕截圖"
+        )
+        && clock(time)
+        && day.len() == 10
+        && day.as_bytes()[4] == b'-'
+        && day.as_bytes()[7] == b'-'
+        && date(&day.replace('-', ""))
 }
 
 fn smooth(dir: &str, name: &str) -> Action<'static> {
@@ -259,19 +325,32 @@ fn smooth(dir: &str, name: &str) -> Action<'static> {
             if matches!(name, "calendars" | "stash") {
                 return Folder;
             }
-            if name == "config.tmp" || name.split_once('.').is_some_and(|(stem, ext)| {
-                matches!(stem, "todos" | "events" | "screen" | "stash" | "timer" | "claude" | "update")
-                    && matches!(ext, "json" | "bad" | "tmp")
-            }) {
+            if name == "config.tmp"
+                || name.split_once('.').is_some_and(|(stem, ext)| {
+                    matches!(
+                        stem,
+                        "todos" | "events" | "screen" | "stash" | "timer" | "claude" | "update"
+                    ) && matches!(ext, "json" | "bad" | "tmp")
+                })
+            {
                 return File;
             }
         }
-        "Smooth/calendars" if name.split_once('.').is_some_and(|(key, ext)| {
-            hex(key, 16) && matches!(ext, "ics" | "tmp")
-        }) => return File,
+        "Smooth/calendars"
+            if name
+                .split_once('.')
+                .is_some_and(|(key, ext)| hex(key, 16) && matches!(ext, "ics" | "tmp")) =>
+        {
+            return File
+        }
         "Smooth/stash" if hex(name, 16) => return Folder,
-        _ if dir.strip_prefix("Smooth/stash/").is_some_and(|s| hex(s, 16))
-            && smooth_image(name) => return File,
+        _ if dir
+            .strip_prefix("Smooth/stash/")
+            .is_some_and(|s| hex(s, 16))
+            && smooth_image(name) =>
+        {
+            return File
+        }
         _ => {}
     }
     Keep
@@ -279,38 +358,71 @@ fn smooth(dir: &str, name: &str) -> Action<'static> {
 
 const CAT: &str = "KuroCat/Profile/kuro-cat-pet";
 const SKINS: [(&str, &str); 3] = [
-    ("Sphynx-Portrait.json", "a5d98453a8d8063f39930f394695c934de5c984376ca09e173474b5b18948b7f"),
-    ("Sphynx-Backup.json", "1a09f0859abb942726255f4419751432fd23641bf8ade00210adc218e56c4398"),
-    ("Sphynx-Upright.json", "2cb67e65c43952f3a4c90251bad6030ebb6a4b4da17e0c4885dac17a36a0ce28"),
+    (
+        "Sphynx-Portrait.json",
+        "a5d98453a8d8063f39930f394695c934de5c984376ca09e173474b5b18948b7f",
+    ),
+    (
+        "Sphynx-Backup.json",
+        "1a09f0859abb942726255f4419751432fd23641bf8ade00210adc218e56c4398",
+    ),
+    (
+        "Sphynx-Upright.json",
+        "2cb67e65c43952f3a4c90251bad6030ebb6a4b4da17e0c4885dac17a36a0ce28",
+    ),
 ];
 
 fn cat_settings(name: &str) -> bool {
-    let Some((stem, ext)) = name.split_once('.') else { return false };
-    if !matches!(stem, "settings" | "cats" | "fishing" | "knitting" | "activity_stats"
-        | "companion_memory" | "aquarium" | "piano_scores" | "piano_history" | "wardrobe") {
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    if !matches!(
+        stem,
+        "settings"
+            | "cats"
+            | "fishing"
+            | "knitting"
+            | "activity_stats"
+            | "companion_memory"
+            | "aquarium"
+            | "piano_scores"
+            | "piano_history"
+            | "wardrobe"
+    ) {
         return false;
     }
     // KuroCat's own fallback copies are read on start if the main JSON is gone.
     matches!(ext, "json" | "json.bak" | "json.tmp" | "tmp")
-        || ext.strip_prefix("json.").and_then(|s| s.strip_suffix(".tmp"))
-            .and_then(|s| s.split_once('.')).is_some_and(|(p, seq)| {
+        || ext
+            .strip_prefix("json.")
+            .and_then(|s| s.strip_suffix(".tmp"))
+            .and_then(|s| s.split_once('.'))
+            .is_some_and(|(p, seq)| {
                 pid(p) && seq.bytes().all(|b| b.is_ascii_digit()) && seq.parse::<u64>().is_ok()
             })
 }
 
 fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
     if dir.is_empty() {
-        let Some(rest) = name.strip_prefix("sphynx-") else { return Keep };
-        let Some((prefix, ext)) = rest.split_once('.') else { return Keep };
-        if !hex(prefix, 16) { return Keep; }
+        let Some(rest) = name.strip_prefix("sphynx-") else {
+            return Keep;
+        };
+        let Some((prefix, ext)) = rest.split_once('.') else {
+            return Keep;
+        };
+        if !hex(prefix, 16) {
+            return Keep;
+        }
         if ext == "json" {
             // The former adapter used the first 8 bytes of the SHA of the actual
             // data for cached wardrobe copies, including user-imported skins.
             return Digest(prefix);
         }
-        if staged(ext, "json", "part") && SKINS.iter().any(|(_, sha)| {
-            sha[..16].eq_ignore_ascii_case(prefix)
-        }) {
+        if staged(ext, "json", "part")
+            && SKINS
+                .iter()
+                .any(|(_, sha)| sha[..16].eq_ignore_ascii_case(prefix))
+        {
             return File;
         }
     }
@@ -319,8 +431,13 @@ fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
     }
     if dir == CAT {
         return match name {
-            "dropin-packs" | "wardrobe-skins" | "wardrobe-accessories" | "wardrobe-thumbs" |
-            "skills" | "dsh-plugin" | "opencode-plugin" => Folder,
+            "dropin-packs"
+            | "wardrobe-skins"
+            | "wardrobe-accessories"
+            | "wardrobe-thumbs"
+            | "skills"
+            | "dsh-plugin"
+            | "opencode-plugin" => Folder,
             "kurocat.wake" | "crash.log" | "privacy.log" | ".first-run-pending" => File,
             _ if cat_settings(name) || staged(name, "settings.json", "new") => File,
             _ => Keep, // including exports/ and unknown user files
@@ -331,22 +448,34 @@ fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
     };
     match folder {
         "dropin-packs" => {
-            let original = name.strip_prefix("sTools-r5-0-")
+            let original = name
+                .strip_prefix("sTools-r5-0-")
                 .or_else(|| name.strip_prefix("sTools-r5-1-"));
             let source = original.unwrap_or(name);
             for (file, sha) in SKINS {
                 if source.strip_suffix(".imported").unwrap_or(source) == file {
                     return Digest(sha);
                 }
-                if original.is_some() && staged(source, file, "new") { return File; }
+                if original.is_some() && staged(source, file, "new") {
+                    return File;
+                }
             }
             Keep
         }
         "wardrobe-skins" | "wardrobe-accessories"
-            if name.ends_with(".json") || name.ends_with(".json.tmp") => File,
+            if name.ends_with(".json") || name.ends_with(".json.tmp") =>
+        {
+            File
+        }
         "wardrobe-thumbs" if name.ends_with(".thumb") || name.ends_with(".thumb.tmp") => File,
-        "dsh-plugin" if matches!(name, "package.json" | "index.js" | "cordis.patch.yml"
-            | "dsh-kurocat.tgz") => File,
+        "dsh-plugin"
+            if matches!(
+                name,
+                "package.json" | "index.js" | "cordis.patch.yml" | "dsh-kurocat.tgz"
+            ) =>
+        {
+            File
+        }
         "opencode-plugin" if name == "kurocat.js" => File,
         "skills" if matches!(name, "installed.json" | "reminders.json") => File,
         "skills" if matches!(name, "packs" | "storage") => Folder,
@@ -357,12 +486,20 @@ fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
 }
 
 fn ffmpeg(name: &str) -> Action<'static> {
-    let Some((nonce, rest)) = name.split_once('.') else { return Keep };
-    if !guid(nonce) { return Keep; }
+    let Some((nonce, rest)) = name.split_once('.') else {
+        return Keep;
+    };
+    if !guid(nonce) {
+        return Keep;
+    }
     if rest == "zip" {
         return Digest("b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd");
     }
-    if staged(rest, "zip", "part") { File } else { Keep }
+    if staged(rest, "zip", "part") {
+        File
+    } else {
+        Keep
+    }
 }
 
 fn ancestor(path: &str, known: &str) -> bool {
@@ -384,16 +521,25 @@ fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
             return Folder;
         }
     }
-    for asset in index().iter().filter(|a| a.owner == id || (id == "camera" && a.owner == "retired")) {
+    for asset in index()
+        .iter()
+        .filter(|a| a.owner == id || (id == "camera" && a.owner == "retired"))
+    {
         // Argus is shared. storage.rs decides its lifetime after checking both owners.
-        if asset.path.starts_with("Argus/") { continue; }
-        if ancestor(path, asset.path) { return Folder; }
+        if asset.path.starts_with("Argus/") {
+            continue;
+        }
+        if ancestor(path, asset.path) {
+            return Folder;
+        }
         let ext = match id {
             "camera" => "download",
             "voice" => "",
             _ => "part",
         };
-        if staged(path, asset.path, ext) { return File; }
+        if staged(path, asset.path, ext) {
+            return File;
+        }
     }
     match (id, dir) {
         ("history", "") if name == "history" => Folder,
@@ -406,8 +552,11 @@ fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
         ("cat", _) => cat(dir, name),
         ("timer", "TaskTimer") if name == ".webview2" => WebView,
         ("voice", "voice-models") if guid(name) => Folder,
-        ("voice", _) if dir.strip_prefix("voice-models/").is_some_and(guid) &&
-            speech_file(name) => File,
+        ("voice", _)
+            if dir.strip_prefix("voice-models/").is_some_and(guid) && speech_file(name) =>
+        {
+            File
+        }
         ("convert", "convert/ffmpeg-9.1") => ffmpeg(name),
         _ => Keep,
     }
@@ -437,8 +586,12 @@ fn open(path: &Path, directory: bool, delete: bool, read: bool) -> io::Result<fs
             },
         };
         let mut access = FILE_READ_ATTRIBUTES.0;
-        if delete { access |= DELETE.0; }
-        if read { access |= FILE_GENERIC_READ.0; }
+        if delete {
+            access |= DELETE.0;
+        }
+        if read {
+            access |= FILE_GENERIC_READ.0;
+        }
         let mut flags = FILE_FLAG_OPEN_REPARSE_POINT.0;
         let mut share = FILE_SHARE_READ.0;
         if directory {
@@ -501,7 +654,11 @@ fn unlink(handle: fs::File, _: &Path, _: bool) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn unlink(_: fs::File, path: &Path, directory: bool) -> io::Result<()> {
-    if directory { fs::remove_dir(path) } else { fs::remove_file(path) }
+    if directory {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -515,21 +672,33 @@ fn file_hash(file: &mut fs::File, len: u64) -> io::Result<String> {
     let mut total = 0;
     loop {
         let n = stream.read(&mut buffer)?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         total += n as u64;
         sha.update(&buffer[..n]);
     }
-    if total != len { return Err(invalid("Размер файла изменился")); }
+    if total != len {
+        return Err(invalid("Размер файла изменился"));
+    }
     Ok(format!("{:x}", sha.finalize()))
 }
 
 fn matches_hash(file: &mut fs::File, expected: &str) -> io::Result<bool> {
     let len = file.metadata()?.len();
-    let max = if expected.len() == 16 { 12_000_000 } else { 119_467_219 };
-    if len == 0 || len > max { return Ok(false); }
+    let max = if expected.len() == 16 {
+        12_000_000
+    } else {
+        119_467_219
+    };
+    if len == 0 || len > max {
+        return Ok(false);
+    }
     let hash = file_hash(file, len)?;
     // Sphynx.Dress turns activateOnImport off when restoring a non-default skin.
-    if expected == SKINS[0].1 && hash == "7ce8b910de9a9ef0f97c60ef998ca4f91a740724a5c9228be63924d35205c634" {
+    if expected == SKINS[0].1
+        && hash == "7ce8b910de9a9ef0f97c60ef998ca4f91a740724a5c9228be63924d35205c634"
+    {
         return Ok(true);
     }
     Ok(matches!(expected.len(), 16 | 64) && hash[..expected.len()].eq_ignore_ascii_case(expected))
@@ -537,12 +706,20 @@ fn matches_hash(file: &mut fs::File, expected: &str) -> io::Result<bool> {
 
 /// Use the same non-renamable handle for hashing and deletion of each package.
 /// Keep every parent directory open until the last filesystem operation.
-pub(super) fn checked(root: &Path, relative: &str, bytes: Option<u64>, digest: &str, erase: bool) -> io::Result<bool> {
+pub(super) fn checked(
+    root: &Path,
+    relative: &str,
+    bytes: Option<u64>,
+    digest: &str,
+    erase: bool,
+) -> io::Result<bool> {
     let mut parents = vec![open(root, true, false, false)?];
     let mut path = root.to_path_buf();
     let mut parts = relative.split('/').peekable();
     while let Some(part) = parts.next() {
-        if !safe_leaf(part) { return Err(invalid("Недопустимый путь компонента")); }
+        if !safe_leaf(part) {
+            return Err(invalid("Недопустимый путь компонента"));
+        }
         path.push(part);
         let last = parts.peek().is_none();
         let mut handle = match open(&path, !last, last && erase, last) {
@@ -556,37 +733,87 @@ pub(super) fn checked(root: &Path, relative: &str, bytes: Option<u64>, digest: &
         let len = handle.metadata()?.len();
         let size_ok = bytes.map_or(len <= 32 * 1024 * 1024, |n| len == n);
         if !size_ok || file_hash(&mut handle, len)? != digest {
-            return Err(invalid(&format!("Файл изменён, поэтому оставлен на диске · {relative}")));
+            return Err(invalid(&format!(
+                "Файл изменён, поэтому оставлен на диске · {relative}"
+            )));
         }
-        if erase { unlink(handle, &path, false)?; }
+        if erase {
+            unlink(handle, &path, false)?;
+        }
         return Ok(true);
     }
     Err(invalid("Не указан файл компонента"))
 }
 
 fn safe_leaf(s: &str) -> bool {
-    let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-    !matches!(stem.as_str(), "AUX" | "NUL" | "CON" | "CONIN$" | "CONOUT$" | "PRN" | "CLOCK$")
-        && !port.is_some_and(|n| matches!(n, "¹" | "²" | "³")
-            || (n.len() == 1 && n.as_bytes()[0].is_ascii_digit()))
-        && !s.is_empty() && !s.ends_with('.') && !s.ends_with(' ')
-        && !s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    !matches!(
+        stem.as_str(),
+        "AUX" | "NUL" | "CON" | "CONIN$" | "CONOUT$" | "PRN" | "CLOCK$"
+    ) && !port.is_some_and(|n| {
+        matches!(n, "¹" | "²" | "³") || (n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    }) && !s.is_empty()
+        && !s.ends_with('.')
+        && !s.ends_with(' ')
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
 }
 
 // Only two explicitly private, module-specific WebView2 profiles. Never recurse
 // into an arbitrary folder named "cache", follow a user path, or delete exports.
 fn webview(name: &str, entry: &fs::DirEntry) -> io::Result<Action<'static>> {
     let lower = name.to_ascii_lowercase();
-    if matches!(lower.as_str(), "exports" | "backups" | "recordings" | "documents" | "downloads")
-        || lower.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext,
-            "pdf" | "doc" | "docx" | "xlsx" | "pptx" | "odt" | "csv" | "tsv" | "zip" | "7z" |
-            "rar" | "mp4" | "mov" | "mkv" | "avi" | "wav" | "mp3" | "strec" | "stcam" |
-            "jpeg" | "jpg" | "heic" | "png" | "bmp" | "gif" | "webp" | "bak"))
-    {
+    if matches!(
+        lower.as_str(),
+        "exports" | "backups" | "recordings" | "documents" | "downloads"
+    ) || lower.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "pdf"
+                | "doc"
+                | "docx"
+                | "xlsx"
+                | "pptx"
+                | "odt"
+                | "csv"
+                | "tsv"
+                | "zip"
+                | "7z"
+                | "rar"
+                | "mp4"
+                | "mov"
+                | "mkv"
+                | "avi"
+                | "wav"
+                | "mp3"
+                | "strec"
+                | "stcam"
+                | "jpeg"
+                | "jpg"
+                | "heic"
+                | "png"
+                | "bmp"
+                | "gif"
+                | "webp"
+                | "bak"
+        )
+    }) {
         return Ok(Keep);
     }
-    Ok(if entry.file_type()?.is_dir() { WebView } else { File })
+    Ok(if entry.file_type()?.is_dir() {
+        WebView
+    } else {
+        File
+    })
 }
 
 struct Sweep<'a> {
@@ -608,29 +835,55 @@ impl Sweep<'_> {
             match fs::symlink_metadata(here.join("tasks-blocks.json")) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
-                Ok(_) => return Err(invalid("Сначала снимите запреты запуска в разделе «Процессы»")),
+                Ok(_) => {
+                    return Err(invalid(
+                        "Сначала снимите запреты запуска в разделе «Процессы»",
+                    ))
+                }
             }
         }
         // Close the enumerator before deleting entries or their parent.
         let mut names = Vec::new();
         for entry in fs::read_dir(here)? {
             let entry = entry?;
-            self.budget = self.budget.checked_sub(1)
+            self.budget = self
+                .budget
+                .checked_sub(1)
                 .ok_or_else(|| invalid("Слишком много объектов в хранилище"))?;
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
-            let action = if private { webview(&name, &entry)? } else { choose(self.id, dir, &name, &rel) };
-            if action == Keep { continue; }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let rel = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            let action = if private {
+                webview(&name, &entry)?
+            } else {
+                choose(self.id, dir, &name, &rel)
+            };
+            if action == Keep {
+                continue;
+            }
             if !safe_leaf(&name) {
                 return Err(invalid("Недопустимое имя файла модуля"));
             }
             names.push(name);
         }
         for name in names {
-            let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+            let rel = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
             let path = here.join(&name);
             let action = if private {
-                if plain(&path)?.is_dir() { WebView } else { File }
+                if plain(&path)?.is_dir() {
+                    WebView
+                } else {
+                    File
+                }
             } else {
                 choose(self.id, dir, &name, &rel)
             };
@@ -639,14 +892,18 @@ impl Sweep<'_> {
                 continue;
             }
             let mut handle = open(&path, false, true, matches!(action, Digest(_)))?;
-            if !self.apply { continue; }
+            if !self.apply {
+                continue;
+            }
             let ok = match action {
                 File => true,
                 EmptyMarker => handle.metadata()?.len() == 0,
                 Digest(hash) => matches_hash(&mut handle, hash)?,
                 _ => false,
             };
-            if ok { unlink(handle, &path, false)?; }
+            if ok {
+                unlink(handle, &path, false)?;
+            }
         }
         if self.apply && depth != 0 && fs::read_dir(here)?.next().transpose()?.is_none() {
             drop(folder);
@@ -671,8 +928,11 @@ pub(super) fn remove(root: &Path, id: &str) -> Result<(), String> {
 
 fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
     check_id(id)?;
-    if !root.is_absolute() || root.parent().is_none()
-        || root.components().any(|p| matches!(p, std::path::Component::ParentDir))
+    if !root.is_absolute()
+        || root.parent().is_none()
+        || root
+            .components()
+            .any(|p| matches!(p, std::path::Component::ParentDir))
     {
         return Err("Недопустимый путь к данным sTools".into());
     }
@@ -685,11 +945,22 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
     // Re-open with the same checks for the mutation pass. WebView2 processes
     // can still hold their profile briefly after the owning module has exited.
     for attempt in 0..=4 {
-        let result = Sweep { id, apply, budget: 120_000 }.visit(root, "", false, 0);
+        let result = Sweep {
+            id,
+            apply,
+            budget: 120_000,
+        }
+        .visit(root, "", false, 0);
         match result {
             Ok(()) => return Ok(()),
-            Err(e) if attempt < 4 && (matches!(e.raw_os_error(), Some(32 | 33))
-                || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => {
+            Err(e)
+                if attempt < 4
+                    && (matches!(e.raw_os_error(), Some(32 | 33))
+                        || matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        )) =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(80 << attempt));
             }
             Err(e) => return Err(format!("Не удалось очистить данные модуля {id}: {e}")),
@@ -702,7 +973,9 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
 // Version names, module names and hashes must all match. No earlier folder
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
-    ("v0.5.2", "\
+    (
+        "v0.5.2",
+        "\
 b11af3803e4f82012a1f3f4d4a9e4aa97408febdd06debd9101fa3437bca69a0  audio.exe
 12eb3a8a862a16ca670109f20e0c09396863c737da982c771cbc4e8af9f75497  battery.exe
 b07359cfe07cdf9124c04201351e14af54f83b1581404b2633c3ca26dbebe3d9  brightness.exe
@@ -723,8 +996,11 @@ b0a6050ffd3350936a29bda571d7f18a08391fa9ae55b2820f1f18e93eeeffab  tasks.exe
 ae1a96d862a0a78c4c10fa96c9a557d8d441f8730d8f553700ccb29162c266c5  timer.exe
 6543f57260e12e0591d698f2d28bce93bd65f3121106bc319af252e403f2b3fd  trace.exe
 94982468d978cc611018a0076c0a734f7e81aa1b52de0312f210e47c42d3b0b0  voice.exe
-809758b0db813db4b512815efb3aa359ce15bd230fd53e1ad99bc599b09913c1  wall.exe"),
-    ("v0.5.1", "\
+809758b0db813db4b512815efb3aa359ce15bd230fd53e1ad99bc599b09913c1  wall.exe",
+    ),
+    (
+        "v0.5.1",
+        "\
 87d3ea51651b1816245cfec88a6b332532f4926276760d64aca9b93b56f47c34  audio.exe
 389f1bba4ec0ef12662ed7da809904983af32b9c93798a3b7c0b5e972ff6d948  battery.exe
 c3f77c47e5945cce0df941e99871f2575ce9fe4631adb7516a978a49407d0178  brightness.exe
@@ -745,8 +1021,11 @@ bbef4a8a1f731c93eb0471beda5ab8d61ee6174e16869e2ee87f18d0ff75513a  layout.exe
 35196fcf447eff97cd383d7936f4b789aef641b7f5bd7a27f22d705848277e92  timer.exe
 3585d0e6751399a2a7810e28304955b8814e05a15a429465f69db118c60212c2  trace.exe
 fff6f7d2685c45764d4d7a3734b14bd61063c42cfef0522870691805512dfe37  voice.exe
-de2b946f8e5953842bfac4c73c922b9730777191f5909f7dfb1942dde76741c3  wall.exe"),
-    ("v0.5.0", "\
+de2b946f8e5953842bfac4c73c922b9730777191f5909f7dfb1942dde76741c3  wall.exe",
+    ),
+    (
+        "v0.5.0",
+        "\
 a05b8e3b0d122c29d573faaaeb8eff5ecfdae672223c57d3fb4c20db0bc194de  audio.exe
 f8e03e2b88cc6d520742bb970c9603bc7a08115575fc5eb1a9cd0259b7bcb79d  battery.exe
 9d3c301e511df3dc14817d08dde63019ba5df3fb10c093e82dc6aa2edca7d4e0  brightness.exe
@@ -767,8 +1046,11 @@ a854ce4f89b1bfd40da2d225c9a8252f1b5cd83ed0e1a339a42aa6106e973885  pets.exe
 39d771c03cfa4089f20bb04ab92e816fefbf06749d0d80d2848f7c5b1994aeac  timer.exe
 52b27a37e1170ea433ab6a346da4f072a5ac0dba284727852bb4335b1846c1aa  trace.exe
 20e761bc822509ded7dd2400941d1a2e70e3e9cd08e45ca04f18e79fae6ff452  voice.exe
-afb2a63d57fe7dcab4ff7695c38601ad6e53102ac720699c3ceb74eb60746445  wall.exe"),
-    ("v0.4.2", "\
+afb2a63d57fe7dcab4ff7695c38601ad6e53102ac720699c3ceb74eb60746445  wall.exe",
+    ),
+    (
+        "v0.4.2",
+        "\
 82b6b43a27c6714aa1029965f73d96329f25ed5b2a06145f20c1f6a47d0d8146  audio.exe
 b34cf7d68c78a03e3a800d5166204c2adf6f24b9285303643b6509ba1027bf05  battery.exe
 bc8b884b650dc6077684704d23398f6f00f7c190a7ffab054dbc9c6c131364aa  brightness.exe
@@ -788,8 +1070,11 @@ d3c497e00679b3dd92f3687a4ef0eb43ac069b666dbe643165ca7d2423786b35  clicker.exe
 0452dbeb881de261cba78028f1bc343b6f60ef220fcb35af040d15e1b9def9ff  tasks.exe
 84e3fb298320eb1008b41652a7c03b042a106fe4b805dafa543635dbaf05854a  trace.exe
 0169dead9eab9798250afea1bf8f34aa733493c27006f82686e2d941e9c6017a  voice.exe
-e41bada6ef14b39172bb4222bd2fe75a1fbb572d32bc49dcadf0596caf564252  wall.exe"),
-    ("v0.4.1", "\
+e41bada6ef14b39172bb4222bd2fe75a1fbb572d32bc49dcadf0596caf564252  wall.exe",
+    ),
+    (
+        "v0.4.1",
+        "\
 d03a929d2977749d856aa05008200dffcad70459b6cb740d552a7f5a3644863e  audio.exe
 625f5d955ffb1752e7618f888e1a5b0e89fb03fbb316cf6a399ccbe3a292ffb0  battery.exe
 864647321781cf9218d9cfaeef51e66037915c82b877fd00b6c277b0e6fff4f4  brightness.exe
@@ -809,8 +1094,11 @@ fb783da501acd95ae262101b63f38adaa0f6552175a2f3ff7c86f30779dc0209  studio.exe
 1d520813fdcdce0c9c4aea121c1bfedda3a0e0f2cb4b6a751c0300a50c7e5926  tasks.exe
 14c1cf3e2f0522bad8b2375995dd77cd917c112ecd0b3e36ff564ac1301cf387  trace.exe
 bc1660ee54663cc96de9094f0d0394984711a67b89518082110a7a4a894129b8  voice.exe
-b0d4a69c275d8ef606b37fba25d50b11eb6d2e35543f0074ff64ce95863a87a7  wall.exe"),
-    ("v0.4.0", "\
+b0d4a69c275d8ef606b37fba25d50b11eb6d2e35543f0074ff64ce95863a87a7  wall.exe",
+    ),
+    (
+        "v0.4.0",
+        "\
 020fc1a8e94af74b554ac75410e1984dc50e79981409b984919b751aaabb6d7c  audio.exe
 eaf40997bffca30dc99f943409ef953caf88fe04d25506d98ebfd9b0ca59ee88  battery.exe
 1f1d5f2d7ffd801030ac3e5ee1fbf1adcca404b9a76024aa980b178cbb7cf9df  brightness.exe
@@ -830,8 +1118,11 @@ a9151b1d34377719cf4d250d48e8e6788fd4994ef873bfeb85688bf66de8dd20  preview.exe
 762981efd4ee941feff2fb0e5f9a3ecdb6a478c21b1edc880b74a22a49dd55ef  tasks.exe
 ceed7cbe436fc491de61bc6152caded45d92b39f3e6e6632461269167f836e68  trace.exe
 a637071f4498e987ceb60ae5253a1eb8e73914c6158b50a8014844c74a7f7929  voice.exe
-577c4e921c30c2f1f23e81907c0439a25dcf5a9f5565ac082e77c805bd4e4101  wall.exe"),
-    ("v0.3.1", "\
+577c4e921c30c2f1f23e81907c0439a25dcf5a9f5565ac082e77c805bd4e4101  wall.exe",
+    ),
+    (
+        "v0.3.1",
+        "\
 7780def5ab475db749d0dad55686ca670be53afa8b10084eb6c0dcb95152b0a1  audio.exe
 563faf92466c28779dcd22c3ad515a3040084bda5f3fbfacd1172fcd73a5d1a6  battery.exe
 f8897cd54001e5887eec5b5c0dfe83a92db9d49cc4463756172b6520b8812c4a  brightness.exe
@@ -848,8 +1139,11 @@ b02d6b3ba6400557ddeb3941eb7dc6519edb6d62420b0b2c8ea92acbe77ba5a5  preview.exe
 95184e4e1ae9b2989797c2ac3837e6086ccc37f7dfb6bfcda90aaf6232514066  tasks.exe
 252c1220397006a53f88c27611e15be5bafe0a9199c8a60e8bfd9e5b1bf2e679  trace.exe
 5843173fe95d8db185d796f03b7bc5c3ec6a7c38517e2de5c6f3959b0b77a54e  voice.exe
-f098d531dbd57e20db3ecc03163aa54d3cfde12f0266d7dcd9cc814c7b8bb0fe  wall.exe"),
-    ("v0.3.0", "\
+f098d531dbd57e20db3ecc03163aa54d3cfde12f0266d7dcd9cc814c7b8bb0fe  wall.exe",
+    ),
+    (
+        "v0.3.0",
+        "\
 56df3baf93fb4c383f51b787885d95a62f1d2f813b4e28c4d95247a48bd7f96f  audio.exe
 f95fa7d3d358f25082b9cff4e98c6cbb90fa136111b332eaebbe5ab864106311  battery.exe
 3da0658b7b0cfe41a54e59daa2055f0431d607ffbe670b010f4d17a6d3ed6eaf  brightness.exe
@@ -866,8 +1160,11 @@ c404d96a5a61af56ccad436f8779eb5f83884a1f5c20ed8ef221d53d8fadc389  preview.exe
 dc613b95bf58e3a97573d555a9efb490efedb720a4b5b1adf5fcdecaea36cdf9  tasks.exe
 c88ca4f2e1e277a27082c79f10f8bc961d17798a47ed0d1e4c29a8e11d342791  trace.exe
 66e1b40a1bfc3a92ddccd3e5940eecbdfabef220468de68cec013702e2b5f958  voice.exe
-ae0f31d4ab7c3a63216ea032c17b245442b50a124cc19c3216b9500b121f1f78  wall.exe"),
-    ("v0.2.0", "\
+ae0f31d4ab7c3a63216ea032c17b245442b50a124cc19c3216b9500b121f1f78  wall.exe",
+    ),
+    (
+        "v0.2.0",
+        "\
 d1d77ed203b750bbc982437a3ad78b8a7f13a1115671abd832f99ca85375abb6  audio.exe
 b3c26b20e8072d2878ceafb87844d6d221f177ea895eba88434028a7d7c3fa28  battery.exe
 95aab3f2058dc2344663fb51a4967a79c2e8a1e2a8cfd7fe336d2bab683f6242  brightness.exe
@@ -884,13 +1181,17 @@ d66efcdcb6d392a138d1010006f4c9639af9e4929028a8c6c996d13fa19d7b17  pets.exe
 c8f2548e0d261f3ee0e1094023ab09f72a39dccfff92cbfd5d7d6bb4f9ef2590  tasks.exe
 743f4f4bde7b40adda02a3144b31354520dc99bcd385fea6bb2cb65da2ba127d  trace.exe
 42cfb703bb76343c9d4dfae82de38e11df3ef947afbc27f554cfce6047f5590a  voice.exe
-d6185dd76f11f26bc4d976e5427552ee4b00fd42c745132ef1b616a995253b16  wall.exe"),
+d6185dd76f11f26bc4d976e5427552ee4b00fd42c745132ef1b616a995253b16  wall.exe",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     struct Scratch(PathBuf);
 
@@ -935,7 +1236,9 @@ mod tests {
         let import = format!("{CAT}/dropin-packs/sTools-r5-1-Sphynx-Portrait.json");
         let aborted = format!("{import}.{NONCE}.new");
         let edited = format!("{import}.imported");
-        for name in [&keys, &staging, &foreign, &settings, &aborted, &edited] { dir.put(name); }
+        for name in [&keys, &staging, &foreign, &settings, &aborted, &edited] {
+            dir.put(name);
+        }
         remove(&dir.0, "camera").unwrap();
         dir.left(&keys, false);
         dir.left(&staging, false);
@@ -945,8 +1248,13 @@ mod tests {
         dir.left(&settings, false);
         dir.left(&aborted, false);
         dir.left(&edited, true);
-        assert_eq!(cat(&format!("{CAT}/dropin-packs"), "sTools-r5-0-Sphynx-Backup.json.imported"),
-            Digest(SKINS[1].1));
+        assert_eq!(
+            cat(
+                &format!("{CAT}/dropin-packs"),
+                "sTools-r5-0-Sphynx-Backup.json.imported"
+            ),
+            Digest(SKINS[1].1)
+        );
     }
 
     #[test]
@@ -963,9 +1271,14 @@ mod tests {
         assert!(checked(&dir.0, name, None, sha, true).is_err());
         dir.left(name, true);
         fs::write(&file, "abc").unwrap();
-        #[cfg(windows)] {
+        #[cfg(windows)]
+        {
             use std::os::windows::fs::OpenOptionsExt;
-            let locked = fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+            let locked = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&file)
+                .unwrap();
             assert!(checked(&dir.0, name, None, sha, true).is_err());
             drop(locked);
         }
@@ -982,25 +1295,46 @@ mod tests {
     fn exact_name_ownership_across_catalog() {
         let dir = Scratch::new();
         let keep = [
-            "Recordings/input.wav", "backups/archive", "restore.pending/camera.json",
-            "screens/shot.png", "studio.strec", "video.mp4", "foreign.db",
-            "voice-models/user.bin", "camera-models/user.onnx", "Smooth/stash/notes.txt",
-            "history/2026133225.tsv", "history/2026122401.csv", "Browser/custom.js",
+            "Recordings/input.wav",
+            "backups/archive",
+            "restore.pending/camera.json",
+            "screens/shot.png",
+            "studio.strec",
+            "video.mp4",
+            "foreign.db",
+            "voice-models/user.bin",
+            "camera-models/user.onnx",
+            "Smooth/stash/notes.txt",
+            "history/2026133225.tsv",
+            "history/2026122401.csv",
+            "Browser/custom.js",
             "FanControl/291/app/Configurations/sTools-user.json",
-            "TaskTimer/.webview2/exports/result.pdf", "AsciiLive/1.7.1/custom.zip",
-            "camera.json.backup", "studio.json.evil.tmp", "sphynx-mine.json",
+            "TaskTimer/.webview2/exports/result.pdf",
+            "AsciiLive/1.7.1/custom.zip",
+            "camera.json.backup",
+            "studio.json.evil.tmp",
+            "sphynx-mine.json",
             "KuroCat/Profile/kuro-cat-pet/dropin-packs/local.json",
             "KuroCat/Profile/kuro-cat-pet/exports/avatar.png",
             "KuroCat/Profile/kuro-cat-pet/dropin-packs/Sphynx-Upright.json.imported",
-            "KuroCat/Profile/notes.txt", "KuroCat/other/settings.json",
-            "sphynx-0123456789ABCDEF.json", "v0.5.2/audio.exe", "v9.9.9/audio.42.part",
-            "v0.5.1/audio.042.part", "v0.5.1/audio.0.gz", "v0.5.1/audio.1.part.zip",
+            "KuroCat/Profile/notes.txt",
+            "KuroCat/other/settings.json",
+            "sphynx-0123456789ABCDEF.json",
+            "v0.5.2/audio.exe",
+            "v9.9.9/audio.42.part",
+            "v0.5.1/audio.042.part",
+            "v0.5.1/audio.0.gz",
+            "v0.5.1/audio.1.part.zip",
         ];
-        for file in keep { dir.put(file); }
+        for file in keep {
+            dir.put(file);
+        }
         for m in hub::core::CATALOG {
             for &(file, ext) in files(m.0) {
                 dir.put(file);
-                if !ext.is_empty() { dir.put(&format!("{file}.{NONCE}.{ext}")); }
+                if !ext.is_empty() {
+                    dir.put(&format!("{file}.{NONCE}.{ext}"));
+                }
             }
         }
         let owned = [
@@ -1008,44 +1342,76 @@ mod tests {
             ("audio", "v0.4.0/audio.42.gz"),
             ("desktop", "Smooth/timer.json"),
             ("desktop", "Smooth/calendars/abcdef1234567890.ics"),
-            ("desktop", "Smooth/stash/abcdef1234567890/Снимок экрана 2024-02-29 102030.png"),
-            ("cat", "KuroCat/Profile/WebView2/EBWebView/Default/GPUCache/data_1"),
+            (
+                "desktop",
+                "Smooth/stash/abcdef1234567890/Снимок экрана 2024-02-29 102030.png",
+            ),
+            (
+                "cat",
+                "KuroCat/Profile/WebView2/EBWebView/Default/GPUCache/data_1",
+            ),
             ("cat", "KuroCat/Profile/kuro-cat-pet/wardrobe.json"),
-            ("cat", "KuroCat/Profile/kuro-cat-pet/wardrobe-skins/test.json"),
+            (
+                "cat",
+                "KuroCat/Profile/kuro-cat-pet/wardrobe-skins/test.json",
+            ),
             ("cat", "KuroCat/Profile/kuro-cat-pet/settings.json.42.0.tmp"),
             ("cat", "sphynx-BA7816BF8F01CFEA.json"), // SHA-256("abc")
-            ("timer", "TaskTimer/.webview2/EBWebView/Default/Local Storage/data"),
+            (
+                "timer",
+                "TaskTimer/.webview2/EBWebView/Default/Local Storage/data",
+            ),
             ("history", "history/2024022907.tsv"),
             ("history", "history/2026122101.perf"),
-            ("voice", "voice-models/0123456789ab4def8123456789abcdef/ggml-cpu-haswell.dll"),
+            (
+                "voice",
+                "voice-models/0123456789ab4def8123456789abcdef/ggml-cpu-haswell.dll",
+            ),
         ];
-        for (_, name) in owned { dir.put(name); }
+        for (_, name) in owned {
+            dir.put(name);
+        }
         for m in hub::core::CATALOG {
             remove(&dir.0, m.0).unwrap();
             remove(&dir.0, m.0).unwrap();
             for &(file, ext) in files(m.0) {
                 dir.left(file, false);
-                if !ext.is_empty() { dir.left(&format!("{file}.{NONCE}.{ext}"), false); }
+                if !ext.is_empty() {
+                    dir.left(&format!("{file}.{NONCE}.{ext}"), false);
+                }
             }
             for &(owner, file) in &owned {
-                if owner == m.0 { dir.left(file, false); }
+                if owner == m.0 {
+                    dir.left(file, false);
+                }
             }
         }
-        for file in keep { dir.left(file, true); }
+        for file in keep {
+            dir.left(file, true);
+        }
     }
 
     #[test]
     fn staging_is_tied_to_the_exact_module_and_asset() {
-        for asset in index().iter().filter(|a| a.owner == "voice" || a.owner == "camera") {
-            let ext = if asset.owner == "voice" { "" } else { ".download" };
+        for asset in index()
+            .iter()
+            .filter(|a| a.owner == "voice" || a.owner == "camera")
+        {
+            let ext = if asset.owner == "voice" {
+                ""
+            } else {
+                ".download"
+            };
             let rel = format!("{}.{NONCE}{ext}", asset.path);
             let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
             assert_eq!(choose(asset.owner, dir, name, &rel), File, "{rel}");
             assert_eq!(choose("preview", dir, name, &rel), Keep, "{rel}");
             assert_eq!(choose(asset.owner, dir, name, &format!("{rel}.user")), Keep);
         }
-        assert_eq!(previous("v0.5.2", "audio"),
-            Some("b11af3803e4f82012a1f3f4d4a9e4aa97408febdd06debd9101fa3437bca69a0"));
+        assert_eq!(
+            previous("v0.5.2", "audio"),
+            Some("b11af3803e4f82012a1f3f4d4a9e4aa97408febdd06debd9101fa3437bca69a0")
+        );
         assert_eq!(package("studio", "v0.5.2", "studio.startup.txt"), File);
         assert!(previous("v0.4.2", "timer").is_none());
         for &(version, data) in RELEASES {
@@ -1083,9 +1449,14 @@ mod tests {
         dir.left(&empty, false);
         dir.left(&full, true);
         dir.left("v0.5.2/preview.startup.txt", false);
-        for name in ["camera.json", "photo.txt", "camera-presets.json", "capture-folder.txt",
-            "v0.5.2/tasks.startup.txt", "tasks-blocks.json"]
-        {
+        for name in [
+            "camera.json",
+            "photo.txt",
+            "camera-presets.json",
+            "capture-folder.txt",
+            "v0.5.2/tasks.startup.txt",
+            "tasks-blocks.json",
+        ] {
             dir.left(name, true);
         }
     }
@@ -1148,7 +1519,14 @@ mod tests {
             forget(&db, id).unwrap();
         }
         assert_eq!(n("settings")?, 3);
-        for table in ["profiles", "preferred", "names", "prefs_v03", "hotkeys", "audio_routing"] {
+        for table in [
+            "profiles",
+            "preferred",
+            "names",
+            "prefs_v03",
+            "hotkeys",
+            "audio_routing",
+        ] {
             assert_eq!(n(table)?, 1, "{table}");
         }
         db.execute_batch("DROP TABLE audio_routing;")?;

@@ -17,10 +17,28 @@ pub fn size(id: &str) -> String {
         .and_then(|(_, n)| n.parse::<u64>().ok())
         .unwrap_or_default();
     let bytes = bytes + crate::storage::extra_size(id);
-    if bytes >= 1048576 {
-        format!("{:.2} МиБ", bytes as f32 / 1048576.)
-    } else {
+    compact_size(bytes)
+}
+
+fn compact_size(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    if bytes < MIB {
         format!("{} КиБ", bytes.div_ceil(1024))
+    } else {
+        let mib = bytes as f64 / MIB as f64;
+        let digits = if mib >= 100.0 {0} else if mib >= 10.0 {1} else {2};
+        format!("{mib:.digits$} МиБ").replace('.', ",")
+    }
+}
+
+#[test]
+fn catalog_sizes_fit_four_columns() {
+    assert_eq!(compact_size(54_989_293), "52,4 МиБ");
+    assert_eq!(compact_size(121_361_804), "116 МиБ");
+    for id in CATALOG {
+        let label=size(id.0);
+        assert!(label.chars().count()<=8,"{label}");
+        assert!(!label.starts_with("0 "));
     }
 }
 fn decompress(packed: &[u8]) -> Result<Vec<u8>, String> {
@@ -258,21 +276,25 @@ pub fn exit_reason(id: &str, status: std::process::ExitStatus) -> String {
         _ => format!("{id} · процесс завершился с кодом 0x{code:08X}."),
     }
 }
-pub fn update_camera_keys(pid:u32, keys:&str)->Result<(),String>{
+pub fn update_camera_keys(pid: u32, keys: &str) -> Result<(), String> {
     use std::io::Write;
-    let path=module("camera").with_extension(format!("{pid}.keys"));
-    let tmp=path.with_extension(format!("{}.keys-new",std::process::id()));
-    let mut out=fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
-    let result=(||->std::io::Result<()>{
+    let path = module("camera").with_extension(format!("{pid}.keys"));
+    let tmp = path.with_extension(format!("{}.keys-new", std::process::id()));
+    let mut out = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| -> std::io::Result<()> {
         out.write_all(keys.as_bytes())?;
         drop(out);
-        fs::rename(&tmp,path)
+        fs::rename(&tmp, path)
     })();
-    if let Err(e)=result {
-        let _=fs::remove_file(tmp);
+    if let Err(e) = result {
+        let _ = fs::remove_file(tmp);
         return Err(e.to_string());
     }
-    signal(pid,"keys")
+    signal(pid, "keys")
 }
 pub fn show(pid: u32) -> Result<(), String> {
     signal(pid, "open")

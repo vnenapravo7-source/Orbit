@@ -66,7 +66,9 @@ impl View {
                 }
                 ui.set_mixer(self.mixer);
                 ui.set_tab(self.tab);
-                if self.page=="settings" && self.tab==3 {crate::storage::refresh(state,ui);}
+                if self.page == "settings" && self.tab == 3 {
+                    crate::storage::refresh(state, ui);
+                }
                 if self.page == "settings" && self.key >= 0 {
                     state.edit_key(ui, "key-edit", self.key)?;
                 }

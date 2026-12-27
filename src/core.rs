@@ -24,7 +24,12 @@ pub const CATALOG: &[Module] = &[
         "Smooth · панель, Пуск и Alt+Tab",
         "Smooth",
     ),
-    Module("cat", "Сфинкс", "KuroCat · пять вариантов 2D и 3D", "KuroCat Sphynx Sphinx"),
+    Module(
+        "cat",
+        "Сфинкс",
+        "KuroCat · пять вариантов 2D и 3D",
+        "KuroCat Sphynx Sphinx",
+    ),
     Module(
         "pets",
         "Codex Pets",

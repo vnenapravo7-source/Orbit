@@ -195,15 +195,15 @@ static class ProTests
                 var frame=(Bitmap)source.Clone();
                 try
                 {
-                    o.Mask=engine.RefineMask(frame,o,null);
-                    if(o.Mask!=null)withMask++;
+                    var currentMask=engine.RefineMask(frame,o,null);
+                    if(currentMask!=null)withMask++;
                     engine.Process(ref frame,o);
                     count++;
                     var q=o.Report.Current;
                     Check(q!=null && q.Failed==0 && q.Paused==0,"live pipeline");
                     if(!q.Face.IsEmpty)withFace++;
                     if(CameraAssets.Has(q.Applied,Effect.VideoMatte) &&
-                        CameraAssets.Has(q.Applied,Effect.Framing) && o.Mask!=null)
+                        CameraAssets.Has(q.Applied,Effect.Framing) && currentMask!=null)
                     {
                         framedPortraits++;
                         Check(FrameProbe.Changed(FrameProbe.Read(frame),FrameProbe.Read(source))>1,"real portrait output");

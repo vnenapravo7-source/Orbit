@@ -50,14 +50,16 @@ fn info(id: &str, path: &str) -> Option<(String, &'static str)> {
 pub fn enrich(screens: &mut [Screen], deadline: Instant) {
     enrich_with(screens, deadline, |id, path| {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
-        let result = info(id,path);
+        let result = info(id, path);
         unsafe { RoUninitialize() };
         result
     });
 }
 
-fn enrich_with<F>(screens:&mut [Screen], deadline:Instant, get:F)
-where F: Fn(&str,&str)->Option<(String,&'static str)> + Send + Sync + 'static {
+fn enrich_with<F>(screens: &mut [Screen], deadline: Instant, get: F)
+where
+    F: Fn(&str, &str) -> Option<(String, &'static str)> + Send + Sync + 'static,
+{
     let unknown = screens
         .iter()
         .enumerate()
@@ -72,20 +74,23 @@ where F: Fn(&str,&str)->Option<(String,&'static str)> + Send + Sync + 'static {
     // An unplugged dock can leave a single WinRT request waiting long after
     // its source disappears. Use distinct jobs with one shared time budget
     // so the remaining screens still get their names and connector types.
-    let workers=unknown.len().min(4);
-    let queue=Arc::new(Mutex::new(unknown));
-    let lookup=Arc::new(get);
+    let workers = unknown.len().min(4);
+    let queue = Arc::new(Mutex::new(unknown));
+    let lookup = Arc::new(get);
     for _ in 0..workers {
-        let tasks=Arc::clone(&queue);
-        let get=Arc::clone(&lookup);
-        let results=tx.clone();
-        if let Err(e)=std::thread::Builder::new().spawn(move||{
-            while Instant::now()<end {
-                let Some((index,id,path))=tasks.lock().ok().and_then(|mut q|q.pop_front()) else {
+        let tasks = Arc::clone(&queue);
+        let get = Arc::clone(&lookup);
+        let results = tx.clone();
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            while Instant::now() < end {
+                let Some((index, id, path)) = tasks.lock().ok().and_then(|mut q| q.pop_front())
+                else {
                     break;
                 };
-                let Some((model,connector))=get(&id,&path) else { continue; };
-                if results.send((index,model,connector)).is_err() {
+                let Some((model, connector)) = get(&id, &path) else {
+                    continue;
+                };
+                if results.send((index, model, connector)).is_err() {
                     break;
                 }
             }
@@ -109,26 +114,43 @@ where F: Fn(&str,&str)->Option<(String,&'static str)> + Send + Sync + 'static {
 
 #[test]
 fn slow_lookup_does_not_hide_other_names_or_change_identities() {
-    let mut monitors=[
-        Screen{id:"missing".into(),..Default::default()},
-        Screen{id:"working".into(),interface:"monitor".into(),..Default::default()},
-        Screen{id:"known".into(),model:"G7c".into(),..Default::default()},
+    let mut monitors = [
+        Screen {
+            id: "missing".into(),
+            ..Default::default()
+        },
+        Screen {
+            id: "working".into(),
+            interface: "monitor".into(),
+            ..Default::default()
+        },
+        Screen {
+            id: "known".into(),
+            model: "G7c".into(),
+            ..Default::default()
+        },
     ];
-    let ready=Arc::new((Mutex::new(false),std::sync::Condvar::new()));
-    let release=Arc::clone(&ready);
-    enrich_with(&mut monitors,Instant::now()+Duration::from_secs(2),move |id,interface|{
-        if id=="missing" {
-            let (flag,signal)=&*release;
-            let _guard=signal.wait_timeout_while(flag.lock().unwrap(),Duration::from_secs(2),|done|!*done).unwrap();
-            return Some(("Old dock".into(),"HDMI"));
-        }
-        (id=="working" && interface=="monitor").then(||("MO34WQC36".into(),"DP"))
-    });
-    *ready.0.lock().unwrap()=true;
+    let ready = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let release = Arc::clone(&ready);
+    enrich_with(
+        &mut monitors,
+        Instant::now() + Duration::from_secs(2),
+        move |id, interface| {
+            if id == "missing" {
+                let (flag, signal) = &*release;
+                let _guard = signal
+                    .wait_timeout_while(flag.lock().unwrap(), Duration::from_secs(2), |done| !*done)
+                    .unwrap();
+                return Some(("Old dock".into(), "HDMI"));
+            }
+            (id == "working" && interface == "monitor").then(|| ("MO34WQC36".into(), "DP"))
+        },
+    );
+    *ready.0.lock().unwrap() = true;
     ready.1.notify_all();
     assert!(monitors[0].model.is_empty());
-    assert_eq!(monitors[1].model,"MO34WQC36");
-    assert_eq!(monitors[1].connector,"DP");
-    assert_eq!(monitors[1].id,"working");
-    assert_eq!(monitors[2].model,"G7c");
+    assert_eq!(monitors[1].model, "MO34WQC36");
+    assert_eq!(monitors[1].connector, "DP");
+    assert_eq!(monitors[1].id, "working");
+    assert_eq!(monitors[2].model, "G7c");
 }

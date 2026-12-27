@@ -50,6 +50,10 @@ partial class Tool
                 check(!group.Body.Visible && group.Height<group.Font.Height*5,"fold "+index);
             }
             ui.SelectTab(0);
+            var mirrorText=TextRenderer.MeasureText(ui.mirror.Text,ui.mirror.Font,Size.Empty,
+                TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            check(mirrorText.Width<=ui.mirror.Width-2*Math.Max(14,ui.mirror.Height/2)-12 &&
+                ui.mirror.Top<ui.zoom.Bottom && ui.zoom.Top<ui.mirror.Bottom,"mirror label and controls fit on one row");
             ui.devices.Set(new[]{"USB Camera"},0);
             ui.start.Enabled=true;
             ui.rate.SelectedIndex=1;
@@ -57,14 +61,14 @@ partial class Tool
             ui.qualityMode.SelectedIndex=1;
             ui.SetEffect(Effect.Lens,true);
             ui.frameSpeed.Value=88;
-            ui.sigma.Value=28;
+            ui.temporal.Value=28;
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1 && File.Exists(ui.ProfileFile),"save named view");
             ui.qualityMode.SelectedIndex=0;
             ui.targetMode.SelectedIndex=3;
             ui.detail.Value=8;
             ui.frameSpeed.Value=14;ui.waitHorns.Value=32;
-            ui.sigma.Value=8;
+            ui.temporal.Value=8;
             ui.SetEffect(Effect.Lens,false);
             // Click the very same menu item that was just saved. Switching
             // through the placeholder first would mask a failed reapply.
@@ -82,7 +86,7 @@ partial class Tool
             check(ui.ResolutionHeight==2160,"preset must keep the manually selected output");
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.frameSpeed.Value==88 && ui.waitHorns.Value==32,"restore framing speed independently of gesture delays");
-            check(ui.sigma.Value==28,"restore temporal strength");
+            check(ui.temporal.Value==28,"restore temporal strength");
             check(ui.items.Count==CameraTable.Features.Length-4,"all effects and four base controls in same inspector");
             check(ui.items.Select(x=>x.Item.Flag).Distinct().Count()==ui.items.Count,"unique switches");
             check(ui.qualityMode.SelectedIndex==0,"priority independent");

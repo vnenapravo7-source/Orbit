@@ -162,6 +162,183 @@ abstract class Orbit : Form
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int key, ref int value, int size);
 
+    [DllImport("shcore.dll")] static extern int SetProcessDpiAwareness(int awareness);
+    internal static void ConfigureDpi()
+    {
+        if (!Windows) return;
+        try
+        {
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        }
+        catch (EntryPointNotFoundException) { } // Windows 10 before 1607
+        // Per-monitor V1 remains available on older Windows 10 builds.
+        int hr = SetProcessDpiAwareness(2);
+        if (hr < 0 && hr != unchecked((int)0x80070005))
+            Console.Error.WriteLine("Масштаб Windows · 0x" + hr.ToString("X8"));
+    }
+
+    // Form creates a HWND for hotkeys and modal owners before OnLoad.
+    // Strip the caption in the initial CREATESTRUCT as well as later style
+    // changes. Acting only in OnLoad leaves a native frame visible briefly.
+    const int WindowStyleIndex = -16, ExtendedStyleIndex = -20;
+    const int PopupStyle = unchecked((int)0x80000000), ChildStyle = 0x40000000;
+    const int Caption = 0x00C00000, Sizing = 0x00040000, SystemMenu = 0x00080000;
+    const int MinBox = 0x00020000, MaxBox = 0x00010000;
+    const int Edges = 0x00000001 | 0x00000100 | 0x00000200 | 0x00020000;
+
+    internal static int FrameStyle(int style, int index, bool resize, bool minimize, bool maximize)
+    {
+        if (index == ExtendedStyleIndex) return style & ~Edges;
+        if (index != WindowStyleIndex || (style & ChildStyle) != 0) return style;
+        style = (style & ~(Caption | Sizing | SystemMenu | MinBox | MaxBox)) | PopupStyle;
+        if (resize)
+        {
+            // Keep native sizing, snap, Alt+Space and taskbar semantics.
+            style |= Sizing | SystemMenu;
+            if (minimize) style |= MinBox;
+            if (maximize) style |= MaxBox;
+        }
+        return style;
+    }
+
+    bool Resizable
+    {
+        get
+        {
+            if (framed) return !fixedSize;
+            return FormBorderStyle == FormBorderStyle.Sizable ||
+                   FormBorderStyle == FormBorderStyle.SizableToolWindow;
+        }
+    }
+
+    int OwnStyle(int style, int index)
+    {
+        return FrameStyle(style, index, Resizable, MinimizeBox, MaximizeBox);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var p = base.CreateParams;
+            if (Windows && TopLevel && !IsMdiChild && (p.Style & ChildStyle) == 0)
+            {
+                p.Style = OwnStyle(p.Style, WindowStyleIndex);
+                p.ExStyle = OwnStyle(p.ExStyle, ExtendedStyleIndex);
+            }
+            return p;
+        }
+    }
+
+    // MMI positions are relative to the monitor, not to the primary
+    // desktop. A frameless maximized window must leave the taskbar usable.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Limits
+    {
+        public Point Reserved, MaxSize, MaxPosition, MinTrack, MaxTrack;
+    }
+
+    internal static Rectangle WorkBounds(Rectangle monitor, Rectangle work)
+    {
+        return new Rectangle(work.Left - monitor.Left, work.Top - monitor.Top,
+            work.Width, work.Height);
+    }
+
+    void ConstrainMaximum(IntPtr window, IntPtr data)
+    {
+        if (!MaximizedBounds.IsEmpty) return;
+        var screen = Screen.FromHandle(window);
+        var bounds = WorkBounds(screen.Bounds, screen.WorkingArea);
+        if (bounds.Width < 1 || bounds.Height < 1) return;
+        var limits = (Limits)Marshal.PtrToStructure(data, typeof(Limits));
+        limits.MaxPosition = bounds.Location;
+        limits.MaxSize = new Point(
+            MaximumSize.Width > 0 ? Math.Min(MaximumSize.Width, bounds.Width) : bounds.Width,
+            MaximumSize.Height > 0 ? Math.Min(MaximumSize.Height, bounds.Height) : bounds.Height);
+        limits.MinTrack = new Point(Math.Min(limits.MinTrack.X, limits.MaxSize.X),
+            Math.Min(limits.MinTrack.Y, limits.MaxSize.Y));
+        Marshal.StructureToPtr(limits, data, false);
+    }
+
+    internal static int HitEdge(Point p, Size size, int dpi)
+    {
+        int grip = Math.Max(4, dpi / 16);
+        bool l = p.X < grip, r = p.X >= size.Width - grip;
+        bool t = p.Y < grip, b = p.Y >= size.Height - grip;
+        return t ? (l ? 13 : r ? 14 : 12) : b ? (l ? 16 : r ? 17 : 15) : l ? 10 : r ? 11 : 0;
+    }
+
+    bool HandleFrame(ref Message m)
+    {
+        if (!Windows || !TopLevel || IsMdiChild) return false;
+        switch (m.Msg)
+        {
+            case 0x007C: // WM_STYLECHANGING, STYLESTRUCT contains two DWORDs
+                if (m.LParam != IntPtr.Zero)
+                {
+                    int index = unchecked((int)m.WParam.ToInt64());
+                    int style = Marshal.ReadInt32(m.LParam, 4);
+                    int next = OwnStyle(style, index);
+                    if (next != style) Marshal.WriteInt32(m.LParam, 4, next);
+                }
+                return false;
+            case 0x0083: // WM_NCCALCSIZE
+            case 0x0085: // WM_NCPAINT
+                m.Result = IntPtr.Zero;
+                return true;
+            case 0x0086: // WM_NCACTIVATE. Retain activation but skip non-client painting.
+                if (WindowState != FormWindowState.Minimized)
+                {
+                    var previous = m.LParam;
+                    m.LParam = new IntPtr(-1);
+                    try { base.WndProc(ref m); }
+                    finally { m.LParam = previous; }
+                    return true;
+                }
+                return false;
+            case 0x0024: // WM_GETMINMAXINFO
+                if (framed && !fixedSize && m.LParam != IntPtr.Zero)
+                {
+                    base.WndProc(ref m);
+                    ConstrainMaximum(m.HWnd, m.LParam);
+                    return true;
+                }
+                return false;
+            case 0x0084: // WM_NCHITTEST
+                if (!framed) return false;
+                int edge = !fixedSize && WindowState == FormWindowState.Normal
+                    ? HitEdge(PointToClient(new Point(unchecked((int)m.LParam.ToInt64()))), ClientSize, windowDpi)
+                    : 0;
+                m.Result = (IntPtr)(edge == 0 ? 1 : edge); // HTCLIENT, or a resize edge
+                return true;
+        }
+        return false;
+    }
+
+    static readonly TextFormatFlags CaptionFlags =
+        TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter |
+        TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
+
+    // One GDI font for a given physical pixel size. A change of focus or
+    // visibility must never switch units from points to pixels and back.
+    readonly System.Collections.Generic.Dictionary<int, Font> faces =
+        new System.Collections.Generic.Dictionary<int, Font>();
+    internal static int TextPixels(int dpi)
+    {
+        return Math.Max(10, (14 * dpi + 48) / 96);
+    }
+    Font Face(int dpi)
+    {
+        int pixels = TextPixels(dpi);
+        Font font;
+        if (!faces.TryGetValue(pixels, out font))
+        {
+            font = new Font("Segoe UI", pixels, FontStyle.Regular, GraphicsUnit.Pixel, 1);
+            faces.Add(pixels, font);
+        }
+        return font;
+    }
+
     sealed class SoftButton : Button
     {
         bool over, down;
@@ -169,6 +346,7 @@ abstract class Orbit : Form
         {
             DoubleBuffered = true;
             UseMnemonic = false;
+            UseCompatibleTextRendering = false;
             Cursor = Cursors.Hand;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
@@ -212,50 +390,162 @@ abstract class Orbit : Form
                 if (Focused && ShowFocusCues) using (var pen = new Pen(Accent, edge)) g.DrawPath(pen,path);
             }
             TextRenderer.DrawText(g,Text,Font,ClientRectangle, Enabled ? (over ? Accent : Ink) : Muted,
-                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.HorizontalCenter |
-                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                CaptionFlags | TextFormatFlags.HorizontalCenter);
         }
     }
+    sealed class CaptionBar : Panel
+    {
+        internal CaptionBar()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick |
+                ControlStyles.ResizeRedraw, true);
+            Dock = DockStyle.Top;
+            Height = 46;
+            BackColor = Surface;
+            AccessibleRole = AccessibleRole.TitleBar;
+        }
+    }
+
+    enum CaptionCommand { Minimize, Maximize, Close }
     sealed class TitleAction : Button
     {
-        readonly bool close;
-        bool hover;
-        internal TitleAction(bool exit)
+        readonly CaptionCommand command;
+        bool hover, restore;
+        internal TitleAction(CaptionCommand action)
         {
-            close = exit;
-            AccessibleName = exit ? "Закрыть" : "Свернуть";
+            command = action;
+            AccessibleName = action == CaptionCommand.Close ? "Закрыть" :
+                action == CaptionCommand.Maximize ? "Развернуть" : "Свернуть";
+            AccessibleRole = AccessibleRole.PushButton;
+            DoubleBuffered = true;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
-            TabStop = false;
+            UseCompatibleTextRendering = false;
             Dock = DockStyle.Right;
             Width = 42;
             Cursor = Cursors.Hand;
+        }
+        internal void Restoring(bool value)
+        {
+            if (restore == value) return;
+            restore = value;
+            AccessibleName = value ? "Восстановить" : "Развернуть";
+            Invalidate();
         }
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(BackColor);
+            bool high = SystemInformation.HighContrast;
+            bool close = command == CaptionCommand.Close;
+            Color background = high ? SystemColors.Control : BackColor;
+            Color symbol = high ? SystemColors.ControlText : Ink;
+            g.Clear(background);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             int x = Width / 2, y = Height / 2, r = Math.Max(4, Width / 8);
-            if (hover) using (var fill = new SolidBrush(close ? Color.FromArgb(205,55,33) : Field))
-                g.FillEllipse(fill,x - 3*r,y - 3*r,6*r,6*r);
-            using (var pen = new Pen(hover && close ? Color.White : Ink, Math.Max(1.5f, Width / 25f)))
+            if (hover)
+            {
+                background = high ? SystemColors.Highlight : close ? Color.FromArgb(205,55,33) : Field;
+                symbol = high ? SystemColors.HighlightText : close ? Color.White : Ink;
+                using (var fill = new SolidBrush(background)) g.FillEllipse(fill,x-3*r,y-3*r,6*r,6*r);
+            }
+            using (var pen = new Pen(symbol, Math.Max(1.5f, Width / 25f)))
             {
                 if (close)
                 {
                     g.DrawLine(pen,x-r,y-r,x+r,y+r);
                     g.DrawLine(pen,x-r,y+r,x+r,y-r);
                 }
+                else if (command == CaptionCommand.Maximize)
+                {
+                    int d = restore ? Math.Max(2, r/2) : 0;
+                    if (restore) g.DrawRectangle(pen,x-r+d,y-r,2*r-d,2*r-d);
+                    var box = new Rectangle(x-r,y-r+d,2*r-d,2*r-d);
+                    if (restore) using (var fill = new SolidBrush(background)) g.FillRectangle(fill,box);
+                    g.DrawRectangle(pen,box);
+                }
                 else g.DrawLine(pen,x-r,y,x+r,y);
             }
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(ClientRectangle,-3,-3),symbol,background);
         }
     }
-    bool framed, fixedSize;
+
+    bool framed, fixedSize, preparing, changingDpi, restoreMaximized;
+    CaptionBar title;
+    TitleAction maximize;
     int windowDpi = 96;
     Size roundedSize;
     int roundedDpi;
+
+    void ToggleMaximized()
+    {
+        if (fixedSize || !MaximizeBox) return;
+        WindowState = WindowState == FormWindowState.Maximized
+            ? FormWindowState.Normal : FormWindowState.Maximized;
+    }
+
+    void AddTitle()
+    {
+        title = new CaptionBar { AccessibleName = Text };
+        var close = new TitleAction(CaptionCommand.Close);
+        close.Click += delegate { Close(); };
+        if (!fixedSize && MinimizeBox)
+        {
+            var minimize = new TitleAction(CaptionCommand.Minimize);
+            minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
+            title.Controls.Add(minimize);
+        }
+        if (!fixedSize && MaximizeBox)
+        {
+            maximize = new TitleAction(CaptionCommand.Maximize);
+            maximize.Click += delegate { ToggleMaximized(); };
+            title.Controls.Add(maximize);
+        }
+        title.Controls.Add(close);
+        title.MouseDown += delegate(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (e.Clicks >= 2) { ToggleMaximized(); return; }
+            if (!Windows) return;
+            Point point = title.PointToScreen(e.Location);
+            int packed = unchecked((point.X & 0xFFFF) | (point.Y << 16));
+            ReleaseCapture();
+            SendMessage(Handle, 0x00A1, (IntPtr)2, (IntPtr)packed); // WM_NCLBUTTONDOWN, HTCAPTION
+        };
+        title.Paint += delegate(object sender, PaintEventArgs e)
+        {
+            int inset = Math.Max(4, title.Height / 5);
+            int right = title.Width;
+            foreach (Control button in title.Controls) right -= button.Width;
+            bool high = SystemInformation.HighContrast;
+            var g = e.Graphics;
+            g.Clear(high ? SystemColors.Control : BackColor);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var fill = new SolidBrush(high ? SystemColors.ControlText : Accent))
+                g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
+            const string prefix = "sTools · ";
+            string label = Text.StartsWith(prefix, StringComparison.Ordinal) ? Text.Substring(prefix.Length) : Text;
+            var bounds = new Rectangle(3*inset,0,Math.Max(0,right - 4*inset),title.Height);
+            if (bounds.Width != 0)
+                TextRenderer.DrawText(g,label,Font,bounds,high ? SystemColors.ControlText : Ink,CaptionFlags);
+        };
+        TextChanged += delegate { title.AccessibleName = Text; title.Invalidate(); };
+        Controls.Add(title);
+    }
+
+    void FrameResized(object sender, EventArgs e)
+    {
+        if (WindowState != FormWindowState.Minimized)
+        {
+            restoreMaximized = WindowState == FormWindowState.Maximized;
+            if (maximize != null) maximize.Restoring(restoreMaximized);
+        }
+        UpdateCorners();
+    }
+
     protected System.Drawing.Drawing2D.GraphicsPath WindowOutline(float inset)
     {
         float x=ClientSize.Width-inset, y=ClientSize.Height-inset;
@@ -271,7 +561,7 @@ abstract class Orbit : Form
         base.OnPaint(e);
         // A popup can have exactly the same background as its parent, and
         // borderless windows are not guaranteed a shadow by the compositor.
-        if(!framed || !fixedSize || WindowState!=FormWindowState.Normal ||
+        if(!framed || (!fixedSize && !SystemInformation.HighContrast) || WindowState!=FormWindowState.Normal ||
            ClientSize.Width<32 || ClientSize.Height<32) return;
         float line=Math.Max(1f,windowDpi/96f);
         var edge=SystemInformation.HighContrast ? SystemColors.WindowText :
@@ -286,7 +576,7 @@ abstract class Orbit : Form
     }
     void UpdateCorners()
     {
-        if(!framed || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
+        if(!framed || preparing || changingDpi || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
         if(WindowState==FormWindowState.Maximized)
         {
             roundedSize=Size.Empty;
@@ -302,6 +592,10 @@ abstract class Orbit : Form
     {
         if (!Windows) return;
         int round = 2, dark = Dark ? 1 : 0;
+        // Windows 11 can add a one-pixel accent border to a borderless
+        // resize frame. Older DWM versions ignore unsupported attributes.
+        int border = SystemInformation.HighContrast ? -1 : -2;
+        DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
         DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
         // Borderless forms may not receive DWM rounding in remote sessions.
@@ -313,15 +607,17 @@ abstract class Orbit : Form
         {
             if (c is TextBoxBase || c is ListControl || c is TreeView || c is ListView || c is NumericUpDown)
             {
-                c.BackColor = Field;
-                c.ForeColor = Ink;
+                c.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Field;
+                c.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Ink;
             }
             if (c is Label)
             {
                 var label=(Label)c;
                 label.UseMnemonic=false;
+                if (!(label is LinkLabel)) label.UseCompatibleTextRendering=false;
                 if (!label.AutoSize) label.AutoEllipsis=true;
             }
+            if (c is ButtonBase) ((ButtonBase)c).UseCompatibleTextRendering=false;
             if (c is ListView) ((ListView)c).BorderStyle=BorderStyle.None;
             if (c is TreeView) ((TreeView)c).BorderStyle = BorderStyle.None;
             if (c is ListBox) ((ListBox)c).BorderStyle = BorderStyle.None;
@@ -332,91 +628,133 @@ abstract class Orbit : Form
             if (c is Panel || c is GroupBox) Style(c);
         }
     }
+    int HandleDpi(IntPtr window)
+    {
+        if (!Windows || window == IntPtr.Zero) return windowDpi;
+        try
+        {
+            uint dpi = GetDpiForWindow(window);
+            if (dpi >= 72 && dpi <= 768) return (int)dpi;
+        }
+        catch (EntryPointNotFoundException) { } // Windows 10 before 1607
+        using (var g = Graphics.FromHwnd(window)) return (int)Math.Round(g.DpiX);
+    }
+
     void PrepareWindow()
     {
         // Explicit borderless forms own their geometry and input (desktop, mascots, capture).
-        if (framed || FormBorderStyle == FormBorderStyle.None || Controls.Count == 0) return;
-        framed = true;
-        fixedSize = FormBorderStyle == FormBorderStyle.FixedToolWindow;
-        SizeChanged+=delegate{UpdateCorners();};
+        if (framed || preparing || !TopLevel || IsMdiChild ||
+            FormBorderStyle == FormBorderStyle.None || Controls.Count == 0) return;
+        preparing = true;
+        fixedSize = !Resizable;
         var size = fixedSize ? ClientSize : Size;
+        framed = true;
         SuspendLayout();
-        AutoScaleMode = AutoScaleMode.None;
-        FormBorderStyle = FormBorderStyle.None;
-        DoubleBuffered = true;
-        Font = new Font("Segoe UI", 14, GraphicsUnit.Pixel);
-        Style(this);
-        var title = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Surface };
-        var close = new TitleAction(true);
-        var minimize = new TitleAction(false);
-        close.Click += delegate { Close(); };
-        minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
-        if (!fixedSize) title.Controls.Add(minimize);
-        else minimize.Dispose();
-        title.Controls.Add(close);
-        title.MouseDown += (s,e) => {
-            if (!Windows || e.Button != MouseButtons.Left) return;
-            ReleaseCapture();
-            SendMessage(Handle, 0x112, (IntPtr)0xF012, IntPtr.Zero);
-        };
-        title.Paint += (s,e) => {
-            int inset = Math.Max(4, title.Height / 5);
-            int right = title.Width - close.Width - (fixedSize ? 0 : minimize.Width);
-            var g = e.Graphics;
-            g.Clear(BackColor);
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using (var fill = new SolidBrush(Accent)) g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
-            string label = Text.StartsWith("sTools · ") ? Text.Substring(9) : Text;
-            var bounds = new Rectangle(3*inset,0,Math.Max(0,right - 4*inset),title.Height);
-            TextRenderer.DrawText(g,label,Font,bounds,Ink,TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
-                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        };
-        TextChanged += delegate { title.Invalidate(); };
-        Controls.Add(title);
-        if (!fixedSize)
+        try
         {
-            Padding = new Padding(Math.Max(12,Padding.Left),4,Math.Max(12,Padding.Right),Math.Max(12,Padding.Bottom));
-            if (MinimumSize.IsEmpty) MinimumSize = new Size(480, 300);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            SizeGripStyle = SizeGripStyle.Hide;
+            DoubleBuffered = true;
+            Style(this);
+            AddTitle();
+            if (!fixedSize)
+            {
+                Padding = new Padding(Math.Max(12,Padding.Left),6,Math.Max(12,Padding.Right),Math.Max(12,Padding.Bottom));
+                if (MinimumSize.IsEmpty) MinimumSize = new Size(480, 300);
+            }
+            else
+            {
+                int space = Math.Max(0,3-Padding.Top);
+                Padding = new Padding(Padding.Left,Padding.Top+space,Padding.Right,Padding.Bottom);
+                size.Height += space;
+            }
+            // WM_NCCALCSIZE makes the whole HWND client space. Setting
+            // ClientSize here would reserve a second invisible resize border.
+            Size = new Size(size.Width, size.Height + (fixedSize ? title.Height : 18));
+            if (Windows)
+            {
+                SetDpi(HandleDpi(Handle), Rectangle.Empty);
+            }
+            if (StartPosition == FormStartPosition.CenterScreen)
+            {
+                var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                StartPosition = FormStartPosition.Manual;
+                Size = new Size(Math.Min(area.Width,Width),Math.Min(area.Height,Height));
+                Location = new Point(area.Left + (area.Width-Width)/2,area.Top + (area.Height-Height)/2);
+            }
         }
-        if(fixedSize)
+        finally
         {
-            int space=Math.Max(0,3-Padding.Top);
-            Padding=new Padding(Padding.Left,Padding.Top+space,Padding.Right,Padding.Bottom);
-            size.Height+=space;
+            preparing = false;
+            ResumeLayout(true);
         }
-        ClientSize = new Size(size.Width, size.Height + (fixedSize ? title.Height : 18));
-        if (Windows && IsHandleCreated)
-        {
-            RoundWindow();
-            SetDpi((int)GetDpiForWindow(Handle));
-        }
-        ResumeLayout(true);
-        if (StartPosition == FormStartPosition.CenterScreen)
-        {
-            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-            Size = new Size(Math.Min(area.Width,Width),Math.Min(area.Height,Height));
-            Location = new Point(area.Left + (area.Width-Width)/2,area.Top + (area.Height-Height)/2);
-            StartPosition = FormStartPosition.Manual;
-        }
+        Resize += FrameResized;
+        FrameResized(this, EventArgs.Empty);
+        if (Windows && IsHandleCreated) RoundWindow();
     }
-    void SetDpi(int dpi)
+
+    void SetDpi(int dpi, Rectangle suggested)
     {
-        if (dpi < 72 || dpi > 768 || dpi == windowDpi) return;
-        float factor = dpi / (float)windowDpi;
-        windowDpi = dpi;
-        Scale(new SizeF(factor,factor));
-        Font = new Font("Segoe UI", 14f * dpi / 96f, GraphicsUnit.Pixel);
+        if (dpi < 72 || dpi > 768 || changingDpi) return;
+        if (dpi == windowDpi && suggested.IsEmpty) return;
+        changingDpi = true;
+        SuspendLayout();
+        try
+        {
+            if (dpi != windowDpi)
+            {
+                float factor = dpi / (float)windowDpi;
+                windowDpi = dpi;
+                if (suggested.IsEmpty && WindowState == FormWindowState.Normal)
+                    suggested = new Rectangle(Location, new Size(
+                        (int)Math.Round(Width * factor), (int)Math.Round(Height * factor)));
+                Scale(new SizeF(factor,factor));
+                Font = Face(dpi);
+                // Keep the text baseline and button hit targets independent
+                // of the number of movements between differently scaled screens.
+                if (title != null)
+                {
+                    title.Height = (46 * dpi + 48) / 96;
+                    foreach (Control button in title.Controls) button.Width = (42 * dpi + 48) / 96;
+                }
+            }
+            if (!suggested.IsEmpty && WindowState == FormWindowState.Normal) Bounds = suggested;
+        }
+        finally
+        {
+            changingDpi = false;
+            ResumeLayout(true);
+        }
+        UpdateCorners();
+        if (title != null) title.Invalidate();
     }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        // Show(), ShowDialog() and Visible=true must prepare the same frame
+        // before any content is visible, including after a hidden startup.
+        if (value && !IsDisposed && !Disposing) PrepareWindow();
+        base.SetVisibleCore(value);
+    }
+
     protected override void OnLoad(EventArgs e)
     {
         PrepareWindow();
         base.OnLoad(e);
     }
+
     protected Orbit()
     {
+        AutoScaleMode = AutoScaleMode.None;
         BackColor = Surface;
         ForeColor = Ink;
-        Font = new Font("Segoe UI", 10.5f);
+        Font = Face(96);
+        Disposed += delegate
+        {
+            foreach (var face in faces.Values) face.Dispose();
+            faces.Clear();
+        };
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(660, 460);
         Directory.CreateDirectory(Root);
@@ -440,8 +778,10 @@ abstract class Orbit : Form
     protected void Reveal()
     {
         PrepareWindow();
-        Show();
-        WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = restoreMaximized && !fixedSize && MaximizeBox
+                ? FormWindowState.Maximized : FormWindowState.Normal;
+        if (!Visible) Show();
         Activate();
         if (Environment.OSVersion.Platform == PlatformID.Win32NT)
             SetForegroundWindow(Handle);
@@ -544,7 +884,12 @@ abstract class Orbit : Form
     protected void Hotkey(Keys key, Action action)
     {
         if (EffectiveKey(key) == Keys.None) return;
+#if CAMERA
+        // Disabling an action must not move another action to its WM_HOTKEY id.
+        int id = (int)key;
+#else
         int id = actions.Count + 1;
+#endif
         actions.Add(id, action);
         hotkeys.Add(id, key);
         if (IsHandleCreated) Register(id, key);
@@ -562,7 +907,11 @@ abstract class Orbit : Form
     {
         base.OnHandleCreated(e);
         foreach (var entry in hotkeys) Register(entry.Key, entry.Value);
-        if (framed) RoundWindow();
+        if (Windows && TopLevel && !IsMdiChild)
+        {
+            if (framed && !preparing) SetDpi(HandleDpi(Handle), Rectangle.Empty);
+            if (framed || FormBorderStyle != FormBorderStyle.None) RoundWindow();
+        }
     }
     protected override void OnHandleDestroyed(EventArgs e)
     {
@@ -572,26 +921,26 @@ abstract class Orbit : Form
     }
     protected override void WndProc(ref Message m)
     {
+        if (HandleFrame(ref m)) return;
         if (framed && m.Msg == 0x02E0 && m.LParam != IntPtr.Zero)
         {
-            int dpi = m.WParam.ToInt32() & 65535;
+            int dpi = unchecked((int)m.WParam.ToInt64()) & 65535;
             var bounds = (NativeRect)Marshal.PtrToStructure(m.LParam, typeof(NativeRect));
-            SetDpi(dpi);
-            Bounds = Rectangle.FromLTRB(bounds.left,bounds.top,bounds.right,bounds.bottom);
+            SetDpi(dpi, Rectangle.FromLTRB(bounds.left,bounds.top,bounds.right,bounds.bottom));
+            m.Result = IntPtr.Zero;
             return;
-        }
-        if (framed && !fixedSize && m.Msg == 0x84 && WindowState == FormWindowState.Normal)
-        {
-            var point = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
-            int grip = Math.Max(4,windowDpi / 16);
-            bool l = point.X < grip, r = point.X >= Width - grip;
-            bool t = point.Y < grip, b = point.Y >= Height - grip;
-            int edge = t ? (l ? 13 : r ? 14 : 12) : b ? (l ? 16 : r ? 17 : 15) : l ? 10 : r ? 11 : 0;
-            if (edge != 0) { m.Result = (IntPtr)edge; return; }
         }
         Action fn;
         if (m.Msg == 0x312 && actions.TryGetValue(m.WParam.ToInt32(), out fn))
         {
+#if CAMERA
+            // A queued key can arrive after the live binding was changed.
+            Keys action;
+            int data = unchecked((int)m.LParam.ToInt64());
+            if (!hotkeys.TryGetValue(m.WParam.ToInt32(), out action) ||
+                ((data >> 16) & 65535) != (int)EffectiveKey(action) ||
+                (uint)(data & 15) != EffectiveModifiers(action)) return;
+#endif
             try
             {
                 fn();
@@ -610,8 +959,7 @@ abstract class Orbit : Form
     {
         try
         {
-            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-                SetProcessDpiAwarenessContext(new IntPtr(-4));
+            ConfigureDpi();
             // .NET Framework executables without an app.config may default to
             // SSL3/TLS1.0, which GitHub rejects. Defer protocol choice to Windows.
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
@@ -641,6 +989,7 @@ abstract class Orbit : Form
 #endif
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
             if (Tool.RunDecoder(args)) return Environment.ExitCode;
 #endif

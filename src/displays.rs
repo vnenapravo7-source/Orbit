@@ -6,17 +6,21 @@ use windows::Win32::{
     UI::{HiDpi::*, WindowsAndMessaging::GetCursorPos},
 };
 
-fn identity(key:&str)->&str {
-    key.strip_prefix("shade:").and_then(|v|v.split_once('|'))
-        .and_then(|(_,id)|id.starts_with("ddc:").then_some(id)).unwrap_or(key)
+fn identity(key: &str) -> &str {
+    key.strip_prefix("shade:")
+        .and_then(|v| v.split_once('|'))
+        .and_then(|(_, id)| id.starts_with("ddc:").then_some(id))
+        .unwrap_or(key)
 }
-fn alias(db:&Store,key:&str)->rusqlite::Result<Option<String>> {
+fn alias(db: &Store, key: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
-    let direct = db.0.query_row(
-        "SELECT name FROM names WHERE device IN (?1,?2) ORDER BY device=?1 DESC LIMIT 1",
-        [identity(key),key], |r|r.get(0)
-    )
-    .optional()?;
+    let direct =
+        db.0.query_row(
+            "SELECT name FROM names WHERE device IN (?1,?2) ORDER BY device=?1 DESC LIMIT 1",
+            [identity(key), key],
+            |r| r.get(0),
+        )
+        .optional()?;
     if direct.is_some() || !identity(key).starts_with("ddc:") {
         return Ok(direct);
     }
@@ -26,33 +30,34 @@ fn alias(db:&Store,key:&str)->rusqlite::Result<Option<String>> {
         "SELECT min(name) FROM names WHERE device GLOB 'shade:*|ddc:*'
          AND substr(device,instr(device,'|')+1)=?1 HAVING count(DISTINCT name)=1",
         [identity(key)],
-        |r|r.get(0)
-    ).optional()
+        |r| r.get(0),
+    )
+    .optional()
 }
 pub fn names(db: &Store, items: &mut [Item]) {
-    let mut counts=HashMap::<String,usize>::new();
-    let mut ports=Vec::with_capacity(items.len());
+    let mut counts = HashMap::<String, usize>::new();
+    let mut ports = Vec::with_capacity(items.len());
     for item in items.iter_mut() {
-        let label=item.1.trim_end_matches(" · Затемнение");
+        let label = item.1.trim_end_matches(" · Затемнение");
         ports.push(label.rfind("Экран ").map(|i| label[i..].to_string()));
-        match alias(db,&item.0) {
-            Ok(Some(name))=>item.1=name,
-            Ok(None)=>{},
-            Err(e)=>eprintln!("Имя монитора: {e}"),
+        match alias(db, &item.0) {
+            Ok(Some(name)) => item.1 = name,
+            Ok(None) => {}
+            Err(e) => eprintln!("Имя монитора: {e}"),
         }
-        *counts.entry(item.1.trim().to_lowercase()).or_default()+=1;
+        *counts.entry(item.1.trim().to_lowercase()).or_default() += 1;
     }
     // User aliases may be identical, including after a monitor reconnects.
     // Leave the stored alias untouched and disambiguate only the visible rows.
-    let mut used=HashSet::new();
-    for (i,(item,port)) in items.iter_mut().zip(ports).enumerate() {
-        if counts[&item.1.trim().to_lowercase()]>1 {
-            let label=port.unwrap_or_else(||format!("Экран {}",i+1));
+    let mut used = HashSet::new();
+    for (i, (item, port)) in items.iter_mut().zip(ports).enumerate() {
+        if counts[&item.1.trim().to_lowercase()] > 1 {
+            let label = port.unwrap_or_else(|| format!("Экран {}", i + 1));
             item.1.push_str(" · ");
             item.1.push_str(&label);
         }
         if !used.insert(item.1.to_lowercase()) {
-            item.1.push_str(&format!(" · {}",i+1));
+            item.1.push_str(&format!(" · {}", i + 1));
         }
     }
 }
@@ -125,13 +130,17 @@ fn save_position(db: &Store, point: POINT) -> Status {
     db.0.execute(
         "INSERT OR REPLACE INTO settings(id,value) VALUES(?1,?2),(?3,?4)",
         rusqlite::params![LEFT, point.x, TOP, point.y],
-    ).map_err(err)?;
+    )
+    .map_err(err)?;
     Ok(())
 }
 
 fn forget_position(db: &Store) -> Status {
-    db.0.execute("DELETE FROM settings WHERE id IN (?1,?2,?3)", [LEFT, TOP, ZOOM])
-        .map_err(err)?;
+    db.0.execute(
+        "DELETE FROM settings WHERE id IN (?1,?2,?3)",
+        [LEFT, TOP, ZOOM],
+    )
+    .map_err(err)?;
     Ok(())
 }
 
@@ -149,7 +158,8 @@ fn monitor(point: POINT) -> Option<(MONITORINFO, f32)> {
     unsafe {
         let screen = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         if !GetMonitorInfoW(screen, &mut info).as_bool()
-            || info.rcWork.left >= info.rcWork.right || info.rcWork.top >= info.rcWork.bottom
+            || info.rcWork.left >= info.rcWork.right
+            || info.rcWork.top >= info.rcWork.bottom
         {
             return None;
         }
@@ -182,7 +192,14 @@ impl Placement {
     }
 }
 
-fn geometry(work: RECT, anchor: Anchor, dpi: f32, percent: i32, count: usize, warning: bool) -> Frame {
+fn geometry(
+    work: RECT,
+    anchor: Anchor,
+    dpi: f32,
+    percent: i32,
+    count: usize,
+    warning: bool,
+) -> Frame {
     let work_width = (work.right - work.left).max(1);
     let work_height = (work.bottom - work.top).max(1);
     let margin = ((12. * dpi).round() as i32).min((work_width.min(work_height) - 1) / 4);
@@ -220,10 +237,15 @@ fn geometry(work: RECT, anchor: Anchor, dpi: f32, percent: i32, count: usize, wa
     }
 }
 
-fn pending_level(item:&Item, pending:&VecDeque<Request>)->i32 {
-    if item.2<0 || item.0.starts_with("shade:"){return item.2;}
-    pending.iter().rev().find(|r|r.action=="set" && r.key==item.0)
-        .map_or(item.2,|r|r.value.clamp(0,100))
+fn pending_level(item: &Item, pending: &VecDeque<Request>) -> i32 {
+    if item.2 < 0 || item.0.starts_with("shade:") {
+        return item.2;
+    }
+    pending
+        .iter()
+        .rev()
+        .find(|r| r.action == "set" && r.key == item.0)
+        .map_or(item.2, |r| r.value.clamp(0, 100))
 }
 impl State {
     pub fn panel(&mut self, ui: &Hub) -> Status {
@@ -258,8 +280,12 @@ impl State {
 
     fn arrange_panel(&self, work: RECT, dpi: f32, anchor: Anchor) -> PhysicalPosition {
         let f = geometry(
-            work, anchor, dpi, self.fly.get_panel_zoom(),
-            self.fly.get_screens().row_count(), self.fly.get_warning(),
+            work,
+            anchor,
+            dpi,
+            self.fly.get_panel_zoom(),
+            self.fly.get_screens().row_count(),
+            self.fly.get_warning(),
         );
         let window = self.fly.window();
         if self.fly.get_factor() != f.factor {
@@ -321,7 +347,9 @@ impl State {
             self.panel_layout.grab = Some(Grab::new(point, w.position(), w.size().width));
             return Ok(());
         }
-        let Some(mut grab) = self.panel_layout.grab.take() else { return Ok(()) };
+        let Some(mut grab) = self.panel_layout.grab.take() else {
+            return Ok(());
+        };
         let moved = grab.advanced(point);
         if phase == 1 {
             self.panel_layout.grab = Some(grab);
@@ -342,8 +370,8 @@ impl State {
         Ok(())
     }
 
-    pub fn panel_warning(&self, warning:bool) {
-        if self.fly.get_warning()!=warning {
+    pub fn panel_warning(&self, warning: bool) {
+        if self.fly.get_warning() != warning {
             self.fly.set_warning(warning);
             if self.fly.window().is_visible() {
                 self.refresh_panel();
@@ -351,10 +379,10 @@ impl State {
         }
     }
     pub fn update_panel(&self) {
-        let empty=VecDeque::new();
+        let empty = VecDeque::new();
         self.update_panel_pending(self.busy.get("brightness").unwrap_or(&empty));
     }
-    pub fn update_panel_pending(&self, pending:&VecDeque<Request>) {
+    pub fn update_panel_pending(&self, pending: &VecDeque<Request>) {
         let old = self.fly.get_screens();
         let data = self
             .cache
@@ -365,7 +393,7 @@ impl State {
                 manual: false,
                 key: d.0.as_str().into(),
                 title: d.1.as_str().into(),
-                level: pending_level(d,pending),
+                level: pending_level(d, pending),
                 ..Default::default()
             })
             .collect::<Vec<_>>();
@@ -403,9 +431,9 @@ impl State {
             let lo = self.pref(&format!("lo/{id}"), 0);
             let hi = self.pref(&format!("hi/{id}"), 100);
             let v = value.clamp(lo.min(hi), lo.max(hi)).clamp(0, 100);
-            let software=id.starts_with("shade:");
+            let software = id.starts_with("shade:");
             if software {
-                if let Err(e)=self.shades.change(&id, v) {
+                if let Err(e) = self.shades.change(&id, v) {
                     self.panel_warning(true);
                     return Err(e);
                 }
@@ -450,7 +478,7 @@ impl State {
         }
         // Never save an automatically generated EDID/connector label as an
         // alias merely because the user edited the brightness limits.
-        let name=alias(&self.db,key).map_err(err)?;
+        let name = alias(&self.db, key).map_err(err)?;
         ui.set_display_name(name.unwrap_or_default().into());
         ui.set_display_id(key.into());
         ui.set_minimum(self.pref(&format!("lo/{key}"), 0));
@@ -472,7 +500,7 @@ impl State {
              (device GLOB 'shade:*|ddc:*' AND substr(device,instr(device,'|')+1)=?1)",
             [identity(&key), &key],
         )
-            .map_err(err)?;
+        .map_err(err)?;
         if !name.trim().is_empty() {
             tx.execute(
                 "INSERT OR REPLACE INTO names VALUES(?,?)",
@@ -585,45 +613,73 @@ mod tests {
     use super::*;
     #[test]
     fn pending_wheel_writes_do_not_mutate_hardware_confirmation() {
-        let hw=Item("ddc:1".into(),"Экран".into(),24,false);
-        let shade=Item("shade:2|gdi".into(),"Другой".into(),65,false);
-        let pending=VecDeque::from([
-            Request{action:"set".into(),key:hw.0.clone(),value:45},
-            Request{action:"set".into(),key:shade.0.clone(),value:67},
-            Request{action:"set".into(),key:hw.0.clone(),value:51},
+        let hw = Item("ddc:1".into(), "Экран".into(), 24, false);
+        let shade = Item("shade:2|gdi".into(), "Другой".into(), 65, false);
+        let pending = VecDeque::from([
+            Request {
+                action: "set".into(),
+                key: hw.0.clone(),
+                value: 45,
+            },
+            Request {
+                action: "set".into(),
+                key: shade.0.clone(),
+                value: 67,
+            },
+            Request {
+                action: "set".into(),
+                key: hw.0.clone(),
+                value: 51,
+            },
         ]);
-        assert_eq!(pending_level(&hw,&pending),51);
-        assert_eq!(pending_level(&shade,&pending),65);
-        assert_eq!(pending_level(&hw,&VecDeque::new()),24);
-        assert_eq!(hw.2,24);
+        assert_eq!(pending_level(&hw, &pending), 51);
+        assert_eq!(pending_level(&shade, &pending), 65);
+        assert_eq!(pending_level(&hw, &VecDeque::new()), 24);
+        assert_eq!(hw.2, 24);
     }
     #[test]
     fn rename_survives_fallback_and_duplicate_aliases_are_distinct() {
-        let db=Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.execute_batch("CREATE TABLE names(device TEXT PRIMARY KEY, name TEXT); INSERT INTO names VALUES('ddc:1','Стол'),('ddc:2','Стол');").unwrap();
-        let mut items=[
-            Item("shade:one|ddc:1".into(),"OLED · Экран 3".into(),51,false),
-            Item("ddc:2".into(),"OLED · Экран 1".into(),42,false),
+        let mut items = [
+            Item("shade:one|ddc:1".into(), "OLED · Экран 3".into(), 51, false),
+            Item("ddc:2".into(), "OLED · Экран 1".into(), 42, false),
         ];
-        names(&db,&mut items);
-        assert_eq!(items[0].1,"Стол · Экран 3");
-        assert_eq!(items[1].1,"Стол · Экран 1");
-        names(&db,&mut items);
-        assert_eq!(items[0].1,"Стол · Экран 3");
-        assert_eq!(alias(&db,"shade:one|gdi").unwrap(),None);
-        assert_eq!(alias(&db,"shade:one|ddc:1").unwrap().as_deref(),Some("Стол"));
-        db.0.execute_batch("INSERT INTO names VALUES('shade:old|ddc:3','Запасной');").unwrap();
-        assert_eq!(alias(&db,"ddc:3").unwrap().as_deref(),Some("Запасной"));
-        assert_eq!(alias(&db,"shade:new|ddc:3").unwrap().as_deref(),Some("Запасной"));
-        assert_eq!(alias(&db,"ddc:33").unwrap(),None);
-        db.0.execute_batch("INSERT INTO names VALUES('shade:other|ddc:3','Работа');").unwrap();
-        assert_eq!(alias(&db,"ddc:3").unwrap(),None);
-        assert_eq!(alias(&db,"shade:old|ddc:3").unwrap().as_deref(),Some("Запасной"));
+        names(&db, &mut items);
+        assert_eq!(items[0].1, "Стол · Экран 3");
+        assert_eq!(items[1].1, "Стол · Экран 1");
+        names(&db, &mut items);
+        assert_eq!(items[0].1, "Стол · Экран 3");
+        assert_eq!(alias(&db, "shade:one|gdi").unwrap(), None);
+        assert_eq!(
+            alias(&db, "shade:one|ddc:1").unwrap().as_deref(),
+            Some("Стол")
+        );
+        db.0.execute_batch("INSERT INTO names VALUES('shade:old|ddc:3','Запасной');")
+            .unwrap();
+        assert_eq!(alias(&db, "ddc:3").unwrap().as_deref(), Some("Запасной"));
+        assert_eq!(
+            alias(&db, "shade:new|ddc:3").unwrap().as_deref(),
+            Some("Запасной")
+        );
+        assert_eq!(alias(&db, "ddc:33").unwrap(), None);
+        db.0.execute_batch("INSERT INTO names VALUES('shade:other|ddc:3','Работа');")
+            .unwrap();
+        assert_eq!(alias(&db, "ddc:3").unwrap(), None);
+        assert_eq!(
+            alias(&db, "shade:old|ddc:3").unwrap().as_deref(),
+            Some("Запасной")
+        );
     }
 
     #[test]
     fn popup_remains_at_the_same_taskbar_when_inventory_finishes() {
-        let work = RECT { left: -1600, right: 0, top: 0, bottom: 1000 };
+        let work = RECT {
+            left: -1600,
+            right: 0,
+            top: 0,
+            bottom: 1000,
+        };
         for click in [
             POINT { x: -64, y: -10 },
             POINT { x: -66, y: 1100 },
@@ -651,25 +707,50 @@ mod tests {
     #[test]
     fn panel_fits_taskbar_monitor_at_high_dpi() {
         for work in [
-            RECT { left: -1280, right: 0, top: 60, bottom: 720 },
-            RECT { left: 1920, right: 2880, top: -640, bottom: -40 },
-            RECT { left: 0, right: 3840, top: 0, bottom: 2120 },
+            RECT {
+                left: -1280,
+                right: 0,
+                top: 60,
+                bottom: 720,
+            },
+            RECT {
+                left: 1920,
+                right: 2880,
+                top: -640,
+                bottom: -40,
+            },
+            RECT {
+                left: 0,
+                right: 3840,
+                top: 0,
+                bottom: 2120,
+            },
         ] {
             for dpi in [1., 1.25, 1.5, 2., 3.] {
                 for percent in [75, 100, 125, 150, 175] {
                     for count in [0, 1, 3, 5, 8] {
                         for warning in [false, true] {
                             for anchor in [
-                                Anchor::Manual(POINT { x: work.right - 1, y: work.bottom - 1 }),
-                                Anchor::Tray(POINT { x: work.left - 10, y: work.top + 10 }),
-                                Anchor::Tray(POINT { x: work.right - 10, y: work.bottom + 5 }),
+                                Anchor::Manual(POINT {
+                                    x: work.right - 1,
+                                    y: work.bottom - 1,
+                                }),
+                                Anchor::Tray(POINT {
+                                    x: work.left - 10,
+                                    y: work.top + 10,
+                                }),
+                                Anchor::Tray(POINT {
+                                    x: work.right - 10,
+                                    y: work.bottom + 5,
+                                }),
                             ] {
                                 let f = geometry(work, anchor, dpi, percent, count, warning);
                                 assert!(f.pos.x >= work.left && f.pos.y >= work.top);
                                 assert!(f.pos.x + f.size.width as i32 <= work.right);
                                 assert!(f.pos.y + f.size.height as i32 <= work.bottom);
                                 assert!(f.factor > 0. && f.factor <= percent as f32 / 100.);
-                                let min = SHELL + ROW + if count > 0 && warning { WARNING } else { 0. };
+                                let min =
+                                    SHELL + ROW + if count > 0 && warning { WARNING } else { 0. };
                                 assert!(f.size.height as f32 + 1. >= min * f.factor * dpi);
                             }
                         }
@@ -681,18 +762,38 @@ mod tests {
 
     #[test]
     fn drag_keeps_the_grab_point_across_dpi_and_inventory_changes() {
-        let work = RECT { left: -1600, right: 0, top: 0, bottom: 1600 };
-        let mut grab = Grab::new(POINT { x: 170, y: 120 }, PhysicalPosition::new(100, 100), 372);
+        let work = RECT {
+            left: -1600,
+            right: 0,
+            top: 0,
+            bottom: 1600,
+        };
+        let mut grab = Grab::new(
+            POINT { x: 170, y: 120 },
+            PhysicalPosition::new(100, 100),
+            372,
+        );
         assert!(!grab.advanced(POINT { x: 171, y: 118 }));
         let cursor = POINT { x: -800, y: 130 };
         assert!(grab.advanced(cursor));
         let f = geometry(work, Anchor::Drag(cursor, grab), 2., 100, 1, false);
         assert_eq!(f.pos, PhysicalPosition::new(-940, 90));
-        let at = POINT { x: f.pos.x, y: f.pos.y };
+        let at = POINT {
+            x: f.pos.x,
+            y: f.pos.y,
+        };
         let after = geometry(work, Anchor::Manual(at), 2., 100, 4, true);
         assert_eq!(f.pos, after.pos);
         assert!(contains(work, at));
-        assert!(!contains(RECT { left: 0, right: 1920, top: 0, bottom: 1000 }, at));
+        assert!(!contains(
+            RECT {
+                left: 0,
+                right: 1920,
+                top: 0,
+                bottom: 1000
+            },
+            at
+        ));
         assert!(!contains(work, POINT { x: 0, y: 400 }));
     }
 
@@ -701,15 +802,22 @@ mod tests {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.execute_batch(
             "CREATE TABLE settings(id TEXT PRIMARY KEY,value INTEGER NOT NULL);
-             INSERT INTO settings VALUES ('sync',1),('brightness.panel.scale',175);"
-        ).unwrap();
-        assert_eq!([60, 75, 87, 100, 139, 175, 300].map(zoom), [75, 75, 75, 100, 150, 175, 175]);
+             INSERT INTO settings VALUES ('sync',1),('brightness.panel.scale',175);",
+        )
+        .unwrap();
+        assert_eq!(
+            [60, 75, 87, 100, 139, 175, 300].map(zoom),
+            [75, 75, 75, 100, 150, 175, 175]
+        );
         assert!(saved(i32::MIN, 30).is_none());
         assert!(saved(-300, i32::MAX).is_none());
         save_position(&db, POINT { x: -920, y: 50 }).unwrap();
-        let read = |key: &str| db.0.query_row(
-            "SELECT value FROM settings WHERE id=?", [key], |r| r.get::<_, i32>(0)
-        ).ok();
+        let read = |key: &str| {
+            db.0.query_row("SELECT value FROM settings WHERE id=?", [key], |r| {
+                r.get::<_, i32>(0)
+            })
+            .ok()
+        };
         assert_eq!(read(LEFT), Some(-920));
         assert_eq!(read(TOP), Some(50));
         assert_eq!(read(ZOOM), Some(175));

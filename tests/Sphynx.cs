@@ -4,12 +4,14 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // Default run is offline. The optional release ZIP is inspected, never run.
+// --online fetches a real ZIP into a disposable folder; no production profile is opened.
 // --window uses a hidden test peer with unique event names on an isolated desktop.
 internal static class SphynxTests
 {
@@ -100,6 +102,8 @@ internal static class SphynxTests
             ticket.Info.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] == Path.Combine(profile, "WebView2") &&
             Environment.GetEnvironmentVariable("APPDATA") == prior, "environment isolation");
         Check(Hash(exe) == ticket.Hash && Hash(zip) == digest, "verified executable");
+        if (digest == Sphynx.Digest)
+            Check(ticket.Hash == "be8da8279baa6e1fb756add1d704301cb8ffaac65998f34d73f625fe16514d6d", "upstream r5 executable");
         string[] packs = Directory.GetFiles(folder, "*.json");
         Array.Sort(packs, StringComparer.Ordinal);
         Check(packs.Length == 3 && packs[2].EndsWith(migrated ? "Upright.json" : "Portrait.json"), "active skin imported last");
@@ -121,6 +125,54 @@ internal static class SphynxTests
         Check(File.ReadAllText(config) == custom && Directory.GetFiles(folder, "*.json").Length == 0,
             "preserve settings and skip repeated import");
         Console.WriteLine("KuroCat.exe SHA-256 " + ticket.Hash);
+    }
+
+    static void Routes(Portable p, string root)
+    {
+        const string direct = "https://github.com/vnenapravo7-source/KuroCat-Sphynx/releases/download/" +
+            Sphynx.Version + "/" + Sphynx.Archive;
+        const string api = "https://api.github.com/repos/vnenapravo7-source/KuroCat-Sphynx/releases/assets/890784326";
+        var seen = new List<string>();
+        Sphynx.Acquire(p, seen.Add);
+        Check(seen.Count == 1 && seen[0] == direct, "direct transfer retried");
+        foreach (var first in new Exception[] { new Portable.CurlFailure(22),
+            new WebException("timeout", WebExceptionStatus.Timeout) })
+        {
+            seen.Clear();
+            Sphynx.Acquire(p, delegate(string url) { seen.Add(url); if (seen.Count == 1) throw first; });
+            Check(seen.Count == 2 && seen[0] == direct && seen[1] == api, "fallback route");
+        }
+        seen.Clear();
+        Refuses<Portable.CurlFailure>(delegate {
+            Sphynx.Acquire(p, delegate(string url) { seen.Add(url); throw new Portable.CurlFailure(22); });
+        }, "failed secondary transfer");
+        Check(seen.Count == 2 && seen[1] == api, "fallback retried more than once");
+        foreach (var error in new Exception[] { new IOException(), new InvalidDataException(),
+            new Portable.CurlFailure(23), new Portable.CurlFailure(60), new Portable.CurlFailure(63),
+            new WebException("certificate", WebExceptionStatus.TrustFailure), new OperationCanceledException() })
+        {
+            seen.Clear();
+            Exception observed = null;
+            try { Sphynx.Acquire(p, delegate(string url) { seen.Add(url); throw error; }); }
+            catch (Exception ex) { observed = ex; }
+            Check(ReferenceEquals(error, observed) && seen.Count == 1 && seen[0] == direct, "unsafe fallback");
+        }
+        using (var pending = new Portable())
+        {
+            seen.Clear();
+            Refuses<OperationCanceledException>(delegate {
+                Sphynx.Acquire(pending, delegate(string url) {
+                    seen.Add(url); pending.Dispose(); throw new Portable.CurlFailure(22);
+                });
+            }, "cancellation between requests");
+            Check(seen.Count == 1, "fallback after cancellation");
+        }
+        Check(Sphynx.RetryHttp(404) && Sphynx.RetryHttp(429) && Sphynx.RetryHttp(503) &&
+            !Sphynx.RetryHttp(200) && !Sphynx.RetryHttp(302), "HTTP status policy");
+        foreach (string suffix in new[] { "0", "/raw", "?token=x" })
+            Refuses<InvalidDataException>(delegate {
+                p.Fetch(api + suffix, Sphynx.Size, Sphynx.Digest, Path.Combine(root, "bad.zip"));
+            }, "unapproved API address");
     }
 
     static int Peer(string name)
@@ -167,6 +219,7 @@ internal static class SphynxTests
         {
             using (var p = new Portable())
             {
+                Routes(p, root);
                 Migration(root);
                 string zip = Sample(root, "");
                 string digest = Hash(zip);
@@ -185,12 +238,19 @@ internal static class SphynxTests
                 foreach (string arg in args)
                 {
                     if (arg == "--window") { Window(); continue; }
-                    Check(new FileInfo(arg).Length == Sphynx.Size && Hash(arg) == Sphynx.Digest, "wrong upstream ZIP");
-                    string release = Directory.CreateDirectory(Path.Combine(root, "release")).FullName;
+                    string release = Directory.CreateDirectory(Path.Combine(root, Guid.NewGuid().ToString("N"))).FullName;
                     string cache = Directory.CreateDirectory(Path.Combine(release, "KuroCat", Sphynx.Version)).FullName;
                     string archive = Path.Combine(cache, Sphynx.Archive);
-                    File.Copy(arg, archive);
-                    Check(Sphynx.Download(p, release) == archive, "reuse pinned preload");
+                    if (arg == "--online")
+                    {
+                        ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
+                        Check(Sphynx.Download(p, release) == archive, "online transfer");
+                    }
+                    else File.Copy(arg, archive);
+                    Check(new FileInfo(archive).Length == Sphynx.Size && Hash(archive) == Sphynx.Digest, "wrong upstream ZIP");
+                    var stamp = File.GetLastWriteTimeUtc(archive);
+                    Check(Sphynx.Download(p, release) == archive && File.GetLastWriteTimeUtc(archive) == stamp &&
+                        Directory.GetFiles(cache, "*.part").Length == 0, "reuse pinned preload");
                     Check(!Directory.Exists(Path.Combine(release, "KuroCat", "Profile")), "preload created profile");
                     Install(p, release, archive, Sphynx.Digest, false);
                 }

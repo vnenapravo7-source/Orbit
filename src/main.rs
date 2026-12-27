@@ -219,7 +219,9 @@ impl State {
             }
         }
         self.catalog(ui);
-        if ui.get_page()=="settings" && ui.get_tab()==3 {storage::refresh(self,ui);}
+        if ui.get_page() == "settings" && ui.get_tab() == 3 {
+            storage::refresh(self, ui);
+        }
     }
     fn catalog(&self, ui: &Hub) {
         let q = ui.get_query().to_lowercase();
@@ -329,37 +331,60 @@ impl State {
         }
     }
     fn cleanup(&mut self, ui: &Hub, key: &str, component: bool) -> Status {
-        let id = if component {storage::owner(key).ok_or("Неизвестный компонент")?} else {key};
+        let id = if component {
+            storage::owner(key).ok_or("Неизвестный компонент")?
+        } else {
+            key
+        };
         let whole = !component || storage::bundled_program(id);
-        let shared = matches!(id,"tasks" | "history") && (!component || key=="argus");
-        let other=if id=="tasks" {"history"}else{"tasks"};
-        if id!="retired" && !available(id) {
+        let shared = matches!(id, "tasks" | "history") && (!component || key == "argus");
+        let other = if id == "tasks" { "history" } else { "tasks" };
+        if id != "retired" && !available(id) {
             return Err("Неизвестный модуль".into());
         }
-        let busy = |module:&str| self.active(module) || self.stopping.contains_key(module)
-            || self.busy.contains_key(module) || self.workers.contains_key(module);
-        if self.removal.is_some() || ui.get_downloading() || busy(id) || (shared && component && busy("history")) {
+        let busy = |module: &str| {
+            self.active(module)
+                || self.stopping.contains_key(module)
+                || self.busy.contains_key(module)
+                || self.workers.contains_key(module)
+        };
+        if self.removal.is_some()
+            || ui.get_downloading()
+            || busy(id)
+            || (shared && component && busy("history"))
+        {
             return Err("Выключите модуль и дождитесь завершения операции.".into());
         }
-        if whole && id=="tasks" && packages::root().join("tasks-blocks.json").exists() {
-            return Err("Включите «Процессы» и снимите оставшиеся ограничения перед удалением.".into());
+        if whole && id == "tasks" && packages::root().join("tasks-blocks.json").exists() {
+            return Err(
+                "Включите «Процессы» и снимите оставшиеся ограничения перед удалением.".into(),
+            );
         }
         let keep_argus = shared && !component && (installed(other) || busy(other));
-        let id=id.to_owned();
-        let selection=component.then(|| key.to_owned());
+        let id = id.to_owned();
+        let selection = component.then(|| key.to_owned());
         // Keep a disabled row until the cleanup transaction commits. A
         // missing ZIP or launcher must not make a failed uninstall invisible.
-        if whole { self.db.set(&id, false).map_err(err)?; }
+        if whole {
+            self.db.set(&id, false).map_err(err)?;
+        }
         let target = id.clone();
-        let task = std::thread::Builder::new().name("remove-module".into())
+        let task = std::thread::Builder::new()
+            .name("remove-module".into())
             .spawn(move || storage::remove(&target, selection.as_deref(), keep_argus))
             .map_err(err)?;
-        self.removal = Some(Removal { id: id.clone(), whole, task });
+        self.removal = Some(Removal {
+            id: id.clone(),
+            whole,
+            task,
+        });
         ui.set_removal("".into());
         ui.set_downloading(true);
         ui.set_cleaning(true);
         self.installing.insert(id.clone());
-        if shared && !keep_argus {self.installing.insert(other.into());}
+        if shared && !keep_argus {
+            self.installing.insert(other.into());
+        }
         ui.set_status("Проверка и удаление компонентов…".into());
         self.catalog(ui);
         Ok(())
@@ -372,26 +397,37 @@ impl State {
             ui.set_status("Дождитесь выключения модулей.".into());
             return;
         }
-        let previous=if key=="existing" {
-            match maintenance::previous_install(&packages::root(),env!("CARGO_PKG_VERSION")) {
-                Ok(Some((path,_)))=>Some(path),
-                Ok(None)=>return,
-                Err(e)=>{ui.set_status(err(e).into());return;}
+        let previous = if key == "existing" {
+            match maintenance::previous_install(&packages::root(), env!("CARGO_PKG_VERSION")) {
+                Ok(Some((path, _))) => Some(path),
+                Ok(None) => return,
+                Err(e) => {
+                    ui.set_status(err(e).into());
+                    return;
+                }
             }
-        } else {None};
-        let upgrading=previous.is_some();
+        } else {
+            None
+        };
+        let upgrading = previous.is_some();
         let ids: Vec<_> = CATALOG
             .iter()
             .filter(|m| {
-                (key == "all" || key == m.0 || previous.as_ref().is_some_and(|p|
-                    p.join(format!("{}.exe",m.0)).is_file() && (!storage::bundled_program(m.0) || storage::ready(m.0))))
+                (key == "all"
+                    || key == m.0
+                    || previous.as_ref().is_some_and(|p| {
+                        p.join(format!("{}.exe", m.0)).is_file()
+                            && (!storage::bundled_program(m.0) || storage::ready(m.0))
+                    }))
                     && packages::expected(m.0).is_some()
                     && (!installed(m.0) || !self.active(m.0))
             })
             .map(|m| (m.0, m.1))
             .collect();
         if ids.is_empty() {
-            if !upgrading {ui.set_status("Все модули установлены.".into());}
+            if !upgrading {
+                ui.set_status("Все модули установлены.".into());
+            }
             return;
         }
         self.installing = ids.iter().map(|(id, _)| id.to_string()).collect();
@@ -412,7 +448,7 @@ impl State {
                 if let Err(e) = packages::install_from_catalog(id) {
                     failed.push(format!("{id} · {e}"))
                 }
-                if tx.send(Event::Installed(id.into(),upgrading)).is_err() {
+                if tx.send(Event::Installed(id.into(), upgrading)).is_err() {
                     return;
                 }
             }
@@ -427,18 +463,18 @@ impl State {
         });
     }
     // A pin always targets the stable host. Never re-enable a disabled device.
-    fn show_camera(&mut self, ui:&Hub) -> Status {
+    fn show_camera(&mut self, ui: &Hub) -> Status {
         if self.active("camera") && self.workers.contains_key("camera") {
-            if let Err(e)=self.go(ui,"camera") {
-                ui.show().map_err(err)?;
+            if let Err(e) = self.go(ui, "camera") {
+                chrome::show(ui).map_err(err)?;
                 ui.window().set_minimized(false);
                 return Err(e);
             }
             return Ok(());
         }
-        ui.show().map_err(err)?;
+        chrome::show(ui).map_err(err)?;
         ui.window().set_minimized(false);
-        self.go(ui,"")?;
+        self.go(ui, "")?;
         ui.set_query("Камера".into());
         self.catalog(ui);
         ui.set_status("Включите «Камеру» в каталоге, чтобы открыть её с панели задач.".into());
@@ -481,7 +517,9 @@ impl State {
         ui.set_scroll_y(0.0);
         ui.set_removal("".into());
         if id == "settings" {
-            if ui.get_tab()==3 {storage::refresh(self,ui);}
+            if ui.get_tab() == 3 {
+                storage::refresh(self, ui);
+            }
             self.read_capture_folder(ui);
         }
         ui.set_passkey("".into());
@@ -562,9 +600,9 @@ impl State {
             "data-folder" => maintenance::folder(&packages::root())?,
             "storage" => {
                 ui.set_removal("".into());
-                storage::refresh(self,ui);
+                storage::refresh(self, ui);
             }
-            "purge" => self.cleanup(ui,key,true)?,
+            "purge" => self.cleanup(ui, key, true)?,
             "restore" => {
                 if ui.get_downloading() || !self.stopping.is_empty() {
                     return Err("Дождитесь завершения работы с модулями.".into());
@@ -752,7 +790,9 @@ impl State {
                             None => probe,
                             Some(adapter) => std::thread::spawn(move || {
                                 let both = adapter.join().and(probe.join());
-                                if let Err(e) = both { std::panic::resume_unwind(e); }
+                                if let Err(e) = both {
+                                    std::panic::resume_unwind(e);
+                                }
                             }),
                         };
                         self.stopping.insert(key.to_owned(), stop);
@@ -791,7 +831,7 @@ impl State {
                     .into(),
                 );
             }
-            "remove" if !self.active(key) && available(key) => self.cleanup(ui,key,false)?,
+            "remove" if !self.active(key) && available(key) => self.cleanup(ui, key, false)?,
             "guard" if self.active("audio") && !platform::old_version() => {
                 self.guard(ui, !ui.get_guarded())?
             }
@@ -967,42 +1007,59 @@ impl State {
         Ok(())
     }
     fn complete_removal(&mut self, ui: &Hub, exiting: bool) {
-        if !self.removal.as_ref().is_some_and(|job| exiting || job.task.is_finished()) {
+        if !self
+            .removal
+            .as_ref()
+            .is_some_and(|job| exiting || job.task.is_finished())
+        {
             return;
         }
-        let Some(Removal { id, whole, task }) = self.removal.take() else { return };
-        let result = task.join().unwrap_or_else(|_| {
-            Err("Удаление прервано. Повторите операцию в каталоге.".into())
-        });
+        let Some(Removal { id, whole, task }) = self.removal.take() else {
+            return;
+        };
+        let result = task
+            .join()
+            .unwrap_or_else(|_| Err("Удаление прервано. Повторите операцию в каталоге.".into()));
         self.installing.clear();
         ui.set_downloading(false);
         ui.set_cleaning(false);
         let status = match result {
-            Err(e)=>e,
-            Ok(()) if whole => match storage::forget(&self.db.0,&id) {
-                Ok(())=>{
-                    shortcuts::refresh(ui,&self.db);
-                    if id=="capture"{self.read_capture_folder(ui);}
-                    if id=="brightness"{
-                        self.panel_layout=displays::Placement::default();
-                        ui.set_sync(false);ui.set_step(5);
+            Err(e) => e,
+            Ok(()) if whole => match storage::forget(&self.db.0, &id) {
+                Ok(()) => {
+                    shortcuts::refresh(ui, &self.db);
+                    if id == "capture" {
+                        self.read_capture_folder(ui);
                     }
-                    if id=="battery"{ui.set_widget_scale(100);ui.set_widget_enabled(charge::enabled(&self.db));}
-                    if id=="audio"{
-                        self.eq.clear();self.eq_saved=None;self.last_profile=None;
-                        self.router.plan=Default::default();
-                        self.router.status=Default::default();
-                        ui.set_ceiling(50);ui.set_guarded(false);
+                    if id == "brightness" {
+                        self.panel_layout = displays::Placement::default();
+                        ui.set_sync(false);
+                        ui.set_step(5);
                     }
-                    if id=="desktop"{ui.set_smooth_full(false);}
+                    if id == "battery" {
+                        ui.set_widget_scale(100);
+                        ui.set_widget_enabled(charge::enabled(&self.db));
+                    }
+                    if id == "audio" {
+                        self.eq.clear();
+                        self.eq_saved = None;
+                        self.last_profile = None;
+                        self.router.plan = Default::default();
+                        self.router.status = Default::default();
+                        ui.set_ceiling(50);
+                        ui.set_guarded(false);
+                    }
+                    if id == "desktop" {
+                        ui.set_smooth_full(false);
+                    }
                     "Модуль, его настройки и загрузки удалены.".into()
-                },
-                Err(e)=>err(e),
+                }
+                Err(e) => err(e),
             },
-            Ok(())=>"Компонент удалён. Настройки сохранены.".into(),
+            Ok(()) => "Компонент удалён. Настройки сохранены.".into(),
         };
         self.catalog(ui);
-        storage::refresh(self,ui);
+        storage::refresh(self, ui);
         ui.set_status(status.into());
     }
     fn tick(&mut self, ui: &Hub) {
@@ -1102,11 +1159,13 @@ impl State {
                         );
                     }
                 }
-                Event::Installed(id,upgrading) => {
+                Event::Installed(id, upgrading) => {
                     self.installing.remove(&id);
                     if upgrading && self.active(&id) && !self.workers.contains_key(&id) {
-                        if let Err(e)=self.launch(ui,&id){
-                            if let Err(db_err)=self.db.set(&id,false){eprintln!("Отключение модуля · {db_err}");}
+                        if let Err(e) = self.launch(ui, &id) {
+                            if let Err(db_err) = self.db.set(&id, false) {
+                                eprintln!("Отключение модуля · {db_err}");
+                            }
                             ui.set_status(e.into());
                         }
                     }
@@ -1116,18 +1175,25 @@ impl State {
                     self.installing.clear();
                     ui.set_downloading(false);
                     self.catalog(ui);
-                    if ui.get_page()=="settings" && ui.get_tab()==3 {storage::refresh(self,ui);}
+                    if ui.get_page() == "settings" && ui.get_tab() == 3 {
+                        storage::refresh(self, ui);
+                    }
                     ui.set_status(msg.into());
                 }
                 Event::OpenTimeout(id, pid) => {
                     if self.workers.get(&id).is_some_and(|c| c.id() == pid) {
-                        if id=="camera" {let _ = ui.show();ui.window().set_minimized(false);}
+                        if id == "camera" {
+                            let _ = chrome::show(ui);
+                            ui.window().set_minimized(false);
+                        }
                         ui.set_status(format!("{id} · окно не ответило за 5 секунд.").into());
                     }
                 }
                 Event::Update(result) => {
                     ui.set_checking(false);
-                    let Some(job) = self.checking.take() else { continue };
+                    let Some(job) = self.checking.take() else {
+                        continue;
+                    };
                     if job.cancelled() {
                         if ui.get_background_updates() {
                             if let Err(e) = self.check_updates(ui, true) {
@@ -1143,7 +1209,8 @@ impl State {
                             self.update = Some(u);
                             if report {
                                 ui.set_status(
-                                    "Обновление готово. После установки sTools перезапустится.".into(),
+                                    "Обновление готово. После установки sTools перезапустится."
+                                        .into(),
                                 )
                             }
                         }
@@ -1353,7 +1420,10 @@ impl State {
                     let _ = self.db.set(&id, false);
                 }
                 self.catalog(ui);
-                if id=="camera" && !status.success() {let _ = ui.show();ui.window().set_minimized(false);}
+                if id == "camera" && !status.success() {
+                    let _ = chrome::show(ui);
+                    ui.window().set_minimized(false);
+                }
                 ui.set_status(packages::exit_reason(&id, status).into());
             }
             for (id, period) in [("audio", 20), ("brightness", 60), ("battery", 300)] {
@@ -1379,7 +1449,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--decode-webp") {
         return webp::decode();
     }
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--apply-update") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--apply-update")
+    {
         return maintenance::apply_update().map_err(Into::into);
     }
     if std::env::args_os()
@@ -1391,19 +1464,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("Пропущен номер процесса")?
             .parse()?;
         maintenance::wait_for_previous(pid)?;
-        if let Err(e)=maintenance::cleanup_update() {eprintln!("Очистка обновления · {e}");}
+        if let Err(e) = maintenance::cleanup_update() {
+            eprintln!("Очистка обновления · {e}");
+        }
     }
-    let camera=std::env::args_os().any(|arg|arg=="--camera");
+    let camera = std::env::args_os().any(|arg| arg == "--camera");
     if platform::existing(camera) {
         return Ok(());
     }
     let software = std::env::args_os().any(|arg| arg == "--software");
-    match run_ui(software,camera) {
+    match run_ui(software, camera) {
         Err(err) if !software && err.is::<slint::PlatformError>() => {
             // A platform can only be selected once per process.
-            let mut fallback=std::process::Command::new(std::env::current_exe()?);
-            if camera {fallback.arg("--camera");}
-            if std::env::args_os().any(|arg|arg=="--tray"){fallback.arg("--tray");}
+            let mut fallback = std::process::Command::new(std::env::current_exe()?);
+            if camera {
+                fallback.arg("--camera");
+            }
+            if std::env::args_os().any(|arg| arg == "--tray") {
+                fallback.arg("--tray");
+            }
             fallback.arg("--software").spawn()?;
             Ok(())
         }
@@ -1437,7 +1516,9 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     }
     backend
         .with_winit_custom_application_handler(platform::IdleGuard::default())
-        .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
+        .with_winit_window_attributes_hook(|attrs| {
+            attrs.with_transparent(false).with_decorations(false)
+        })
         .select()?;
     let ui = Hub::new()?;
     ui.set_autostart(maintenance::autostart());
@@ -1505,16 +1586,19 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     ui.set_ceiling(s.pref("limit", 50).clamp(5, 100));
     // Manual installation starts with no packages. An in-app upgrade may
     // fetch updated adapters for the modules the user installed previously.
-    let upgrading=std::env::args_os().nth(1).is_some_and(|arg|arg=="--after-update") && !platform::old_version();
+    let upgrading = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--after-update")
+        && !platform::old_version();
     if !upgrading {
         for m in CATALOG {
             if !installed(m.0) && s.db.enabled(m.0)? {
-                s.db.set(m.0,false)?;
+                s.db.set(m.0, false)?;
             }
         }
     }
     s.go(&ui, "")?;
-    if let Err(e)=storage::retire(&packages::root()) {
+    if let Err(e) = storage::retire(&packages::root()) {
         ui.set_status(e.into());
     }
     if platform::old_version() {
@@ -1536,26 +1620,20 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
             }
         }
     }
-    if upgrading {state.borrow_mut().install(&ui,"existing");}
+    if upgrading {
+        state.borrow_mut().install(&ui, "existing");
+    }
     navigation::connect(&ui, state.clone());
     let weak = ui.as_weak();
     let app = state.clone();
     let timer = slint::Timer::default();
     let mut peaks = meters::Peaks::default();
-    let mut framed = false;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
         move || {
             if let Some(ui) = weak.upgrade() {
                 if let Ok(mut s) = app.try_borrow_mut() {
-                    if ui.window().is_visible() && !framed {
-                        chrome::apply(ui.window(), false, 17);
-                        framed = true;
-                    }
-                    if !ui.window().is_visible() {
-                        framed = false;
-                    }
                     s.tick(&ui);
                     peaks.tick(&ui);
                 }
@@ -1566,18 +1644,20 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         ui.window()
             .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
         if camera {
-            if let Err(e)=state.borrow_mut().show_camera(&ui) {
+            if let Err(e) = state.borrow_mut().show_camera(&ui) {
                 ui.set_status(e.into());
             }
             slint::run_event_loop_until_quit()
         } else if std::env::args_os().any(|a| a == "--tray") {
             slint::run_event_loop_until_quit()
         } else {
-            ui.show().and_then(|_| slint::run_event_loop_until_quit())
+            chrome::show(&ui).and_then(|_| slint::run_event_loop_until_quit())
         }
     } else {
-        if camera {let _=state.borrow_mut().show_camera(&ui);}
-        ui.run()
+        if camera {
+            let _ = state.borrow_mut().show_camera(&ui);
+        }
+        chrome::show(&ui).and_then(|_| slint::run_event_loop())
     };
     // Tray exit can race a cleanup. Finish it (including SQL) before the
     // process drops its database connection and background workers.

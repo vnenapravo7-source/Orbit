@@ -7,7 +7,7 @@ component Symbol inherits Image {
 
 export component ChargeWindow inherits Window {
     title: "sTools · Заряд";
-    no-frame:true; always-on-top:true; default-font-family:"Segoe UI";
+    no-frame:true; always-on-top:true; default-font-family:"sTools Sans";
     in property<bool> night;
     in property<float> factor:1;
     in property<[Meter]> meters;
@@ -116,7 +116,7 @@ component OptionButton inherits Rectangle {
 export component ChargeEditor inherits Window {
     title:"sTools · Устройство";
     width:306px;height:root.message=="" ? 181px:213px;
-    no-frame:true;always-on-top:true;default-font-family:"Segoe UI";
+    no-frame:true;always-on-top:true;default-font-family:"sTools Sans";
     in property<bool> night;
     background:night ? #1b1d21 : #e9e6e2;
     private property<color> fg:night ? #f9f8f6 : #232429;

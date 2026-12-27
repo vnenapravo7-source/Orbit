@@ -320,7 +320,14 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
         "sphynx-settings.json" => &[
             "X", "Y", "Width", "Alpha", "Paused", "Through", "Keyboard", "Model", "Motion",
         ],
-        "clicker-settings.json" => &["Rate", "Limit", "Seconds", "Hold", "LockFocus", "DoubleClick"],
+        "clicker-settings.json" => &[
+            "Rate",
+            "Limit",
+            "Seconds",
+            "Hold",
+            "LockFocus",
+            "DoubleClick",
+        ],
         "cooling-settings.json" => &[
             "Low",
             "Middle",
@@ -331,9 +338,23 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
             "Curve",
         ],
         "wall.json" => &[
-            "Mode", "Palette", "Size", "Speed", "Fps", "Battery", "Disabled",
-            "Playlist","Interval","Shuffle","DayNight","Clock","Covered","NightMode",
-            "DayStart","NightStart","Tint",
+            "Mode",
+            "Palette",
+            "Size",
+            "Speed",
+            "Fps",
+            "Battery",
+            "Disabled",
+            "Playlist",
+            "Interval",
+            "Shuffle",
+            "DayNight",
+            "Clock",
+            "Covered",
+            "NightMode",
+            "DayStart",
+            "NightStart",
+            "Tint",
         ],
         "desktop.txt" => &["top", "auto"],
         _ => &[],
@@ -365,9 +386,10 @@ fn valid_field(file: &str, key: &str, v: &Value) -> bool {
     if HOME_LISTS.contains(&file) {
         return v.as_array().is_some_and(|ids| {
             ids.len() <= (file_limit(file) + 2) / 66
-                && ids.iter().all(|id| id.as_str().is_some_and(|s|
-                    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-                ))
+                && ids.iter().all(|id| {
+                    id.as_str()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
         });
     }
     let range = match key {
@@ -379,7 +401,9 @@ fn valid_field(file: &str, key: &str, v: &Value) -> bool {
         "Resolution" | "Turns" => 0..=3,
         "Vision" | "QualityVersion" => 0..=1,
         "FrameSpeed" => 1..=100,
-        "CoverHold" | "PalmHold" | "ShushHold" | "VictoryHold" | "HornsHold" | "FistHold" => 250..=2500,
+        "CoverHold" | "PalmHold" | "ShushHold" | "VictoryHold" | "HornsHold" | "FistHold" => {
+            250..=2500
+        }
         "Engine" | "Mix" => 0..=2,
         "Curve" => return valid_curve(v),
         "Preset" => 0..=6,
@@ -406,13 +430,16 @@ fn valid_field(file: &str, key: &str, v: &Value) -> bool {
         "Mode" | "NightMode" => 0..=19,
         "DayStart" | "NightStart" => 0..=1439,
         "Tint" => -1..=0xffffff,
-        "Interval" => return matches!(v.as_i64(),Some(0|5|15|30|60|180|720|1440)),
+        "Interval" => return matches!(v.as_i64(), Some(0 | 5 | 15 | 30 | 60 | 180 | 720 | 1440)),
         "Playlist" => {
             return v.as_array().is_some_and(|order| {
-                let mut unique=HashSet::new();
-                order.len()<=20 && order.iter().all(|scene| {
-                    scene.as_u64().is_some_and(|id| id<20 && unique.insert(id))
-                })
+                let mut unique = HashSet::new();
+                order.len() <= 20
+                    && order.iter().all(|scene| {
+                        scene
+                            .as_u64()
+                            .is_some_and(|id| id < 20 && unique.insert(id))
+                    })
             })
         }
         "Palette" => 0..=7,
@@ -442,8 +469,11 @@ fn check_cooling(values: &Fields) -> Res<()> {
 fn fields(file: &str, data: &[u8]) -> Res<Fields> {
     if HOME_LISTS.contains(&file) {
         let text = std::str::from_utf8(data)?.trim_start_matches('\u{feff}');
-        let ids = text.lines().filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.to_ascii_uppercase())).collect();
+        let ids = text
+            .lines()
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_ascii_uppercase()))
+            .collect();
         return Ok(Fields::from([("ids".into(), Value::Array(ids))]));
     }
     if data.is_empty() {
@@ -466,7 +496,11 @@ fn combine(file: &str, old: &[u8], updates: &Fields) -> Res<Vec<u8>> {
     if HOME_LISTS.contains(&file) {
         let ids = updates.get("ids").ok_or(INVALID)?;
         require(updates.len() == 1 && valid_field(file, "ids", ids))?;
-        let lines = ids.as_array().ok_or(INVALID)?.iter().map(|id| id.as_str().ok_or(INVALID))
+        let lines = ids
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .map(|id| id.as_str().ok_or(INVALID))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(lines.join("\r\n").to_ascii_uppercase().into_bytes());
     }
@@ -906,27 +940,33 @@ mod tests {
     #[test]
     fn home_lists_only_export_local_display_preferences() -> Res<()> {
         let dir = setup()?;
-        let root=&dir.0;
-        let db=open(root)?;
-        let ids=format!("{}\r\n{}", "A".repeat(64), "0".repeat(64));
+        let root = &dir.0;
+        let db = open(root)?;
+        let ids = format!("{}\r\n{}", "A".repeat(64), "0".repeat(64));
         fs::write(root.join(HOME_LISTS[0]), format!("\u{feff}{ids}\r\n"))?;
         fs::write(root.join(HOME_LISTS[1]), "")?;
         fs::write(root.join("home-token.dat"), "private")?;
         fs::write(root.join("layout-meetings.json"), "private")?;
-        db.execute_batch("INSERT INTO settings VALUES ('background-updates',1),('last-update-check',500)")?;
-        let snapshot=Snapshot::capture(root,&db)?;
+        db.execute_batch(
+            "INSERT INTO settings VALUES ('background-updates',1),('last-update-check',500)",
+        )?;
+        let snapshot = Snapshot::capture(root, &db)?;
         assert!(!snapshot.settings.contains_key("background-updates"));
         assert!(!snapshot.settings.contains_key("last-update-check"));
         assert!(!serde_json::to_string(&snapshot)?.contains("private"));
-        let key=save(root)?;
+        let key = save(root)?;
         fs::write(root.join(HOME_LISTS[0]), "")?;
         fs::write(root.join(HOME_LISTS[1]), &ids)?;
-        load(root,&key)?;
-        assert_eq!(fs::read_to_string(root.join(HOME_LISTS[0]))?,ids);
+        load(root, &key)?;
+        assert_eq!(fs::read_to_string(root.join(HOME_LISTS[0]))?, ids);
         assert!(fs::read(root.join(HOME_LISTS[1]))?.is_empty());
-        for invalid in [Value::String("token".into()), serde_json::json!(["unknown"]),
-                         serde_json::json!(["Z".repeat(64)]),serde_json::json!(vec!["A".repeat(64);994])] {
-            assert!(!valid_field(HOME_LISTS[0],"ids",&invalid));
+        for invalid in [
+            Value::String("token".into()),
+            serde_json::json!(["unknown"]),
+            serde_json::json!(["Z".repeat(64)]),
+            serde_json::json!(vec!["A".repeat(64); 994]),
+        ] {
+            assert!(!valid_field(HOME_LISTS[0], "ids", &invalid));
         }
         Ok(())
     }
@@ -961,8 +1001,16 @@ mod tests {
         assert_eq!(c["CoverHold"], 450);
         assert_eq!(c["ShushHold"], 1200);
         assert_eq!(c["FistHold"], 1000);
-        assert!(!valid_field("camera.json","ShushHold",&serde_json::json!(249)));
-        assert!(!valid_field("camera.json","FistHold",&serde_json::json!(2501)));
+        assert!(!valid_field(
+            "camera.json",
+            "ShushHold",
+            &serde_json::json!(249)
+        ));
+        assert!(!valid_field(
+            "camera.json",
+            "FistHold",
+            &serde_json::json!(2501)
+        ));
         assert_eq!(c["QualityFirst"], true);
         assert_eq!(c["Mode"], 2);
         assert_eq!(c["ShareStudio"], false);
@@ -1092,22 +1140,22 @@ mod tests {
         assert_eq!(result[key]["Palette"], 7);
         assert_eq!(result[key]["Glyphs"], "local");
         assert_eq!(result[key]["Disabled"], true);
-        assert_eq!(result[key]["Playlist"],serde_json::json!([5,0,19]));
-        assert_eq!(result[key]["Tint"],16777215);
-        assert_eq!(result[key]["Interval"],180);
-        assert_eq!(result[key]["NightStart"],1170);
-        assert_eq!(result[key]["Clock"],true);
-        assert_eq!(result[key]["Covered"],false);
+        assert_eq!(result[key]["Playlist"], serde_json::json!([5, 0, 19]));
+        assert_eq!(result[key]["Tint"], 16777215);
+        assert_eq!(result[key]["Interval"], 180);
+        assert_eq!(result[key]["NightStart"], 1170);
+        assert_eq!(result[key]["Clock"], true);
+        assert_eq!(result[key]["Covered"], false);
         for (field, invalid) in [
-            ("Playlist",serde_json::json!([0,5,0])),
-            ("Playlist",serde_json::json!([20])),
-            ("Playlist",serde_json::json!(["0"])),
-            ("Interval",serde_json::json!(61)),
-            ("NightStart",serde_json::json!(1440)),
-            ("Tint",serde_json::json!(16777216)),
-            ("Clock",serde_json::json!(1)),
+            ("Playlist", serde_json::json!([0, 5, 0])),
+            ("Playlist", serde_json::json!([20])),
+            ("Playlist", serde_json::json!(["0"])),
+            ("Interval", serde_json::json!(61)),
+            ("NightStart", serde_json::json!(1440)),
+            ("Tint", serde_json::json!(16777216)),
+            ("Clock", serde_json::json!(1)),
         ] {
-            assert!(!valid_field("wall.json",field,&invalid));
+            assert!(!valid_field("wall.json", field, &invalid));
         }
         Ok(())
     }
