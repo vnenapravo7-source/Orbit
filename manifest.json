@@ -1,10 +1,1 @@
-{
-  "fastdvdnet-5-192.onnx": {
-    "bytes": 9930014,
-    "sha256": "1e48fe1deee1f9d0160aee4d3ed98db1d89866ee94c8d2d269de08e9e58c1f03"
-  },
-  "realbasicvsr-3-128.onnx": {
-    "bytes": 33672523,
-    "sha256": "c7290f8324e262985697dd0e866471c9dca6b669fe5dcecb1ef1b3f11172d46a"
-  }
-}
+{}
