@@ -54,7 +54,10 @@ fn gather(rx: mpsc::Receiver<(usize, Output)>, count: usize, end: Instant) -> Ou
     let mut replies = vec![];
     for _ in 0..count {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok((i, rows)) => replies.push((i, rows?)),
+            Ok((i, rows)) => match rows {
+                Ok(items) => replies.push((i, items)),
+                Err(error) => eprintln!("{error}"),
+            },
             Err(_) => break,
         }
     }
@@ -79,6 +82,18 @@ unsafe fn read_source(h: HMONITOR, req: &Request, all: &[Screen], internal: &[St
     let source = wide(&info.szDevice);
     let mut count = 0;
     if GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut count).is_err() || count == 0 {
+        if !all
+            .iter()
+            .any(|screen| screen.source.eq_ignore_ascii_case(&source))
+        {
+            let display = Screen::new(source.clone(), String::new(), String::new());
+            list.push(Item(
+                format!("ddc:{source}:0"),
+                display.label("Монитор"),
+                -1,
+                false,
+            ));
+        }
         return Ok(list);
     }
     let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
@@ -134,20 +149,31 @@ unsafe fn read_source(h: HMONITOR, req: &Request, all: &[Screen], internal: &[St
         }
         let (mut low, mut cur, mut high) = (0, 0, 0);
         let dev = m.hPhysicalMonitor;
-        if GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) == 0
-            || high <= low
-            || !(low..=high).contains(&cur)
-        {
-            continue;
+        let native = GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) != 0
+            && high > low
+            && (low..=high).contains(&cur);
+        if !native {
+            low = 0;
+            if GetVCPFeatureAndVCPFeatureReply(dev, 0x10, None, &mut cur, Some(&mut high)) == 0
+                || high == 0
+                || cur > high
+            {
+                list.push(Item(key, label, -1, false));
+                continue;
+            }
         }
         if req.key == key && req.action == "set" {
             let target = low
                 + (((high - low) as f64 * req.value.clamp(0, 100) as f64 / 100.).round() as u32);
-            if SetMonitorBrightness(dev, target) == 0
-                || GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) == 0
-                || high <= low
-                || !(low..=high).contains(&cur)
-            {
+            let accepted = if native {
+                SetMonitorBrightness(dev, target) != 0
+                    && GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) != 0
+            } else {
+                SetVCPFeature(dev, 0x10, target) != 0
+                    && GetVCPFeatureAndVCPFeatureReply(dev, 0x10, None, &mut cur, Some(&mut high))
+                        != 0
+            };
+            if !accepted || high <= low || !(low..=high).contains(&cur) {
                 failed = true;
                 continue;
             }
@@ -155,7 +181,9 @@ unsafe fn read_source(h: HMONITOR, req: &Request, all: &[Screen], internal: &[St
         let pct = (cur.saturating_sub(low) as f64 * 100. / (high - low) as f64).round() as i32;
         list.push(Item(key, label, pct, false))
     }
-    DestroyPhysicalMonitors(&monitors).map_err(|e| e.to_string())?;
+    if let Err(error) = DestroyPhysicalMonitors(&monitors) {
+        eprintln!("{error}");
+    }
     if failed {
         return Err("Монитор не подтвердил изменение".into());
     }
@@ -224,9 +252,9 @@ fn brightness(req: &Request) -> Output {
             rows.push(Item(format!("panel:{instance}"), label, *value, false));
         }
     }
-    let external = match unsafe { screens(req, all, internal) } {
+    let external = match unsafe { screens(req, all.clone(), internal.clone()) } {
         Ok(data) => data,
-        Err(e) if !rows.is_empty() && (req.action != "set" || req.key.starts_with("panel:")) => {
+        Err(e) if req.action != "set" || req.key.starts_with("panel:") => {
             eprintln!("{e}");
             vec![]
         }
@@ -236,14 +264,22 @@ fn brightness(req: &Request) -> Output {
         use windows::Win32::System::Wmi::{WBEM_E_INVALID_CLASS, WBEM_E_NOT_SUPPORTED};
         let missing_provider =
             [WBEM_E_INVALID_CLASS.0, WBEM_E_NOT_SUPPORTED.0].contains(&e.code().0);
-        if (external.is_empty() && !missing_provider)
+        if (external.is_empty() && all.is_empty() && !missing_provider)
             || (req.action == "set" && req.key.starts_with("panel:"))
         {
             return Err(e.to_string());
         }
     }
     rows.extend(external);
-    if req.action == "set" && !rows.iter().any(|r| r.0 == req.key) {
+    if req.action != "set" {
+        for screen in &all {
+            let key = screen.key(&all);
+            if !internal.contains(&screen.id) && !rows.iter().any(|r| r.0 == key) {
+                rows.push(Item(key, screen.label("Монитор"), -1, false));
+            }
+        }
+    }
+    if req.action == "set" && !rows.iter().any(|r| r.0 == req.key && r.2 >= 0) {
         return Err("Монитор отключён или не поддерживает регулировку яркости".into());
     }
     Ok(rows)
@@ -342,7 +378,8 @@ mod tests {
         let row = |id: &str| Ok(vec![Item(id.to_owned(), id.to_owned(), 55, false)]);
         tx.send((2, row("c"))).unwrap();
         tx.send((0, row("a"))).unwrap();
-        let items = gather(rx, 3, Instant::now() + Duration::from_millis(10)).unwrap();
+        tx.send((1, Err("Ошибка драйвера".into()))).unwrap();
+        let items = gather(rx, 4, Instant::now() + Duration::from_millis(10)).unwrap();
         assert_eq!(
             items.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
             ["a", "c"]

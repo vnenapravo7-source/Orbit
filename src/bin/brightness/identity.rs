@@ -1,6 +1,9 @@
 use windows::{
     core::{w, HSTRING},
-    Win32::{Devices::Display::*, Foundation::*, System::Registry::*},
+    Win32::{
+        Devices::Display::*, Foundation::*, Graphics::Gdi::*, System::Registry::*,
+        UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME,
+    },
 };
 
 pub fn wide(data: &[u16]) -> String {
@@ -18,7 +21,7 @@ pub fn instance(path: &str) -> String {
         .to_ascii_uppercase()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Screen {
     pub source: String,
     pub id: String,
@@ -223,9 +226,49 @@ pub unsafe fn topology() -> Vec<Screen> {
             };
             all.push(display);
         }
-        return all;
+        if !all.is_empty() {
+            return all;
+        }
+        break;
     }
-    vec![]
+    gdi_topology()
+}
+unsafe fn gdi_topology() -> Vec<Screen> {
+    let mut all = Vec::new();
+    for index in 0..64 {
+        let mut adapter = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if !EnumDisplayDevicesW(None, index, &mut adapter, 0).as_bool() {
+            break;
+        }
+        if adapter.StateFlags.0 & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP.0 == 0 {
+            continue;
+        }
+        let source = wide(&adapter.DeviceName);
+        for target in 0..32 {
+            let mut monitor = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            if !EnumDisplayDevicesW(
+                windows::core::PCWSTR(adapter.DeviceName.as_ptr()),
+                target,
+                &mut monitor,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+            .as_bool()
+            {
+                break;
+            }
+            let id = instance(&wide(&monitor.DeviceID));
+            if !id.is_empty() && !all.iter().any(|s: &Screen| s.id == id) {
+                all.push(Screen::new(source.clone(), id, wide(&monitor.DeviceString)));
+            }
+        }
+    }
+    all
 }
 
 #[test]

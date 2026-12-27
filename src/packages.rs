@@ -179,6 +179,8 @@ pub fn start(id: &str, dark: bool, limit: i32, audio: bool, keys: &str) -> Resul
         )
         .stdin(Stdio::piped());
     } else {
+        let error = fs::File::create(startup_error_path(id)).map_err(|e| e.to_string())?;
+        cmd.stderr(error);
         cmd.env_remove("ORBIT_AUDIO")
             .env_remove("ORBIT_AUDIO_SHA256");
         if id == "voice" && audio {
@@ -192,15 +194,41 @@ pub fn start(id: &str, dark: bool, limit: i32, audio: bool, keys: &str) -> Resul
     }
     cmd.spawn().map_err(|e| e.to_string())
 }
-pub fn show(id: &str) -> Result<(), String> {
-    let mut c = command(id)?
-        .arg("show")
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
-        let _ = c.wait();
+fn startup_error_path(id: &str) -> PathBuf {
+    module(id).with_extension("startup.txt")
+}
+pub fn exit_reason(id: &str, status: std::process::ExitStatus) -> String {
+    let details = fs::File::open(startup_error_path(id)).ok().and_then(|f| {
+        let mut bytes = vec![];
+        f.take(4096).read_to_end(&mut bytes).ok()?;
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| line.chars().take(240).collect::<String>())
     });
-    Ok(())
+    let code = status.code().unwrap_or(-1) as u32;
+    if let Some(details) = details {
+        return format!("{id} · {details}");
+    }
+    match code {
+        0x80131700 | 0x80008096 | 0xc0000135 => {
+            format!("{id} · Windows не загрузила среду выполнения (0x{code:08X}).")
+        }
+        _ => format!("{id} · процесс завершился с кодом 0x{code:08X}."),
+    }
+}
+pub fn show(pid: u32) -> Result<(), String> {
+    use windows::{
+        core::HSTRING,
+        Win32::{Foundation::CloseHandle, System::Threading::*},
+    };
+    let name = HSTRING::from(format!(r"Local\Orbit03-open-{pid}"));
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, false, &name).map_err(|e| e.to_string())?;
+        let result = SetEvent(event).map_err(|e| e.to_string());
+        let _ = CloseHandle(event);
+        result
+    }
 }
 pub fn stop(mut c: Child) {
     let mut needs_event = c.stdin.take().is_none();

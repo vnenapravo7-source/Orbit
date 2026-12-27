@@ -103,6 +103,7 @@ impl State {
         ui.set_eq_title(device.title);
         ui.set_mic(key.starts_with("in:"));
         ui.set_selected_band(5);
+        ui.set_eq_details(false);
         ui.set_routes(
             Rc::new(VecModel::from(
                 current

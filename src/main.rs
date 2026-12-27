@@ -24,6 +24,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 type Status = Result<(), String>;
 enum Event {
     Update(Result<Option<maintenance::Update>, String>),
+    OpenTimeout(String, u32),
     Hardware(String, Output),
     Stream(u64, Option<String>),
     Read(String, Output),
@@ -262,7 +263,21 @@ impl State {
                 return Ok(());
             }
             if !native(id) {
-                return packages::show(id);
+                let pid = self.workers.get(id).ok_or("Модуль ещё не запущен")?.id();
+                if packages::show(pid).is_err() {
+                    let tx = self.tx.clone();
+                    let id = id.to_owned();
+                    std::thread::spawn(move || {
+                        for _ in 0..50 {
+                            std::thread::sleep(Duration::from_millis(100));
+                            if packages::show(pid).is_ok() {
+                                return;
+                            }
+                        }
+                        let _ = tx.send(Event::OpenTimeout(id, pid));
+                    });
+                }
+                return Ok(());
             }
         }
         ui.set_passkey("".into());
@@ -273,7 +288,7 @@ impl State {
             m.map_or(
                 match id {
                     "active" => "Включённые",
-                    "about" => "sTools   0.4.0",
+                    "about" => concat!("sTools   ", env!("CARGO_PKG_VERSION")),
                     "settings" => "Настройки",
                     "eq" => "Эквалайзер",
                     "display" => "Настройка экрана",
@@ -538,7 +553,7 @@ impl State {
             | "preset" => self.adjust(ui, action, key, value)?,
             "stream" => self.stream(ui, key)?,
             "licenses" => {
-                let file = packages::root().join("ThirdParty-0.4.0.txt");
+                let file = packages::root().join("ThirdParty-0.4.1.txt");
                 let data = flate2::read::GzDecoder::new(
                     &include_bytes!("../assets/ThirdParty.txt.gz")[..],
                 );
@@ -658,6 +673,11 @@ impl State {
                     self.catalog(ui);
                     ui.set_status(msg.into());
                 }
+                Event::OpenTimeout(id, pid) => {
+                    if self.workers.get(&id).is_some_and(|c| c.id() == pid) {
+                        ui.set_status(format!("{id} · окно не ответило за 5 секунд.").into());
+                    }
+                }
                 Event::Update(result) => {
                     ui.set_checking(false);
                     match result {
@@ -688,11 +708,13 @@ impl State {
                                     "battery" => {
                                         "Нет показаний Bluetooth или поддерживаемых USB-приёмников."
                                     }
-                                    "brightness" => "Мониторы недоступны. Проверьте DDC/CI.",
+                                    "brightness" => {
+                                        "Windows не вернула ни одного активного экрана."
+                                    }
                                     _ => "Нет активных аудиоустройств.",
                                 }
                             } else {
-                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Левый клик по sTools в трее открывает ползунки.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
+                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Левый клик по sTools в трее открывает ползунки доступных экранов.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
                             };
                             if id == "battery" {
                                 charge::names(&self.db, &mut items);
@@ -759,10 +781,17 @@ impl State {
                 .workers
                 .iter_mut()
                 .filter_map(|(id, c)| {
-                    (id != "stream" && matches!(c.try_wait(), Ok(Some(_)))).then(|| id.clone())
+                    if id == "stream" {
+                        None
+                    } else {
+                        c.try_wait()
+                            .ok()
+                            .flatten()
+                            .map(|status| (id.clone(), status))
+                    }
                 })
                 .collect();
-            for id in dead {
+            for (id, status) in dead {
                 self.workers.remove(&id);
                 if id == "audio" {
                     ui.set_guarded(false);
@@ -771,10 +800,7 @@ impl State {
                     let _ = self.db.set(&id, false);
                 }
                 self.catalog(ui);
-                ui.set_status(
-                    format!("Модуль {id} остановлен. Проверьте устройства и .NET Framework 4.8.")
-                        .into(),
-                );
+                ui.set_status(packages::exit_reason(&id, status).into());
             }
             for (id, period) in [("audio", 20), ("brightness", 60), ("battery", 300)] {
                 if self.tick.is_multiple_of(period)
@@ -891,7 +917,7 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        if let Some(previous) = ["v0.3.1", "v0.3.0"]
+        if let Some(previous) = ["v0.4.0", "v0.3.1", "v0.3.0"]
             .map(|v| packages::root().join(v))
             .into_iter()
             .find(|p| p.is_dir())

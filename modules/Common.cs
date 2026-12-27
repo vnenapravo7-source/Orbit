@@ -87,7 +87,6 @@ abstract class Orbit : Form
     protected static Color Accent = Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
     static string Id = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
     protected const string IpcPrefix = @"Local\Orbit03-";
-    static string Signal = IpcPrefix + Id;
     protected static Timer Every(int ms, Action tick)
     {
         var t = new Timer { Interval = ms };
@@ -479,34 +478,21 @@ abstract class Orbit : Form
         {
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
                 SetProcessDpiAwarenessContext(new IntPtr(-4));
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
 #if PREVIEW
             if (Tool.RunDecoder(args)) return;
 #endif
-            if (args.Length == 1 && args[0] == "show")
-            {
-                // A just-started module may still be loading the CLR. Never create its singleton here.
-                for (int i = 0; i < 10; i++)
-                {
-                    System.Threading.EventWaitHandle existing;
-                    if (System.Threading.EventWaitHandle.TryOpenExisting(Signal, out existing))
-                    {
-                        using (existing) existing.Set();
-                        return;
-                    }
-                    System.Threading.Thread.Sleep(35);
-                }
-                return;
-            }
-            bool first;
+            // The hub owns one process per module. Key IPC by its PID so that
+            // an orphan from a previous launch cannot receive this window request.
+            int self = Process.GetCurrentProcess().Id;
             using (var signal = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
-                                                                     Signal, out first))
+                                                                     IpcPrefix + "open-" + self))
             {
-                if (!first) { signal.Set(); return; }
                 int pid = 0;
                 if (args.Length > 0 && !Int32.TryParse(args[0], out pid)) throw new ArgumentException("Ожидался PID sTools.");
                 using (var stop = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
-                    IpcPrefix + "stop-" + Process.GetCurrentProcess().Id))
+                    IpcPrefix + "stop-" + self))
                 using (var parent = args.Length > 0 ? Process.GetProcessById(pid) : null)
                 using (Orbit app = new Tool())
                 {
@@ -543,7 +529,8 @@ abstract class Orbit : Form
         }
         catch (Exception e)
         {
-            Warn(e.Message);
+            Console.Error.WriteLine(e.GetType().Name + ": " + e.Message);
+            if (args.Length == 0) Warn(e.Message);
             Environment.ExitCode = 1;
         }
     }

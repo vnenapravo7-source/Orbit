@@ -132,7 +132,7 @@ impl State {
         if !self
             .cache
             .get("brightness")
-            .is_some_and(|rows| rows.iter().any(|r| r.0 == key))
+            .is_some_and(|rows| rows.iter().any(|r| r.0 == key && r.2 >= 0))
         {
             return;
         }
@@ -141,7 +141,7 @@ impl State {
             .get("brightness")
             .into_iter()
             .flatten()
-            .filter(|d| ui.get_sync() || key == d.0)
+            .filter(|d| d.2 >= 0 && (ui.get_sync() || key == d.0))
             .map(|d| d.0.clone())
             .collect::<Vec<_>>();
         for id in targets {
