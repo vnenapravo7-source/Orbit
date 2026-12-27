@@ -270,12 +270,14 @@ static class ProTests
     static void Benchmark(string dir)
     {
         using(var input=new Bitmap(Path.Combine(dir,"astronaut.png")))
-        using(var hd=FrameOps.Scale(input,new Size(1280,720),true))
+        foreach(int h in new[]{720,1080})
+        using(var hd=FrameOps.Scale(input,new Size(h*16/9,h),true))
         foreach(var mode in new[]{Effect.Noise,Effect.Detail,Effect.Upscale,Effect.EspcnFast,Effect.Raisr})
         using(var engine=new SuperResolution(Console.WriteLine))
         {
             var o=new CameraOptions{ModelFolder=dir,Features=mode,Strength=85,Report=new QualityReport(),
-                TargetHeight=CameraAssets.Has(CameraAssets.LiveScale,mode)?1440:0,FrameBudgetMs=18};
+                TargetHeight=CameraAssets.Has(CameraAssets.LiveScale,mode)?2*h:0,FrameBudgetMs=18};
+            byte[] baseline=FrameProbe.Reference(hd,FrameOps.Fit(hd.Size,o.TargetHeight));
             int live=0;
             for(int i=0;i<6;i++)
             {
@@ -289,9 +291,11 @@ static class ProTests
                 {
                     engine.Process(ref frame,o);
                     var q=o.Report.Current;
-                    Console.WriteLine("{0} {1} {2} {3:0.0}ms applied {4} paused {5} | {6}x{7}",
-                        mode,o.PrioritizeQuality?"full":"fps",i,q.Ms,q.Applied,q.Paused,q.Width,q.Height);
+                    int changed=FrameProbe.Changed(baseline,FrameProbe.Read(frame));
+                    Console.WriteLine("{0} {1} {2} {3:0.0}ms applied {4} paused {5} | {6}x{7} changed {8}%",
+                        mode,o.PrioritizeQuality?"full":"fps",i,q.Ms,q.Applied,q.Paused,q.Width,q.Height,changed);
                     Check(q.Failed==0 && frame.Size==FrameOps.Fit(hd.Size,o.TargetHeight),"live HD dimensions");
+                    if((q.Applied&mode)!=0)Check(changed>0,"reported but no output change at "+h+"p for "+mode);
                     if(o.PrioritizeQuality)Check(q.Applied==mode && q.Paused==0,"quality always processes "+mode);
                     if(!o.PrioritizeQuality && (q.Applied&mode)!=0)live++;
                 }

@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 mod bluetooth;
 #[path = "battery/headsets.rs"]
 mod headsets;
+#[path = "battery/identity.rs"]
+mod identity;
+use identity::address;
 #[path = "battery/standard.rs"]
 mod standard;
 #[path = "battery/windows_battery.rs"]
@@ -103,6 +106,23 @@ fn normalize(mut readings: Vec<Reading>) -> Vec<Item> {
     // a second provider returns a fresher level. Same names are not evidence
     // of identity: two identical receivers must keep separate settings.
     readings.retain(|d| matches!(d.item.2, 0..=100 | -2) && !d.item.0.is_empty());
+    // A PnP service may expose only the Bluetooth address; a second service
+    // may only expose the container. Bridge those records before choosing
+    // providers, and never let a shared dongle join conflicting addresses.
+    let mut addresses=BTreeMap::new();
+    for r in &readings {
+        if let (Some(container),Some(address))=(r.physical.container,r.physical.address) {
+            addresses.entry(container).and_modify(|stored| {
+                if *stored!=Some(address){*stored=None;}
+            }).or_insert(Some(address));
+        }
+    }
+    for r in &mut readings {
+        if let Some(address)=r.physical.container.and_then(|id|addresses.get(&id)) {
+            if address.is_none(){r.physical.container=None;}
+            else {r.physical.address=*address;}
+        }
+    }
     readings.sort_by(|a, b| {
         let rank = |r: &Reading| match r.origin {
             Origin::Vendor => 0,
@@ -197,15 +217,6 @@ fn main() {
     worker(|_| scan())
 }
 
-fn address(key: &str) -> Option<u64> {
-    key.split(['\\', '_', '&']).find_map(|s| {
-        if s.len() == 12 {
-            u64::from_str_radix(s, 16).ok().filter(|v| *v != 0)
-        } else {
-            None
-        }
-    })
-}
 fn listen_for(d: &HidDevice, timeout: u64, parse: impl Fn(&[u8]) -> Option<i32>) -> Option<i32> {
     let deadline = Instant::now() + Duration::from_millis(timeout);
     let mut bytes = [0; 128];
@@ -565,6 +576,28 @@ mod tests {
         assert_eq!(items[0].2, 80);
         assert_eq!(items[1].2, 10);
         assert_eq!(container_id(0xffff_ffff_ffff_ffff), None);
+    }
+    #[test]
+    fn identity_bridge_is_order_independent_and_shared_radios_do_not_mix() {
+        let address=0xffee_4433_1221;
+        let bridge=|name:&str,container:u128,origin:Origin,pct:i32,addr:Option<u64>| {
+            let mut r=sample(name,container,origin,pct);
+            r.physical.address=addr;
+            r
+        };
+        let rows=normalize(vec![
+            bridge("hid:1",7,Origin::Standard,63,None),
+            bridge("BTH",0,Origin::Bluetooth,45,Some(address)),
+            bridge("LE",7,Origin::Gatt,76,Some(address))
+        ]);
+        assert_eq!(rows.len(),1);
+        assert_eq!((&*rows[0].0,rows[0].2),("BTH",76));
+        let rows=normalize(vec![
+            bridge("hid:1",7,Origin::Standard,63,None),
+            bridge("BTH",7,Origin::Bluetooth,45,Some(address)),
+            bridge("LE",7,Origin::Gatt,76,Some(address+1))
+        ]);
+        assert_eq!(rows.iter().map(|r|r.2).collect::<Vec<_>>(),[45,76,63]);
     }
     #[test]
     fn source_failures_cannot_fabricate_rows_or_mask_success() {

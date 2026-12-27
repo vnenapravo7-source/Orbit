@@ -35,24 +35,44 @@ pub fn instance(path: &str) -> String {
     format!(r"DISPLAY\{code}\{id}")
 }
 
-pub fn generic(name: &str) -> bool {
+fn placeholder(name: &str) -> bool {
     let name = name.trim().to_lowercase();
     let short = name.trim_start_matches(r"\\.\");
     matches!(
         short,
-        "" | "generic pnp monitor"
+        "" | "generic monitor"
+            | "generic pnp monitor"
             | "generic non-pnp monitor"
             | "monitor"
             | "монитор"
             | "универсальный монитор pnp"
+            | "универсальный монитор"
             | "стандартный монитор pnp"
             | "монитор pnp"
             | "универсальный монитор без поддержки pnp"
             | "default monitor"
             | "default_monitor"
+            | "unknown monitor"
+            | "unknown"
+            | "неизвестный монитор"
+            | "неизвестно"
     ) || short
         .strip_prefix("display")
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+}
+// Generic Windows display drivers may still include the actual model in
+// parentheses. Do not remove parentheses that are part of the model name.
+pub fn friendly(name: &str) -> &str {
+    let name = name.trim();
+    if let Some((prefix,model)) = name.strip_suffix(')').and_then(|s| s.split_once(" (")) {
+        if placeholder(prefix) {
+            return model.trim();
+        }
+    }
+    name
+}
+pub fn generic(name:&str) -> bool {
+    placeholder(friendly(name))
 }
 #[derive(Clone, Default)]
 pub struct Screen {
@@ -85,10 +105,13 @@ fn edid(data: &[u8]) -> Option<(String, Option<String>)> {
     };
     let serial = text(0xff);
     let numeric = u32::from_le_bytes(block[12..16].try_into().unwrap());
+    let valid = serial.to_ascii_uppercase();
     let serial = if serial
         .chars()
         .any(|c| c.is_ascii_alphanumeric() && c != '0')
-        && !serial.eq_ignore_ascii_case("unknown")
+        && !matches!(valid.as_str(), "UNKNOWN"|"N/A"|"NONE"|"NOT AVAILABLE")
+        && !(valid.len()>=6 && valid.bytes().all(|c|c==b'F'))
+        && serial.bytes().all(|c| matches!(c, b' '..=b'~') && c!=b'|')
     {
         Some(serial)
     } else if numeric != 0 && numeric != u32::MAX {
@@ -148,7 +171,7 @@ impl Screen {
             if !self.code().is_empty()
                 && all
                     .iter()
-                    .filter(|s| s.code() == self.code() && s.serial == self.serial)
+                    .filter(|s| s.code() == self.code() && s.serial.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(serial)))
                     .count()
                     == 1
             {
@@ -159,9 +182,9 @@ impl Screen {
     }
     pub fn label(&self, fallback: &str) -> String {
         let mut label = if !generic(&self.model) {
-            self.model.clone()
+            friendly(&self.model).to_owned()
         } else if !generic(fallback) && fallback != "Встроенный экран" {
-            fallback.to_owned()
+            friendly(fallback).to_owned()
         } else if !self.connector.is_empty() {
             self.connector.to_owned()
         } else if !generic(self.code())
@@ -213,15 +236,17 @@ pub fn remember_duplicates(all: &mut [Screen], folder: &std::path::Path) -> std:
         .map(|screen| {
             let serial = screen.serial.as_ref()?;
             let key = format!("{}:{serial}", screen.code());
-            let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+            let hash = format!("{:x}", Sha256::digest(key.to_ascii_uppercase().as_bytes()));
             *counts.entry(hash.clone()).or_insert(0usize) += 1;
-            Some(hash)
+            let legacy=key.bytes().any(|b|b.is_ascii_lowercase()).then(||format!("{:x}",Sha256::digest(key.as_bytes())));
+            Some((hash,legacy))
         })
         .collect::<Vec<_>>();
     for (screen, marker) in all.iter_mut().zip(markers) {
-        let Some(hash) = marker else { continue };
+        let Some((hash,legacy)) = marker else { continue };
         let path = folder.join(&hash);
-        if path.try_exists()? {
+        let old=legacy.map(|key|folder.join(key).try_exists()).transpose()?.unwrap_or(false);
+        if path.try_exists()? || old {
             screen.serial = None;
         } else if counts[&hash] > 1 {
             std::fs::create_dir_all(folder)?;
@@ -394,8 +419,17 @@ pub fn merge(mut config: Vec<Screen>, gdi: Vec<Screen>) -> Vec<Screen> {
                 .any(|s| s.id == d.id && !s.source.eq_ignore_ascii_case(&d.source))
     });
 
+    // An unnamed DisplayConfig record cannot safely donate model, port,
+    // serial or internal-panel status to an arbitrary clone found by GDI.
+    let mut identities=std::collections::HashMap::<String,std::collections::HashSet<String>>::new();
+    for screen in config.iter().chain(&gdi).filter(|s| !s.id.is_empty()) {
+        identities.entry(screen.source.to_ascii_uppercase()).or_default().insert(screen.id.to_ascii_uppercase());
+    }
     let mut all = Vec::<Screen>::new();
     for item in config.into_iter().chain(gdi) {
+        if item.id.is_empty() && identities.get(&item.source.to_ascii_uppercase()).is_some_and(|ids|ids.len()>1) {
+            continue;
+        }
         let matches = |s: &&Screen| s.source.eq_ignore_ascii_case(&item.source);
         let same = all
             .iter()
@@ -446,6 +480,22 @@ fn validates_edid_before_reading_descriptors() {
     block[12] = 1;
     assert_eq!(edid(&block), None);
     assert_eq!(edid(&block[..89]), None);
+}
+
+#[test]
+fn placeholder_serial_numbers_do_not_identify_a_panel() {
+    let mut block = [0u8; 128];
+    block[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+    block[75]=0xff;
+    for serial in ["00000000","FFFFFF","N/A","Unknown","None","Bad|value","AB\nCD"] {
+        block[77..90].fill(0);
+        block[77..77+serial.len()].copy_from_slice(serial.as_bytes());
+        block[127]=block[..127].iter().fold(0u8, |a,b|a.wrapping_sub(*b));
+        assert_eq!(edid(&block).unwrap().1,None,"{serial}");
+    }
+    block[12..16].copy_from_slice(&0x4321u32.to_le_bytes());
+    block[127]=block[..127].iter().fold(0u8, |a,b|a.wrapping_sub(*b));
+    assert_eq!(edid(&block).unwrap().1.as_deref(), Some("00004321"));
 }
 
 #[test]

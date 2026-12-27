@@ -24,12 +24,14 @@ sealed class ScreenBuffer : IDisposable
     [DllImport("gdi32.dll",SetLastError=true)] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc,int mode);
-    internal readonly Bitmap Image;
+    internal readonly int Width,Height;
+    readonly Bitmap image;
     internal readonly IntPtr Dc,Data;
     readonly IntPtr dib,old;
     public ScreenBuffer(int width,int height)
     {
         if(width<16 || width>3840 || height<16 || height>2160) throw new ArgumentOutOfRangeException();
+        Width=width;Height=height;
         try
         {
             Dc=CreateCompatibleDC(IntPtr.Zero);
@@ -40,13 +42,49 @@ sealed class ScreenBuffer : IDisposable
             old=SelectObject(Dc,dib);
             if(old==IntPtr.Zero || old==new IntPtr(-1)) throw new Win32Exception();
             SetStretchBltMode(Dc,3); // COLORONCOLOR for the GDI compatibility path
-            Image=new Bitmap(width,height,width*4,PixelFormat.Format32bppRgb,Data);
+            image=new Bitmap(width,height,Stride(width),PixelFormat.Format24bppRgb,Data);
         }
         catch { Dispose();throw; }
     }
+    static int Stride(int width){return (width*3+3)&~3;}
+    // Both DXGI and GDI deliver a complete top-down BGRX surface into an
+    // exclusively owned slot. Compact it for the native JPEG codec in place.
+    // Each group is loaded before any write, and the destination never
+    // advances beyond unread pixels. The next fresh frame replaces all bytes.
+    internal static unsafe void Pack(IntPtr pixels,int bytes,int width,int height)
+    {
+        if(pixels==IntPtr.Zero || width<16 || width>3840 || height<16 || height>2160 ||
+           bytes<width*height*4)throw new ArgumentOutOfRangeException();
+        int stride=Stride(width);
+        for(int y=0;y<height;y++)
+        {
+            uint* from=(uint*)pixels+width*y;
+            uint* to=(uint*)((byte*)pixels+stride*y);
+            for(int count=width/4;count>0;count--)
+            {
+                uint a=from[0],b=from[1],c=from[2],d=from[3];
+                to[0]=(a&0xffffff)|(b<<24);
+                to[1]=((b&0xffffff)>>8)|(c<<16);
+                to[2]=(c>>16&255)|(d<<8);
+                from+=4;to+=3;
+            }
+            byte* tail=(byte*)to;
+            for(int x=0;x<(width&3);x++)
+            {
+                uint value=from[x];
+                *tail++=(byte)(value&255);*tail++=(byte)(value>>8&255);*tail++=(byte)(value>>16&255);
+            }
+            for(int p=3*width;p<stride;p++)*tail++=0;
+        }
+    }
+    internal void Encode(System.IO.Stream output,ImageCodecInfo codec,EncoderParameters settings)
+    {
+        Pack(Data,Width*Height*4,Width,Height);
+        image.Save(output,codec,settings);
+    }
     public void Dispose()
     {
-        if(Image!=null) Image.Dispose();
+        if(image!=null) image.Dispose();
         if(old!=IntPtr.Zero && old!=new IntPtr(-1)) SelectObject(Dc,old);
         if(dib!=IntPtr.Zero) DeleteObject(dib);
         if(Dc!=IntPtr.Zero) DeleteDC(Dc);
@@ -270,7 +308,7 @@ void Resize(uint3 id : SV_DispatchThreadID)
     }
     internal bool Read(ScreenBuffer frame,bool refresh)
     {
-        if (frame.Image.Width!=width || frame.Image.Height!=height) throw new ArgumentException();
+        if (frame.Width!=width || frame.Height!=height) throw new ArgumentException();
         bool changed=selected==null?DesktopFrame():WindowFrame();
         if(!changed && !refresh)return false;
         return Download(frame);
@@ -393,7 +431,7 @@ sealed class DesktopReader : IDisposable
             try { return desktop.Read(frame,refresh); }
             catch(Exception ex) { Fallback(ex); }
         }
-        int w=frame.Image.Width,h=frame.Image.Height;
+        int w=frame.Width,h=frame.Height;
         const uint flags=0x40cc0020; // SRCCOPY | CAPTUREBLT
         bool ok=area.Width==w && area.Height==h
             ? BitBlt(frame.Dc,0,0,w,h,screen,area.X,area.Y,flags)

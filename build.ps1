@@ -47,9 +47,11 @@ try {
         cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --bin stools-camera-setup
         if ($LASTEXITCODE) { throw 'Virtual camera installer build failed' }
     } finally { $env:STOOLS_CAMERA_DLL = $prevSource }
+    $readers = @('modules/shared/DocumentReader.cs','modules/shared/OfficeReader.cs','modules/shared/ExplorerView.cs')
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
+        if ($id -in @('preview','convert')) { $sources += $readers }
         if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
         if ($id -in @('pets','timer','desktop')) { $sources += '/define:PRELOAD' }
@@ -62,7 +64,7 @@ try {
                 $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
             }
         }
-        if (($id -in @('camera','studio','convert','cooling','cat','trace','home','voice','wall','layout','history')) -and (Test-Path "modules/$id")) {
+        if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
@@ -124,7 +126,7 @@ try {
         if ($LASTEXITCODE) { throw 'Native checks failed' }
         cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
         if ($LASTEXITCODE) { throw 'Virtual camera tests failed' }
-        Build-ManagedModule exe 'target/SphynxTests.exe' @('tests/Sphynx.cs','modules/cat/Model.cs')
+        Build-ManagedModule exe 'target/SphynxTests.exe' @('tests/Sphynx.cs','modules/cat/Model.cs','modules/cat/Placement.cs')
         & ./target/SphynxTests.exe
         if ($LASTEXITCODE) { throw 'Sphynx GLB tests failed' }
         Build-ManagedModule exe 'target/MonitoringTests.exe' @('tests/Monitoring.cs')
@@ -136,10 +138,22 @@ try {
         & ./target/TraceTests.exe
         if ($LASTEXITCODE) { throw 'Trace checks failed' }
         $convertTests = @('/main:ConvertTests','tests/Convert.cs','modules/Common.cs','modules/shared/Portable.cs','modules/convert.cs')
+        $convertTests += $readers
         $convertTests += @(Get-ChildItem 'modules/convert/*.cs' | ForEach-Object { $_.FullName })
         Build-ManagedModule exe 'target/ConvertTests.exe' $convertTests
         & ./target/ConvertTests.exe
         if ($LASTEXITCODE) { throw 'Convert checks failed' }
+        $assistantTests = @('/main:AssistantTests','tests/Assistant.cs','modules/Common.cs','modules/layout.cs','modules/camera/MediaUi.cs')
+        $assistantTests += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })
+        Build-ManagedModule exe 'target/AssistantTests.exe' $assistantTests
+        & ./target/AssistantTests.exe
+        if ($LASTEXITCODE) { throw 'Assistant checks failed' }
+        $previewTests = @('/main:PreviewTests','tests/Preview.cs','modules/Common.cs','modules/preview.cs')
+        $previewTests += $readers
+        $previewTests += @(Get-ChildItem 'modules/preview/*.cs' | ForEach-Object { $_.FullName })
+        Build-ManagedModule exe 'target/PreviewTests.exe' $previewTests
+        & ./target/PreviewTests.exe
+        if ($LASTEXITCODE) { throw 'Preview checks failed' }
         Build-ManagedModule exe 'target/PortableTests.exe' @('tests/Portable.cs','modules/shared/Portable.cs')
         & ./target/PortableTests.exe
         if ($LASTEXITCODE) { throw 'Portable checks failed' }

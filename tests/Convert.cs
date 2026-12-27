@@ -29,8 +29,114 @@ class ConvertTests
         job.Run(items,target,false);
         return Conversion.Destination(items[0],target);
     }
+    static byte[] Atom(string type,params byte[][] parts)
+    {
+        var content=parts.SelectMany(x=>x).ToArray();
+        return BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(content.Length+8))
+            .Concat(Encoding.ASCII.GetBytes(type)).Concat(content).ToArray();
+    }
+    static byte[] Track(string kind)
+    {
+        return Atom("trak",Atom("mdia",Atom("hdlr",new byte[8],Encoding.ASCII.GetBytes(kind))));
+    }
+    static byte[] Page(byte[] packet)
+    {
+        byte[] header=new byte[28];
+        Encoding.ASCII.GetBytes("OggS").CopyTo(header,0);
+        header[5]=2;header[26]=1;header[27]=(byte)packet.Length;
+        return header.Concat(packet).ToArray();
+    }
+    static void Streams(string dir)
+    {
+        string path=Path.Combine(dir,"подмена.m4a");
+        var file=Atom("ftyp",Encoding.ASCII.GetBytes("isom"),new byte[4]);
+        var payload=Atom("mdat",Encoding.ASCII.GetBytes("hdlr....soun"),new byte[70000]);
+        File.WriteAllBytes(path,file.Concat(payload).Concat(Atom("moov",Track("vide"))).ToArray());
+        Check(Read(path)[0].Format=="MP4" && !Choices(path).Contains("MP3") && Choices(path).Contains("TS"),
+              "movie track beyond 64 KiB, wrong extension and bogus audio tag");
+        File.WriteAllBytes(path,file.Concat(payload).Concat(Atom("moov",Track("soun"))).ToArray());
+        Check(Read(path)[0].Kind==ContentKind.Audio && !Choices(path).Contains("WEBM") &&
+            Choices(path).Contains("OPUS") && Choices(path).Contains("AAC"),"audio-only ISO file");
+        File.WriteAllBytes(path,file.Concat(payload).Concat(Atom("moov",Track("vide"),Track("soun"))).ToArray());
+        Check(Choices(path).Contains("WEBM") && Choices(path).Contains("MP3"),"sound extraction from true track");
+        var theora=Page(new byte[]{128}.Concat(Encoding.ASCII.GetBytes("theora")).ToArray());
+        var opus=Page(Encoding.ASCII.GetBytes("OpusHead"));
+        File.WriteAllBytes(path,opus.Concat(theora).ToArray());
+        Check(Read(path)[0].Format=="OGV" && Choices(path).Contains("MP3"),"audio-first Theora with Opus");
+        File.WriteAllBytes(path,theora.Concat(Encoding.ASCII.GetBytes("vorbis")).ToArray());
+        Check(!Choices(path).Contains("WAV"),"Ogg comment is not audio");
+        File.WriteAllBytes(path,opus);
+        Check(Read(path)[0].Format=="OPUS" && !Choices(path).Contains("OPUS"),"Opus elementary choice");
+        File.WriteAllBytes(path,new byte[]{73,68,51,4,0,0,0,4,0,0}.Concat(new byte[65536])
+            .Concat(new byte[]{255,241,80,128,0,255,252}).ToArray());
+        Check(Read(path)[0].Format=="AAC" && Choices(path).Contains("MP3"),"ADTS after large ID3v2 tag");
+        var packets=new byte[188*3];
+        for(int p=0;p<packets.Length;p+=188)
+        {
+            packets[p]=71;packets[p+1]=64;packets[p+3]=16;packets[p+6]=1;
+            packets[p+7]=(byte)(p==0?224:192);
+        }
+        File.WriteAllBytes(path,packets);
+        Check(Read(path)[0].Format=="TS" && Choices(path).Contains("MP3") && !Choices(path).Contains("TS"),
+              "transport stream audio detection");
+    }
+    static void Member(ZipArchive zip,string name,string xml)
+    {
+        using(var writer=new StreamWriter(zip.CreateEntry(name).Open()))writer.Write(xml);
+    }
+    static void Office(string dir,Conversion job)
+    {
+        string text="Ключ;Колонка;Пусто\n00015;\"пара\nстрок\";\n=2+2;\"кавычки \"\"и\"\" & <\";значение";
+        string csv=Path.Combine(dir,"таблица.csv");
+        File.WriteAllText(csv,text);
+        var sheet=Run(job,csv,"XLSX");
+        Check(Read(sheet)[0].Format=="XLSX" && Choices(sheet).Contains("CSV") &&
+            !Choices(sheet).Contains("XLSX"),"workbook choices");
+        string value=File.ReadAllText(Run(job,sheet,"TSV"));
+        Check(value==text.Replace(';','\t'),"multiline table and literal Excel cells");
+        using(var file=File.OpenRead(sheet))
+        using(var archive=new ZipArchive(file,ZipArchiveMode.Read))
+        using(var reader=new StreamReader(archive.GetEntry("xl/worksheets/sheet1.xml").Open()))
+        {
+            string data=reader.ReadToEnd();
+            Check(data.Contains("inlineStr") && data.Contains("=2+2") && !data.Contains("<f>"),"formula stays literal");
+        }
+        const string office="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const string package="http://schemas.openxmlformats.org/package/2006/relationships";
+        const string p="http://schemas.openxmlformats.org/presentationml/2006/main";
+        const string drawing="http://schemas.openxmlformats.org/drawingml/2006/main";
+        foreach(bool external in new[]{false,true})
+        {
+            string deck=Path.Combine(dir,external?"внешний.pptx":"слайды.zip");
+            using(var file=File.Create(deck))
+            using(var archive=new ZipArchive(file,ZipArchiveMode.Create))
+            {
+                Member(archive,"[Content_Types].xml","<Types/>");
+                Member(archive,"ppt/presentation.xml","<presentation xmlns='"+p+"' xmlns:r='"+office+"'>"+
+                    "<sldIdLst><sldId r:id='r3'/><sldId r:id='r1'/><sldId r:id='r2'/></sldIdLst></presentation>");
+                var links=new StringBuilder("<Relationships xmlns='"+package+"'>");
+                for(int i=1;i<=3;i++)
+                {
+                    string name="slides/slide"+i+".xml";
+                    links.Append("<Relationship Id='r"+i+"' Type='"+office+"/slide' Target='"+name+"'"+
+                        (external && i==3?" TargetMode='External'":"")+"/>");
+                    Member(archive,"ppt/"+name,"<sld xmlns='"+p+"' show='"+(i==1?0:1)+"'><p xmlns='"+drawing+
+                        "'><r><t>Слайд "+i+"</t></r></p></sld>");
+                }
+                Member(archive,"ppt/_rels/presentation.xml.rels",links.Append("</Relationships>").ToString());
+            }
+            if(external)Reject<InvalidDataException>(()=>Run(job,deck,"TXT"),"external slide target");
+            else Check(Read(deck)[0].Format=="PPTX" && !Choices(deck).Contains("CSV") &&
+                File.ReadAllText(Run(job,deck,"TXT"))=="Слайд 3\n\nСлайд 2","presentation order and hidden slides");
+        }
+    }
     static void Pictures(string dir,Conversion job,string archive)
     {
+        Conversion.CheckImageSize(new Size(8064,6048),true);
+        Conversion.CheckImageSize(new Size(8192,6144),true);
+        Reject<IOException>(()=>Conversion.CheckImageSize(new Size(8064,6048),false),"large non-HEIC source");
+        Reject<IOException>(()=>Conversion.CheckImageSize(new Size(8100,7100),true),"oversized HEIC");
+        Reject<IOException>(()=>Conversion.CheckImageSize(new Size(int.MaxValue,int.MaxValue),true),"pixel overflow");
         string image=Path.Combine(dir,"ошибка расширения.mp4");
         using(var picture=new Bitmap(257,129))
         using(var graphics=Graphics.FromImage(picture))
@@ -153,6 +259,8 @@ class ConvertTests
             using(var job=new Conversion(root))
             {
                 Pictures(root,job,args.Length>0?args[0]:null);
+                Streams(root);
+                Office(root,job);
                 Text(root,job);
             }
             Console.WriteLine("Converter checks passed: "+checks);

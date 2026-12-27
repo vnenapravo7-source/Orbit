@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 
 // Build with the studio module sources and /unsafe /main:MediaStudio.
@@ -15,6 +17,24 @@ static class MediaStudio
     }
     static void Timebase()
     {
+        var meter=new StudioMeter();
+        meter.Received();
+        meter.Commit(System.Diagnostics.Stopwatch.GetTimestamp(),true);
+        var prior=meter.Sample();
+        meter.Received();
+        meter.Received();
+        long start=System.Diagnostics.Stopwatch.GetTimestamp()-System.Diagnostics.Stopwatch.Frequency/10;
+        meter.Commit(start,true);
+        for(int i=1;i<60;i++)meter.Commit(start,false);
+        var delta=meter.Sample().Since(prior);
+        Check(delta.Received==2 && delta.Written==60 && delta.Fresh==1 &&
+              delta.Speed(1)=="1" && delta.DelayMs>95 && !delta.Overloaded,
+              "unchanged screen references are not new captured frames");
+        Check(delta.Line("Экран",1,true).Contains("повторов 59") &&
+              delta.Line("Камера",1,false).Contains("предпросмотр"),"preview and committed rates");
+        meter.Drop(4);
+        Check(meter.Sample().Since(prior).Overloaded,"overload indicator");
+        Check(meter.Sample().Since(meter.Sample()).DelayMs==0,"empty interval after pause");
         foreach(int fps in new[]{15,24,30,60})
         foreach(long hz in new long[]{10000000,3580019,1000000000})
         foreach(int slot in new[]{0,1,3,11,fps*60,4*3600*fps})
@@ -59,6 +79,66 @@ static class MediaStudio
         {
             try {Mp4.Nv12(odd,new byte[100],new byte[100]);throw new Exception("odd NV12");}
             catch(ArgumentException) {checks++;}
+        }
+    }
+    static unsafe void Frames()
+    {
+        DesktopDuplication.CheckRefresh(Check);
+        foreach(int width in new[]{16,17,18,19,66,1366,1920,3840})
+        {
+            int height=width==3840?2160:61;
+            int bytes=width*height*4,stride=(width*3+3)&~3;
+            var data=new byte[bytes+16];
+            var rng=new Random(width);
+            rng.NextBytes(data);
+            var expected=new byte[width*4];
+            Buffer.BlockCopy(data,8+(height-1)*width*4,expected,0,expected.Length);
+            for(int i=0;i<8;i++)data[i]=data[i+8+bytes]=0x9a;
+            fixed(byte* ptr=&data[8])
+            {
+                try
+                {
+                    ScreenBuffer.Pack((IntPtr)ptr,bytes-1,width,height);
+                    throw new Exception("accepted undersized DIB");
+                }
+                catch(ArgumentOutOfRangeException){checks++;}
+                ScreenBuffer.Pack((IntPtr)ptr,bytes,width,height);
+            }
+            int at=8+stride*(height-1);
+            bool matches=true;
+            for(int x=0;x<width;x++)
+                for(int c=0;c<3;c++)
+                    matches&=data[at+3*x+c]==expected[4*x+c];
+            for(int i=width*3;i<stride;i++)matches&=data[at+i]==0;
+            Check(matches,"JPEG blue, green, red and padding "+width);
+            for(int i=0;i<8;i++)Check(data[i]==0x9a && data[i+8+bytes]==0x9a,"DIB guard bytes");
+        }
+        if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
+        var codec=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
+        using(var settings=new EncoderParameters(1))
+        using(var old=new MemoryStream())
+        using(var next=new MemoryStream())
+        using(var image=new ScreenBuffer(514,278))
+        {
+            settings.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,86L);
+            var bytes=new byte[image.Width*image.Height*4];
+            for(int i=0;i<4;i++)
+            {
+                new Random(123+i).NextBytes(bytes);
+                Marshal.Copy(bytes,0,image.Data,bytes.Length);
+                old.SetLength(0);next.SetLength(0);
+                using(var rgba=new Bitmap(image.Width,image.Height,4*image.Width,PixelFormat.Format32bppRgb,image.Data))
+                    rgba.Save(old,codec,settings);
+                image.Encode(next,codec,settings);
+                old.Position=next.Position=0;
+                using(var expected=new Bitmap(old))
+                using(var actual=new Bitmap(next))
+                {
+                    Check(actual.Size==expected.Size,"reused DIB geometry");
+                    for(int y=0;y<image.Height;y+=21)for(int x=0;x<image.Width;x+=23)
+                        Check(actual.GetPixel(x,y)==expected.GetPixel(x,y),"JPEG colour and row order");
+                }
+            }
         }
     }
     static void Sound(string path)
@@ -217,7 +297,8 @@ static class MediaStudio
             }
         }
         Exception failed=null;
-        using(var track=new CameraTrack(path,60,e=>failed=e))
+        var cameraRate=new StudioMeter();
+        using(var track=new CameraTrack(path,60,e=>failed=e,cameraRate))
         {
             var opaque=new Bitmap(96,54);
             using(var g=Graphics.FromImage(opaque)){g.Clear(Color.Red);g.FillRectangle(Brushes.Blue,48,0,48,54);}
@@ -229,6 +310,8 @@ static class MediaStudio
             track.Offer(transparent,32);
         }
         Check(failed==null,"camera writer "+failed);
+        Check(cameraRate.Sample().Written==2 && cameraRate.Sample().Fresh==2 &&
+            cameraRate.Sample().Dropped==0,"camera meter counts saved frames");
         Sound(Path.ChangeExtension(path,".wav"));
         Sound(EditedPcm.SystemPath(path));
         using(var project=new Project(path))
@@ -280,6 +363,9 @@ static class MediaStudio
             edit.Retime(0,60,200);edit.Retime(60,120,50);
             var sequence=edit.Timeline(project);
             Check(sequence.Length==150 && sequence[29]==58 && sequence[30]==60 && sequence[31]==60,"per-range speed");
+            var order=new StudioOrder(edit,sequence);
+            Check(order.Length==150 && order.IndexOfSource(60)==30 && order.IndexOfSource(59)==30 &&
+                order.Jump(30,1)==31 && order.Jump(31,-1)==30,"output index preserves slow-motion repeats");
             edit.Retime(10,30,100);
             Check(edit.Speeds.Count==3 && edit.Speeds[0].Last==10 && edit.Speeds[1].First==30,"speed split");
             edit.Retime(0,120,400);
@@ -326,6 +412,16 @@ static class MediaStudio
             int[] sorted=split.Timeline(project);
             Check(sorted.Length==75 && sorted[0]==60 && sorted[14]==74 && sorted[15]==90 &&
                 sorted[44]==119 && sorted[45]==0 && sorted[74]==58,"reordered cuts and speed");
+            var pieces=new StudioOrder(split,sorted);
+            Check(pieces.Parts==3 && pieces.Start(0)==0 && pieces.Start(1)==15 && pieces.Start(2)==45 &&
+                pieces.Jump(0,2)==15 && pieces.Jump(15,2)==45 && pieces.Jump(45,2)==74 &&
+                pieces.Jump(45,-2)==15 && pieces.Jump(46,-2)==45 && pieces.Jump(0,-2)==0,
+                "jump to reordered fragments and cut boundaries");
+            for(int frame=0;frame<project.Duration;frame++)
+            {
+                int next=sorted.Where(value=>value>=frame).DefaultIfEmpty(sorted.Last()).Min();
+                Check(pieces.IndexOfSource(frame)==Array.IndexOf(sorted,next),"source lookup "+frame);
+            }
             using(var mixed=EditedPcm.Open(project,split,sorted.Length))
             {
                 mixed.Read(44,119);Check(BitConverter.ToInt16(mixed.Block,0)==32767,"PCM before reordered boundary");
@@ -390,12 +486,31 @@ static class MediaStudio
         Directory.CreateDirectory(path);
         try
         {
-            Timebase();Loopback();
+            Timebase();Frames();Loopback();
             Session(path,args.Length==0 || args[0].StartsWith("--")?null:args[0]);
             MultiTrack(path,args.Length>1 && !args[1].StartsWith("--")?args[1]:null,args.Contains("--ui"));
             Console.WriteLine("MediaStudio OK · "+checks+" checks");
         }
         finally { Directory.Delete(path,true); }
+    }
+}
+
+sealed partial class DesktopDuplication
+{
+    DesktopDuplication(){}
+    internal static void CheckRefresh(Action<bool,string> check)
+    {
+        using(var test=new DesktopDuplication())
+        {
+            long frequency=System.Diagnostics.Stopwatch.Frequency;
+            foreach(long stamp in new[]{frequency,frequency+1,60*frequency+32})
+            {
+                test.valid=true;
+                test.IgnoreBefore(stamp);
+                check(!test.valid && test.after>=stamp*(10000000.0/frequency),
+                    "warming, pause and resume invalidate stale window texture");
+            }
+        }
     }
 }
 
@@ -438,6 +553,11 @@ sealed partial class StudioEditor
             window.Fullscreen();pump();
             check(window.Bounds==System.Windows.Forms.Screen.FromControl(window).Bounds,"full editor");
             window.Fullscreen();pump();check(window.Bounds==bounds,"restore editor");
+            window.Size=window.MinimumSize;pump();
+            check(window.timeline.Bottom<=window.resultBar.Top && window.resultBar.Bottom<=window.state.Top &&
+                window.resultBar.Controls.Count==4 && window.resultBar.Controls.Cast<System.Windows.Forms.Control>()
+                .All(button=>window.resultBar.ClientRectangle.Contains(button.Bounds)),"output controls at minimum size");
+            window.Bounds=bounds;pump();
             for(int i=0;i<6;i++)
             {
                 window.Page(i);pump();
@@ -462,11 +582,31 @@ sealed partial class StudioEditor
             check(window.sequence.Length>before && window.plan.First==0 && window.plan.Last==120,"change selected rate");
             window.SelectRange(45,60);window.Cut();
             check(Array.IndexOf(window.sequence,45)==-1 && window.sequence[0]==0,"cut without trim");
+            window.Seek(55);window.resultBar.Jump(1);
+            check(window.position==60,"step from an excluded frame to the next surviving edge");
+            window.Seek(55);window.resultBar.Jump(-1);
+            check(window.position==44,"step from an excluded frame to the previous surviving edge");
             window.Trim(5,70);
             check(window.sequence[0]==5 && window.sequence.Last()<70,"explicit trim");
+            window.Seek(0);window.resultBar.Jump(1);
+            check(window.position==5,"enter first retained frame after trimming the intro");
+            window.Seek(99);window.resultBar.Jump(-1);
+            check(window.position==window.sequence.Last(),"enter last retained frame after trimming the end");
             window.History(-1);check(window.plan.Last==120,"undo trim");
             window.Seek(60);window.SplitPart();window.MovePart(-1);
             check(window.sequence[0]==60 && window.SeekIndex(60)==0 && window.SeekIndex(0)>0,"piece order preview");
+            window.SeekResult(0);
+            window.resultBar.Jump(1);
+            check(window.resultBar.Current==1 && window.position==window.sequence[1],"step final frame");
+            window.resultBar.Jump(2);
+            check(window.resultBar.Current==window.order.Start(1) &&
+                window.position==window.sequence[window.resultBar.Current],"jump output at cut");
+            window.resultBar.Jump(-2);
+            check(window.resultBar.Current==0 && window.position==60,"jump back to reordered start");
+            window.Seek(90);
+            check(window.resultBar.Current==window.SeekIndex(90),"sync source and result");
+            window.SeekResult(window.sequence.Length);
+            check(window.resultBar.Current==window.sequence.Length-1 && window.position==window.sequence.Last(),"last output frame");
             window.SavePlan();
             check(Edition.Load(window.doc).Snapshot()==window.plan.Snapshot(),"reopen all edits");
             window.Close();pump();
@@ -479,6 +619,17 @@ sealed partial class StudioEditor
             check(panel.Width<=340 && panel.Height<=60 && !panel.ShowInTaskbar && panel.TopMost &&
                 panel.FormBorderStyle==System.Windows.Forms.FormBorderStyle.None && panel.Camera!=null &&
                 panel.Region!=null && !panel.Region.IsVisible(0,0),"compact rounded panel");
+            var size=panel.Size;
+            panel.SetStats("00:02:14","57 / 30 к/с",false,false,"1920 × 1080 · цель 60 к/с\n"+
+                "Экран · получено 58 к/с · записано 57 к/с · 9 мс · пропущено 3\n"+
+                "Камера · получено 30 к/с · записано 30 к/с · 18 мс",false,true);
+            panel.ShowDetails(true);
+            System.Windows.Forms.Application.DoEvents();
+            var fact=panel.Controls.OfType<System.Windows.Forms.Label>().Single(x=>x.AccessibleName=="Показатели экрана и камеры");
+            check(fact.Visible && panel.ClientRectangle.Contains(fact.Bounds) &&
+                fact.Height>=3*fact.Font.Height && fact.Text.Contains("30 к/с"),"integrated recording details");
+            panel.ShowDetails(false);
+            check(panel.Size==size && !fact.Visible,"compact recording controls restored");
             foreach(var button in panel.Controls.OfType<System.Windows.Forms.Button>())button.PerformClick();
             check(actions==15,"overlay buttons");
         }

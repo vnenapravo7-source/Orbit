@@ -35,7 +35,7 @@ sealed class StudioInput : IDisposable
         catch(Exception ex)
         {
             Dispose();
-            throw new IOException("Включите камеру и разрешите передачу в «Студию» на вкладке «Вывод».",ex);
+            throw new IOException("Включите камеру и разрешите передачу в «Студию» в группе «Передача в приложения».",ex);
         }
     }
     void Read(int offset,int count)

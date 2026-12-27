@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
@@ -73,6 +74,30 @@ partial class Tool : Orbit
             Math.Min(origin.X, cursor.X), Math.Min(origin.Y, cursor.Y),
             Math.Max(origin.X, cursor.X), Math.Max(origin.Y, cursor.Y)));
     }
+    static Rectangle SelectionLabel(Overlay overlay,Rectangle box,Font font,string label)
+    {
+        var display=overlay.RectangleToClient(Screen.FromPoint(Cursor.Position).Bounds);
+        var size=TextRenderer.MeasureText(label,font);
+        int width=size.Width+16,height=size.Height+8;
+        int x=Math.Max(display.Left,Math.Min(display.Right-width,box.Left));
+        int y=box.Top-height-6;
+        if(y<display.Top)y=box.Bottom+height+6<=display.Bottom ? box.Bottom+6 : box.Top+6;
+        return new Rectangle(x,Math.Max(display.Top,Math.Min(display.Bottom-height,y)),width,height);
+    }
+    static void InvalidateSelection(Overlay overlay,Rectangle old,Rectangle box,Rectangle badge,Rectangle next)
+    {
+        // The intersecting interior already shows the very same frozen
+        // pixels. Only repaint the exposed strips, outlines and both labels.
+        using(var dirty=new Region(Rectangle.Inflate(box,3,3)))
+        {
+            if(!old.IsEmpty)dirty.Union(Rectangle.Inflate(old,3,3));
+            var common=Rectangle.Intersect(old,box);
+            if(common.Width>6 && common.Height>6)dirty.Exclude(Rectangle.Inflate(common,-3,-3));
+            if(!badge.IsEmpty)dirty.Union(Rectangle.Inflate(badge,1,1));
+            if(!next.IsEmpty)dirty.Union(Rectangle.Inflate(next,1,1));
+            overlay.Invalidate(dirty);
+        }
+    }
     bool busy;
     void RegionShot()
     {
@@ -83,7 +108,9 @@ partial class Tool : Orbit
         {
             var screen = SystemInformation.VirtualScreen;
             Bitmap selection=null;
-            using (var bmp = new Bitmap(screen.Width, screen.Height, PixelFormat.Format32bppPArgb)) using (
+            // Desktop BitBlt does not promise a meaningful alpha byte.
+            // Treat the desktop as opaque, including on mixed-DPI displays.
+            using (var bmp = new Bitmap(screen.Width, screen.Height, PixelFormat.Format32bppRgb)) using (
                 var overlay = new Overlay { Text = "sTools", FormBorderStyle = FormBorderStyle.None,
                                          StartPosition = FormStartPosition.Manual, Bounds = screen, TopMost = true,
                                          Cursor = Cursors.Cross, KeyPreview = true })
@@ -91,6 +118,8 @@ partial class Tool : Orbit
                 using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(screen.Location, Point.Empty, screen.Size);
                 Point origin = Point.Empty;
                 Rectangle box = Rectangle.Empty;
+                Rectangle badge = Rectangle.Empty;
+                string label="";
                 bool drag = false;
                 overlay.KeyDown += (s, e) =>
                 {
@@ -106,6 +135,7 @@ partial class Tool : Orbit
                     }
                     origin = e.Location;
                     drag = true;
+                    overlay.Capture=true;
                 };
                 overlay.MouseMove += (s, e) =>
                 {
@@ -114,15 +144,18 @@ partial class Tool : Orbit
                         Rectangle old = box;
                         box = Selection(overlay.ClientRectangle, origin, e.Location);
                         if (old == box) return;
-                        var dirty = old.IsEmpty ? box : Rectangle.Union(old,box);
-                        dirty.Inflate(140, Font.Height+6);
-                        overlay.Invalidate(dirty);
+                        label=box.Width+" × "+box.Height;
+                        var next=box.Width>0 && box.Height>0?SelectionLabel(overlay,box,Font,label):Rectangle.Empty;
+                        InvalidateSelection(overlay,old,box,badge,next);
+                        badge=next;
                     }
                 };
                 overlay.Paint += (s, e) =>
                 {
                     Rectangle clip = e.ClipRectangle;
+                    e.Graphics.CompositingMode=CompositingMode.SourceCopy;
                     e.Graphics.DrawImage(bmp, clip, clip, GraphicsUnit.Pixel);
+                    e.Graphics.CompositingMode=CompositingMode.SourceOver;
                     var state = e.Graphics.Save();
                     e.Graphics.ExcludeClip(box);
                     using (var shade = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
@@ -131,13 +164,21 @@ partial class Tool : Orbit
                     if (box.Width > 0 && box.Height > 0)
                     {
                         e.Graphics.DrawRectangle(Pens.White, Rectangle.Inflate(box,1,1));
-                        using (var outline = new Pen(Color.OrangeRed,2)) e.Graphics.DrawRectangle(outline, box);
-                        string label = box.Width + " × " + box.Height;
-                        var size = TextRenderer.MeasureText(label, Font);
-                        var display = overlay.RectangleToClient(Screen.FromPoint(Cursor.Position).Bounds);
-                        int left = Math.Max(display.Left, Math.Min(display.Right - size.Width, box.Left));
-                        int top = Math.Max(display.Top, Math.Min(display.Bottom - size.Height, box.Top - size.Height));
-                        TextRenderer.DrawText(e.Graphics, label, Font, new Point(left, top), Color.White, Color.Black);
+                        using (var outline = new Pen(Accent,2)) e.Graphics.DrawRectangle(outline, box);
+                        if(!badge.IsEmpty)
+                        {
+                            using(var shape=new GraphicsPath())
+                            using(var brush=new SolidBrush(Surface))
+                            {
+                                shape.AddArc(badge.Left,badge.Top,badge.Height,badge.Height,90,180);
+                                shape.AddArc(badge.Right-badge.Height,badge.Top,badge.Height,badge.Height,270,180);
+                                shape.CloseFigure();
+                                e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                                e.Graphics.FillPath(brush,shape);
+                            }
+                            TextRenderer.DrawText(e.Graphics,label,Font,badge,Ink,TextFormatFlags.VerticalCenter|
+                                TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+                        }
                     }
                 };
                 overlay.MouseUp += (s, e) =>
@@ -145,7 +186,10 @@ partial class Tool : Orbit
                     if (e.Button != MouseButtons.Left) return;
                     if (drag)
                         box = Selection(overlay.ClientRectangle, origin, e.Location);
-                    if (drag && box.Width > 1 && box.Height > 1)
+                    bool valid=drag && box.Width>1 && box.Height>1;
+                    drag=false;
+                    overlay.Capture=false;
+                    if (valid)
                         overlay.DialogResult = DialogResult.OK;
                     else
                         overlay.Close();

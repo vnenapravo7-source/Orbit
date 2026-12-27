@@ -156,6 +156,12 @@ partial class Tool
             ui.SelectTab(3);
             Application.DoEvents();
             check(ui.pages[3].Bottom+ui.rail.Body.Top<=ui.rail.Height+ui.pages[3].Height,"jump to output");
+            string defaultTransmission=ui.transmission.Text;
+            ui.transmission.Text=OutputDescription(2160,30,1440,false,"Новые 20,5 к/с · Повторы 8,5 · Чёрные 1");
+            Application.DoEvents();
+            check(ui.transmission.Bottom<=ui.keepTray.Top && ui.keepTray.Bottom<ui.pages[3].Body.Height,
+                "virtual camera delivery counters do not cover the tray switch");
+            ui.transmission.Text=defaultTransmission;
             ui.SelectTab(0);
             check(ui.rail.Body.Top>=-6,"jump to top");
             ui.InputFailure("Test device busy");
@@ -237,6 +243,15 @@ partial class Tool
                 }
                 int page;
                 if(args.Length>2 && int.TryParse(args[2],out page))ui.SelectTab(page);
+                if(args.Contains("--delivery"))
+                {
+                    ui.componentState.Text="sTools Camera · в эфире";
+                    ui.transmission.Text=OutputDescription(1440,60,1080,false,"Новые 45,5 к/с · Повторы 13,5 · Чёрные 1");
+                    ui.publish.Text="Остановить передачу";
+                    ui.keepTray.Enabled=ui.publish.Enabled=true;
+                    ui.install.Visible=false;
+                    ui.componentInfo.Text="Тестовый пример · передача видео не запущена.";
+                }
                 if(args.Contains("--table"))ui.OpenTable();
                 if(args.Contains("--error"))ui.InputFailure("Камера недоступна · 0x80070020. Устройство занято.");
                 if(args.Contains("--rtx"))

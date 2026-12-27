@@ -129,16 +129,17 @@ partial class Tool
         removeSource.Visible=installed || outdated;
         install.Enabled=checkSource.Enabled=removeSource.Enabled=!changing && !active;
         install.Text=missing?"Установить источник · UAC":"Обновить источник · UAC";
+        bool off=active && (hidden || broadcast.Frames.Hidden);
         componentState.Text="sTools Camera · "+(changing?"ожидание Windows":active?
-            (!broadcast.Running?"подключение":hidden?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
+            (!broadcast.Running?"подключение":off?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
             installed?(session==null?"включите камеру":"готова"):outdated?"нужно обновление":missing?"не установлена":"недоступна");
         transmission.ForeColor=outputFailure==null?MediaStyle.Sub:MediaStyle.Accent;
         transmission.Text=outputFailure??(active?
-            "Выход до "+broadcast.TargetHeight+"p, "+broadcast.Rate+" к/с. "+
-            (broadcast.Connected?"Приложение получает "+broadcast.ConsumerHeight+"p.":
-                "В звонке выберите sTools Camera.") :
+            OutputDescription(broadcast.TargetHeight,broadcast.Rate,broadcast.ConsumerHeight,
+                off,broadcast.Delivery.Read(Environment.TickCount)) :
             "Приложение для звонков может выбрать меньший размер. Вывод 4K доступен до 30 к/с.");
-        hint.SetToolTip(transmission,transmission.Text);
+        hint.SetToolTip(transmission,transmission.Text+(active?
+            "\nПодсчёт на входе службы Windows. Повторы и защитные чёрные кадры не входят в число новых.":""));
         if(installed)
             componentInfo.Text="Видео доступно текущему пользователю. Удаление источника потребует прав администратора.";
         else if(missing)
@@ -179,6 +180,13 @@ partial class Tool
             changing=false;
             if(!IsDisposed)InspectComponent();
         }
+    }
+    internal static string OutputDescription(int maximum,int rate,int height,bool privacy,string speed)
+    {
+        string title="Выход до "+maximum+"p, "+rate+" к/с.";
+        if(height==0)return title+" В звонке выберите sTools Camera.";
+        return title+" Запрос "+height+"p.\n"+(privacy?"Включён чёрный кадр.":
+            speed.Length==0?"Измеряю частоту…":speed);
     }
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
     static Icon OnAir()

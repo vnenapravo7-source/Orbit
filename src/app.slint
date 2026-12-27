@@ -218,6 +218,7 @@ export component Hub inherits Window {
  in property<[int]> peaks;
  in-out property<bool> autostart;
  in-out property<bool> checking;
+ in-out property<bool> background-updates;
  in-out property<string> new-version;
  in-out property<string> passkey;
  in-out property<bool> confirm;
@@ -303,7 +304,7 @@ export component Hub inherits Window {
  Btn{label:"Мониторы";selected:root.page=="brightness";hit=>{root.nav("brightness");}}
  Btn{label:"Заряд";selected:root.page=="battery";hit=>{root.nav("battery");}}
  Rectangle{vertical-stretch:1;}
- Btn{label:"Настройки";selected:root.page=="settings";hit=>{root.nav("settings");}}
+ Btn{label:root.new-version=="" ? "Настройки" : "Настройки  •";selected:root.page=="settings";hit=>{root.nav("settings");}}
  Btn{label:"Выйти";hit=>{root.action("exit","",0);}}
  }}
  VerticalLayout{spacing:root.compact ? 7px:16px;
@@ -323,7 +324,7 @@ export component Hub inherits Window {
  }
  }
  if root.top-tabs:HorizontalLayout{spacing:14px;height:46px;
-  for name[i] in ["Каталог","Включены · "+root.count,"Аудиохаб","Мониторы","Заряд","Настройки"]:Btn{
+  for name[i] in ["Каталог","Включены · "+root.count,"Аудиохаб","Мониторы","Заряд",root.new-version=="" ? "Настройки" : "Настройки  •"]:Btn{
    property<string> target:["","active","audio","brightness","battery","settings"][i];
    label:name;selected:root.page==target || (target=="audio" && (root.page=="eq"||root.page=="routing")) || (target=="brightness" && root.page=="display");
    hit=>{root.nav(self.target);}
@@ -372,8 +373,8 @@ export component Hub inherits Window {
     Btn{label:"Горячие клавиши";selected:root.tab==1;hit=>{root.scroll-y=0px;root.tab=1;root.confirm=false;root.passkey="";}}
     Btn{label:"Резервная копия";selected:root.tab==2;hit=>{root.scroll-y=0px;root.tab=2;}}
    }
-   if root.tab==0:options:=ScrollPane{viewport-height:487px;position<=>root.scroll-y;
-    VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:467px;spacing:12px;
+   if root.tab==0:options:=ScrollPane{viewport-height:535px;position<=>root.scroll-y;
+    VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:515px;spacing:12px;
      HorizontalLayout{height:36px;spacing:14px;
       Txt{text:"Запускать в трее вместе с Windows";horizontal-stretch:1;}
       Switch{label:"Автозапуск";on:root.autostart;hit=>{root.action("autorun","",0);}}
@@ -394,7 +395,11 @@ export component Hub inherits Window {
      }
      Rectangle{height:1px;background:Theme.low;}
      Txt{text:"Обновление sTools";font-size:19px;font-weight:600;height:30px;}
-     Txt{text:"Полная сборка с GitHub, включая предварительные версии. Перед заменой проверяется SHA-256. Ваши настройки сохранятся.";height:49px;wrap:word-wrap;color:Theme.sub;}
+     Txt{text:"Полная сборка с GitHub, включая предварительные версии. Проверяем SHA-256. Установка и перезапуск по кнопке, настройки сохранятся.";height:49px;wrap:word-wrap;color:Theme.sub;}
+     HorizontalLayout{height:36px;spacing:14px;
+      Txt{text:"Загружать обновления в фоне раз в сутки";horizontal-stretch:1;wrap:word-wrap;}
+      Switch{label:"Загружать обновления в фоне";on:root.background-updates;hit=>{root.action("background-updates","",0);}}
+     }
      Btn{label:root.checking ? "Проверка GitHub…" : root.new-version=="" ? "Проверить обновления" : "Установить "+root.new-version+" и перезапустить";hit=>{root.action("update","",0);}}
      Btn{label:"О приложении и лицензии";hit=>{root.nav("about");}}
      HorizontalLayout{height:56px;spacing:16px;
@@ -738,6 +743,7 @@ export component BrightPanel inherits Window {
     in property<bool> night;
     in property<[Device]> screens;
     in property<string> message;
+    in property<bool> warning;
     in property<bool> sync;
     in property<int> step;
     callback change(string,int);
@@ -751,6 +757,7 @@ export component BrightPanel inherits Window {
     private property<color> orange:night ? #ff794e : #d63b10;
     VerticalLayout{padding:14px;spacing:5px;
         if root.screens.length==0:Text{text:root.message;color:root.fg;wrap:word-wrap;vertical-alignment:center;}
+        if root.warning && root.screens.length>0:Text{text:"Монитор не подтвердил яркость";height:20px;vertical-alignment:center;color:root.orange;font-size:13px;font-weight:600;overflow:elide;}
         if root.screens.length>0:screens-list:=ScrollPane{viewport-height:root.screens.length*94px;dark:root.night;
          for d[i] in root.screens:Rectangle{height:94px;y:i*94px;width:screens-list.visible-width;
             VerticalLayout{padding-left:3px;padding-right:6px;spacing:4px;

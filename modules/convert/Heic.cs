@@ -8,6 +8,9 @@ using System.Drawing;
 // primary image item (ISO/IEC 23008-12). Never reinterpret an MP4 as a photo.
 static class Heic
 {
+    // Modern phones can produce 8064 × 6048 (48.8 MP) images. Allow the
+    // padded 8192 × 6144 tile grid without raising the movie decoder limit.
+    internal const int MaxPixels=52000000;
     static int Number(byte[] data,int at)
     {
         if(at<0 || at>data.Length-4) throw new InvalidDataException("Обрезан заголовок HEVC.");
@@ -111,7 +114,7 @@ static class Heic
                 int props=Find(data,Find(data,meta,4,"iprp"),0,"ipco");
                 int clap=Find(data,props,0,"clap");
                 int w=Number(data,clap+8),h=Number(data,clap+16);
-                if(Number(data,clap)==40 && w>0 && h>0 && (long)w*h<=32000000) return new Size(w,h);
+                if(Number(data,clap)==40 && w>0 && h>0 && (long)w*h<=MaxPixels) return new Size(w,h);
             }
             catch(InvalidDataException) { return Size.Empty; } // Standard decoder handles other HEIF layouts.
             return Size.Empty;

@@ -559,7 +559,7 @@ partial class Tool : Orbit
             if(format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75)
                 State(String.Format("Камера выбрала {0} × {1}{2}. Ваш запрос сохранён.",format.Width,format.Height,
                     actual>0?" при "+actual.ToString("0.#")+" к/с":""));
-            else State("Изображение обрабатывается в sTools. Для передачи в звонки откройте «Вывод».");
+            else State("Изображение обрабатывается в sTools. Для звонков откройте «Передача в приложения».");
             RestoreHardware();
             frames=0;clock.Restart();
             fpsTimer.Start();
@@ -692,6 +692,7 @@ partial class Tool : Orbit
     void Measure()
     {
         if (session==null) return;
+        if(broadcast!=null)OutputControls();
         if(awaitingShot && Environment.TickCount-shotRequestAt>=8000)
         {
             CancelPendingSnapshot();Configure(false);
@@ -710,7 +711,11 @@ partial class Tool : Orbit
         string info="Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". Режим устройства "+
             camera.Size.Width+" × "+camera.Size.Height+", "+camera.NegotiatedRate.ToString("0.#")+" к/с. "+
             "Обработка кадра "+speed+" · "+scaling+".";
-        if(improve.Checked)info+=" Коррекция на "+(session.CpuActive?"CPU.":"GPU.");
+        if(improve.Checked)
+        {
+            string adapter=session.AdapterName;
+            info+=" Коррекция на "+(session.CpuActive?"CPU":adapter.Length==0?"GPU":adapter)+".";
+        }
         if(original>0 && enhanced>0)
             info+=" До "+original.ToString("0.#")+" мс, после "+enhanced.ToString("0.#")+" мс.";
         hint.SetToolTip(stats,info);

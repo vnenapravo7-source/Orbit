@@ -42,7 +42,7 @@ sealed unsafe class RaisrNative : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int Execute(ref Stripe job);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int Resample(ref Resize job);
     internal Execute Batch;
-    internal Resample Interpolate;
+    internal Resample Interpolate,InterpolateExact;
     internal float[] Filters;
     IntPtr module;
     string path;
@@ -108,6 +108,8 @@ sealed unsafe class RaisrNative : IDisposable
         if(((Supported)Marshal.GetDelegateForFunctionPointer(check,typeof(Supported)))()!=1)return false;
         Batch=(Execute)Marshal.GetDelegateForFunctionPointer(batch,typeof(Execute));
         Interpolate=(Resample)Marshal.GetDelegateForFunctionPointer(resize,typeof(Resample));
+        var exact=GetProcAddress(module,"stools_raisr_resize_exact2");
+        if(exact!=IntPtr.Zero)InterpolateExact=(Resample)Marshal.GetDelegateForFunctionPointer(exact,typeof(Resample));
         // AVX2 reads eight taps, then an overlapping group of four. The
         // repeated eighth sample has zero weight in the second group.
         Filters=new float[weights.Length/11*12];
@@ -146,7 +148,7 @@ sealed unsafe class RaisrNative : IDisposable
     public void Dispose()
     {
         Batch=null;
-        Interpolate=null;
+        Interpolate=InterpolateExact=null;
         Filters=null;
         if(module!=IntPtr.Zero){FreeLibrary(module);module=IntPtr.Zero;}
         if(locked!=null){locked.Dispose();locked=null;}

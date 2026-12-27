@@ -41,6 +41,8 @@ sealed partial class CameraPipeline : IDisposable
     int processed;
     double originalMs,enhancedMs;
     volatile bool cpuActive;
+    volatile string adapterName="";
+    internal string AdapterName {get{return adapterName;}}
     volatile int level;
     internal int QualityTier {get{return level;}}
     internal bool CpuActive {get{return cpuActive;}}
@@ -269,6 +271,7 @@ sealed partial class CameraPipeline : IDisposable
                         }
                     }
                     cpuActive=cpuFirst || gpuFailed;
+                    adapterName=cpuActive || gpu==null || adjust==null?"":gpu.AdapterName;
                     if(adjust!=null)resolution.RecordBase(baseBefore,frame,cpuActive);
                     if(mixer!=null && (!gpuBackground || gpuFailed))
                         mixer.Apply(frame,current.Background,mask,current.Image,current.Blur);

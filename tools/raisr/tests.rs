@@ -7,6 +7,7 @@ fn layout_and_rejected_abi() {
     unsafe {
         assert_eq!(stools_raisr_batch(ptr::null()), 0);
         assert_eq!(stools_raisr_resize(ptr::null()), 0);
+        assert_eq!(stools_raisr_resize_exact2(ptr::null()), 0);
     }
 }
 
@@ -29,6 +30,13 @@ fn axis(input: usize, output: usize) -> Vec<i32> {
 
 #[test]
 fn all_vector_remainders_and_bottom_up_rows() {
+    check_resize(false)
+}
+#[test]
+fn exact_vectors_and_bottom_up_rows() {
+    check_resize(true)
+}
+fn check_resize(exact:bool) {
     if stools_raisr_supported() == 0 {
         return;
     }
@@ -53,7 +61,7 @@ fn all_vector_remainders_and_bottom_up_rows() {
                 } else {
                     255
                 };
-                *sample = alpha << 24 | (255 - v) << 16 | v << 8 | v / 3;
+                *sample = alpha << 24 | (255 - v) << 16 | v << 8 | (v / 3);
             }
             let mut output = vec![0x452a27d3u32; w * h + 2];
             let mut src = vec![f32::NAN; w * h];
@@ -80,9 +88,14 @@ fn all_vector_remainders_and_bottom_up_rows() {
                 end: h as i32,
             };
             unsafe {
-                assert_eq!(stools_raisr_resize(&sample_job), 1);
+                let entry=if exact{stools_raisr_resize_exact2}else{stools_raisr_resize};
+                if exact && factor !=4{
+                    assert_eq!(entry(&sample_job),0);
+                    continue;
+                }
+                assert_eq!(entry(&sample_job), 1);
                 sample_job.end += 1;
-                assert_eq!(stools_raisr_resize(&sample_job), 0);
+                assert_eq!(entry(&sample_job), 0);
             }
             for (y, &sy) in yy.iter().enumerate() {
                 let row = (sy >> 8) as usize;
@@ -91,7 +104,8 @@ fn all_vector_remainders_and_bottom_up_rows() {
                 for (x, &sx) in xx.iter().enumerate() {
                     let l = (sx >> 8) as usize;
                     let r = (l + 1).min(iw - 1);
-                    let rgb = sample(
+                    let oracle=if exact{oracle_exact}else{sample};
+                    let rgb = oracle(
                         [
                             input[top + l],
                             input[top + r],
@@ -150,4 +164,34 @@ fn all_vector_remainders_and_bottom_up_rows() {
             assert_eq!(output[w * h + 1], 0x452a27d3);
         }
     }
+}
+
+
+// Independent rational bilinear reference including premultiplied alpha.
+fn oracle_exact(values:[u32;4],u:u32,v:u32) -> u32 {
+    let weights = [(256-u)*(256-v),u*(256-v),(256-u)*v,u*v];
+    let mut total=0u64;let mut channels=[0u64;3];
+    for (pixel,weight) in values.iter().zip(weights) {
+        let c=(pixel>>24) as u64*weight as u64;
+        total+=c;
+        for (i,s) in channels.iter_mut().enumerate(){*s+=((pixel>>(8*i))&255) as u64*c;}
+    }
+    let coverage=((total+32768)/65536) as u32;
+    if coverage==0{return 0;}
+    let mut result=coverage<<24;
+    for (i,s) in channels.iter().enumerate(){result|=(((s+total/2)/total) as u32)<<(8*i);}
+    result
+}
+
+#[test]
+fn fractional_coverage(){
+    for x in [0,64,192] {for y in [0,64,192] {
+        for a in 0..=255 {for b in 0..=255 {
+            let mixed=[0xff123456,a*0x01010101,b*0x01010101,0xff0000ff];
+            let opaque=mixed.map(|c|c|0xff000000);
+            for colors in [mixed,opaque] {
+                assert_eq!(quarter(colors,x,y),oracle_exact(colors,x,y));
+            }
+        }}
+    }}
 }

@@ -73,8 +73,7 @@ sealed class StudioFeed : IDisposable
     Bitmap image;
     long timestamp;
     volatile bool stopping;
-    int frames;
-    public int SampleCount { get { return Interlocked.Exchange(ref frames,0); } }
+    internal readonly StudioMeter Meter=new StudioMeter();
     public StudioFeed(int index,int fps,Size output,bool bake,FrameMailbox display,Action<string> message,bool useCover=false)
     {
         mailbox=display;warning=message;this.fps=Math.Max(1,Math.Min(60,fps));
@@ -122,6 +121,7 @@ sealed class StudioFeed : IDisposable
                 long taken=Stopwatch.GetTimestamp();
                 Bitmap raw=link==null?input.Frame():link.Next();
                 if (raw==null) continue;
+                Meter.Received();
                 try
                 {
                     double progress,confidence;
@@ -143,7 +143,6 @@ sealed class StudioFeed : IDisposable
                             image=scaled;timestamp=taken;
                         }
                     }
-                    Interlocked.Increment(ref frames);
                     if(mailbox!=null)
                     {
                         var box=MediaView.Fit(raw.Size,new Rectangle(0,0,156,88));
@@ -188,10 +187,11 @@ sealed class StudioFeed : IDisposable
         }
         catch{result.Dispose();throw;}
     }
-    public Bitmap Take(long after)
+    public Bitmap Take(long after,out long captured)
     {
         lock(gate)
         {
+            captured=timestamp;
             var pending=image;image=null;
             if(pending==null || timestamp>=after)return pending;
             pending.Dispose();
@@ -221,6 +221,7 @@ sealed class Recording : IDisposable
     {
         internal ScreenBuffer Buffer;
         internal int Order,Index,Click;
+        internal long Started;
         internal bool Changed;
         internal Point Pointer;
     }
@@ -250,7 +251,7 @@ sealed class Recording : IDisposable
     Exception failure;
     int written,redact,pauseEpoch;
     long resumed;
-    int encoded,updates;
+    internal readonly StudioMeter Meter=new StudioMeter();
     bool paused,muted,windowsMuted,disposed,started;
     volatile bool abort;
     public bool Paused { get { lock(sync) return paused; } }
@@ -258,8 +259,6 @@ sealed class Recording : IDisposable
     public bool WindowsMuted {get{lock(sync)return windowsMuted;}}
     public TimeSpan Elapsed { get { lock(sync) return clock.Elapsed; } }
     public int Samples { get { return Volatile.Read(ref written); } }
-    public int Updates { get { return Volatile.Read(ref updates); } }
-    public int Encoded { get { return Volatile.Read(ref encoded); } }
     public string Error { get { lock(write) return failure!=null?failure.GetBaseException().Message:null; } }
     public Recording(string target,Rectangle source,Size output,int rate,bool mic,StudioFeed feed,
                      Action<string> message,Action complete,bool windows=false,string microphone=null,
@@ -362,14 +361,14 @@ sealed class Recording : IDisposable
                 {
                     if (abort) break;
                     bytes.SetLength(0);
-                    if (job.Changed) job.Buffer.Image.Save(bytes,codec,settings);
+                    if (job.Changed) job.Buffer.Encode(bytes,codec,settings);
                     lock(write)
                     {
                         while (job.Order!=written && !abort) Monitor.Wait(write);
                         if (abort) break;
                         if (!project.Append(job.Index,job.Pointer,job.Click,bytes.GetBuffer(),checked((int)bytes.Length)))
                             throw new IOException("Не удалось добавить кадр в проект.");
-                        if (job.Changed) Interlocked.Increment(ref updates);
+                        Meter.Commit(job.Started,job.Changed);
                         Interlocked.Increment(ref written);
                         Monitor.PulseAll(write);
                     }
@@ -450,10 +449,12 @@ sealed class Recording : IDisposable
                     throw new IOException("Запись остановлена. На диске осталось меньше 256 МБ.");
                 checkAt=ticks+Stopwatch.Frequency;
             }
+            Meter.Drop(n-next);
             next=n+1;
             Job job;
-            if (!free.TryDequeue(out job)) continue;
+            if (!free.TryDequeue(out job)) {Meter.Drop(1);continue;}
             if(force)reader.Resume(activeSince);
+            job.Started=Stopwatch.GetTimestamp();
             job.Changed=reader.Read(job.Buffer,force);
             force=false;
             lock(sync)
@@ -463,6 +464,7 @@ sealed class Recording : IDisposable
                     force=true;free.Enqueue(job);continue;
                 }
             }
+            if(job.Changed)Meter.Received();
             Point pointer=Pointer();
             bool valid=pointer.X>=0 && pointer.Y>=0;
             bool down=(GetAsyncKeyState(1)&0x8000)!=0 || (GetAsyncKeyState(2)&0x8000)!=0;
@@ -470,9 +472,13 @@ sealed class Recording : IDisposable
             pressed=down;
             job.Pointer=pointer;
             job.Index=n;job.Click=click;job.Order=serial++;
-            if(inset!=null)inset.Offer(camera.Take(activeSince),n);
+            if(inset!=null)
+            {
+                long captured;
+                var image=camera.Take(activeSince,out captured);
+                inset.Offer(image,n,captured);
+            }
             jobs.Add(job);
-            Interlocked.Increment(ref encoded);
         }
         lock(sync) clock.Stop();
     }
@@ -492,7 +498,7 @@ sealed class Recording : IDisposable
                 using (var timer=new FrameTimer(stopping))
                 using (var mic=audio?new StudioMicrophone(Path.ChangeExtension(path,".wav"),micName):null)
                 using (var system=loopback?new StudioLoopback(EditedPcm.SystemPath(path)):null)
-                using (var inset=camera==null?null:new CameraTrack(path,fps,Fail))
+                using (var inset=camera==null?null:new CameraTrack(path,fps,Fail,camera.Meter))
                 {
                     for (int i=0;i<slots.Length;i++)
                     {

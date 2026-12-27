@@ -40,7 +40,7 @@ partial class Tool : Orbit
     readonly MediaButton area,start,pause,recent,open,folderButton;
     readonly Timer ticker=new Timer{Interval=140};
     readonly ToolTip hint=new ToolTip{AutoPopDelay=12000};
-    readonly Stopwatch countdown=new Stopwatch(),fpsClock=new Stopwatch();
+    readonly Stopwatch countdown=new Stopwatch();
     Preferences settings=new Preferences();
     StudioCommands commands;
     StudioOverlay overlay;
@@ -49,11 +49,16 @@ partial class Tool : Orbit
     Recording recording;
     NotifyIcon tray;
     ContextMenuStrip trayMenu;
+    ToolStripLabel trayStats;
     Rectangle selection,capture;
     StudioWindow selectedWindow;
     Screen[] screens=new Screen[0];
     Size output;
-    int frequency,camera,frames,countdownSeconds;
+    int frequency,camera,countdownSeconds;
+    StudioMeter.Reading previousDesktop,previousCamera;
+    double measuredAt;
+    bool overloaded;
+    string statistics;
     long markedUntil;
     bool markerAccepted;
     bool countdownActive,selecting,stopping,draining,initial=true;
@@ -86,7 +91,7 @@ partial class Tool : Orbit
             Button("Сменить папку",145,ChooseFolder)});
         Controls.AddRange(new Control[]{state,library,run,controls});
         hint.SetToolTip(bake,"Записать отдельную дорожку камеры. В редакторе её можно переместить или скрыть. Иначе камера остаётся только на панели.");
-        hint.SetToolTip(cameras,"Для видео с эффектами разрешите передачу в «Студию» на вкладке «Вывод» модуля «Камера».");
+        hint.SetToolTip(cameras,"В модуле «Камера» разрешите передачу в «Студию» в группе «Передача в приложения».");
         hint.SetToolTip(sound,"Записать выбранный микрофон на отдельную дорожку.");
         hint.SetToolTip(system,"Записать все звуки устройства вывода Windows по умолчанию, включая уведомления.");
         hint.SetToolTip(trayOnly,"Скрыть панель во время записи. Управлять можно в трее или горячими клавишами.");
@@ -419,7 +424,7 @@ partial class Tool : Orbit
     void BeginSession()
     {
         file=Path.Combine(Folder,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".strec");
-        details=selectedWindow==null?"DXGI":"Окно Windows";warning=null;frames=0;markedUntil=0;
+        details=selectedWindow==null?"DXGI":"Окно Windows";warning=null;markedUntil=0;
         rateText="Запуск…";
         try
         {
@@ -454,7 +459,7 @@ partial class Tool : Orbit
                 overlay.LocationChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
                 overlay.SizeChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
             }
-            fpsClock.Restart();
+            ResetStats();
             ticker.Start();
             Text="sTools · Идёт запись";
             Available();UpdateStats();
@@ -469,6 +474,9 @@ partial class Tool : Orbit
     void FallbackTray()
     {
         trayMenu=new ContextMenuStrip();
+        trayStats=new ToolStripLabel("Запуск…"){TextAlign=ContentAlignment.MiddleLeft};
+        trayMenu.Items.Add(trayStats);
+        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Пауза / Продолжить",null,delegate{Safe(()=>Pause(false));});
         if(sound.Checked) trayMenu.Items.Add("Микрофон",null,delegate{Safe(Mute);});
         if(system.Checked)trayMenu.Items.Add("Звук Windows",null,delegate{Safe(MuteWindows);});
@@ -485,7 +493,7 @@ partial class Tool : Orbit
         if (recording==null || draining) return;
         recording.Pause(onlyPause || !recording.Paused);
         Text=recording.Paused?"sTools · На паузе":"sTools · Идёт запись";
-        frames=recording.Encoded;fpsClock.Restart();
+        ResetStats();
         Available();UpdateStats();
     }
     void Mute()
@@ -506,27 +514,50 @@ partial class Tool : Orbit
         markedUntil=Stopwatch.GetTimestamp()+Stopwatch.Frequency;
         UpdateStats();
     }
+    void ResetStats()
+    {
+        measuredAt=recording.Elapsed.TotalSeconds;
+        previousDesktop=recording.Meter.Sample();
+        previousCamera=feed==null ? new StudioMeter.Reading() : feed.Meter.Sample();
+        rateText="Запуск…";statistics=null;overloaded=false;
+    }
     void UpdateStats()
     {
         if (recording==null || overlay==null || draining) return;
         var elapsed=recording.Elapsed;
         string time=elapsed.ToString(@"hh\:mm\:ss");
-        if (fpsClock.ElapsedMilliseconds>=900)
+        double seconds=elapsed.TotalSeconds-measuredAt;
+        if (!recording.Paused && seconds>=1)
         {
-            int captured=recording.Encoded;
-            double seconds=fpsClock.Elapsed.TotalSeconds;
-            rateText=feed==null?Math.Round((captured-frames)/seconds,1)+" к/с":
-                Math.Round((captured-frames)/seconds)+" / "+Math.Round(feed.SampleCount/seconds)+" к/с";
-            frames=captured;
-            fpsClock.Restart();
+            var sample=recording.Meter.Sample();
+            var screen=sample.Since(previousDesktop);
+            previousDesktop=sample;
+            measuredAt=elapsed.TotalSeconds;
+            overloaded=screen.Overloaded;
+            statistics=screen.Line("Экран",seconds,true);
+            rateText=screen.Speed(seconds);
+            if(feed!=null)
+            {
+                var now=feed.Meter.Sample();
+                var video=now.Since(previousCamera);
+                previousCamera=now;
+                bool track=bake.Checked;
+                statistics+=Environment.NewLine+video.Line("Камера",seconds,track);
+                if(track)
+                {
+                    rateText+=" / "+video.Speed(seconds);
+                    overloaded|=video.Overloaded;
+                }
+            }
+            rateText+=" к/с";
         }
-        int missed=Math.Max(0,(int)(elapsed.TotalSeconds*frequency)-recording.Encoded);
-        string info=details+"   ·   "+output.Width+" × "+output.Height+
-            "   ·   пропущено "+missed+"   ·   новых кадров "+recording.Updates;
-        if(feed!=null)info+="   ·   Частота экрана / камеры";
-        if (!String.IsNullOrEmpty(warning)) info+="   ·   "+warning;
+        string info=output.Width+" × "+output.Height+" · цель "+frequency+" к/с · "+details;
+        if(statistics!=null)info+=Environment.NewLine+statistics;
+        if(overloaded)info+=Environment.NewLine+"Кадры пропускаются. Снизьте разрешение или частоту.";
+        if(!String.IsNullOrEmpty(warning))info+=Environment.NewLine+warning;
         string label=Stopwatch.GetTimestamp()<markedUntil?(markerAccepted?"Метка":"Нет метки"):rateText;
-        overlay.SetStats(time,label,recording.Paused,recording.Muted,info,recording.WindowsMuted);
+        overlay.SetStats(time,label,recording.Paused,recording.Muted,info,recording.WindowsMuted,overloaded);
+        if(trayStats!=null && trayStats.Text!=info)trayStats.Text=info;
         if (tray!=null) tray.Text="sTools · "+(recording.Paused?"Пауза":"Запись")+" "+time+
                                    (recording.Muted?" · микрофон выкл.":"")+(recording.WindowsMuted?" · звук выкл.":"");
         State(time+"   ·   "+rateText+"   ·   "+info);
@@ -553,6 +584,7 @@ partial class Tool : Orbit
         if (overlay!=null) {overlay.Dispose();overlay=null;}
         if (tray!=null) {tray.Visible=false;tray.Dispose();tray=null;}
         if (trayMenu!=null) {trayMenu.Dispose();trayMenu=null;}
+        trayStats=null;
     }
     void Finished()
     {
@@ -561,14 +593,19 @@ partial class Tool : Orbit
         string error=recording.Error;
         int samples=recording.Samples;
         double seconds=recording.Elapsed.TotalSeconds;
-        string actual=seconds>.1?Math.Round(samples/seconds,1)+" к/с":"";
+        var saved=recording.Meter.Sample();
+        string actual=seconds>.1 ? "Экран "+saved.Speed(seconds) : "";
+        if(seconds>.1 && feed!=null && bake.Checked)actual+=" · камера "+feed.Meter.Sample().Speed(seconds);
+        if(seconds>.1)actual+=" к/с";
+        int missed=saved.Dropped+(feed==null ? 0 : feed.Meter.Sample().Dropped);
+        if(missed>0)actual+=" · пропущено "+missed;
         ReleaseSession();
         draining=false;Text="sTools · Студия записи";
         if (samples>0) last=file;
         Available();Reveal();
         if (samples==0) {State(error??"В проекте нет кадров.");return;}
-        State(error??warning??("Запись завершена · "+samples+" кадров · "+actual));
-        Edit(last,error??warning);
+        State(error??warning??("Записано новых кадров экрана "+saved.Fresh+" · "+actual));
+        Edit(last,error??warning??(missed>0?actual:null));
     }
     void SelectProject()
     {

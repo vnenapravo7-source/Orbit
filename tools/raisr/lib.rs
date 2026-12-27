@@ -439,6 +439,18 @@ pub struct Resize {
 /// an unsigned 8-bit fraction position. Only rows [first,end) are written.
 #[no_mangle]
 pub unsafe extern "C" fn stools_raisr_resize(input: *const Resize) -> i32 {
+    checked_resize::<false>(input)
+}
+
+/// # Safety
+/// Same ownership and size requirements as stools_raisr_resize. Only
+/// geometry which is doubled on both axes is accepted by this entry.
+#[no_mangle]
+pub unsafe extern "C" fn stools_raisr_resize_exact2(input: *const Resize) -> i32 {
+    checked_resize::<true>(input)
+}
+
+unsafe fn checked_resize<const EXACT:bool>(input:*const Resize) -> i32 {
     let Some(s) = input.as_ref() else {
         return 0;
     };
@@ -463,7 +475,8 @@ pub unsafe extern "C" fn stools_raisr_resize(input: *const Resize) -> i32 {
     {
         return 0;
     }
-    resize(s);
+    if EXACT && (s.width!=s.input_width*2 || s.height!=s.input_height*2) {return 0;}
+    resize::<EXACT>(s);
     1
 }
 
@@ -527,8 +540,54 @@ fn sample(colors: [u32; 4], u: u32, v: u32) -> u32 {
     out
 }
 
+// A single rounding, including scalar tails. Keep 16-bit lanes.
+fn quarter(colors:[u32;4],u:u32,v:u32) -> u32 {
+    let [a,b,c,d]=colors;
+    if (a&b&c&d)<0xff000000 {return sample(colors,u,v);}
+    let lanes=0x00ff00ff00ff00ffu64;
+    let expand=|t:u32|((t as u64)|((t as u64)<<24))&lanes;
+    let x=(u>>6) as u64;
+    let y=(v>>6) as u64;
+    let upper=expand(a)*(4-x)+expand(b)*x;
+    let lower=expand(c)*(4-x)+expand(d)*x;
+    let sum=((upper*(4-y)+lower*y+0x0008000800080008)>>4)&lanes;
+    (sum|(sum>>24)) as u32
+}
+
 #[target_feature(enable = "avx2")]
-unsafe fn resize(s: &Resize) {
+#[inline]
+unsafe fn duplicate4(p:*const i32)->__m256i {
+    _mm256_shuffle_epi32::<0xa0>(_mm256_cvtepu32_epi64(_mm_loadu_si128(p.cast())))
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn four(a:__m256i,b:__m256i,t:__m256i)->__m256i {
+    _mm256_add_epi16(_mm256_slli_epi16::<2>(a),_mm256_mullo_epi16(_mm256_sub_epi16(b,a),t))
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn quarter_lanes(a:__m256i,b:__m256i,c:__m256i,d:__m256i,y:__m256i)->__m256i {
+    let x=_mm256_set1_epi64x(0x0003_0003_0001_0001);
+    let sum=four(four(a,b,x),four(c,d,x),y);
+    _mm256_srli_epi16::<4>(_mm256_add_epi16(sum,_mm256_set1_epi16(8)))
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn quarter_pixels(a:__m256i,b:__m256i,c:__m256i,d:__m256i,fy:i32)->__m256i{
+    let y=_mm256_set1_epi16((fy>>6) as i16);
+    let mask=_mm256_set1_epi16(255);
+    let rb=quarter_lanes(_mm256_and_si256(a,mask),_mm256_and_si256(b,mask),
+        _mm256_and_si256(c,mask),_mm256_and_si256(d,mask),y);
+    let ga=quarter_lanes(_mm256_srli_epi16::<8>(a),_mm256_srli_epi16::<8>(b),
+        _mm256_srli_epi16::<8>(c),_mm256_srli_epi16::<8>(d),y);
+    _mm256_or_si256(rb,_mm256_slli_epi16::<8>(ga))
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn resize<const EXACT:bool>(s:&Resize){
     let w = s.width as usize;
     let last = s.input_width - 1;
     let max_x = _mm256_set1_epi32(last);
@@ -556,19 +615,27 @@ unsafe fn resize(s: &Resize) {
         let mut x = 0usize;
         while x < w {
             let at = y * w + x;
-            let count = (w - x).min(8);
-            if count == 8 {
-                let u = _mm256_loadu_si256(s.columns.add(x).cast());
-                let left = _mm256_min_epu32(_mm256_srli_epi32::<8>(u), max_x);
-                let right = _mm256_min_epu32(_mm256_sub_epi32(left, full), max_x);
-                let p = _mm256_i32gather_epi32::<4>(a, left);
-                let q = _mm256_i32gather_epi32::<4>(a, right);
-                let r = _mm256_i32gather_epi32::<4>(b, left);
-                let t = _mm256_i32gather_epi32::<4>(b, right);
+            // x=0 duplicates the left edge. Interior vectors start at
+            // odd x and span exactly five adjacent source pixels.
+            let count=if EXACT && x==0 {1}else{(w-x).min(8)};
+            if count==8 {
+                let (p,q,r,t,u)=if EXACT {
+                    let i=(x-1)/2;
+                    (duplicate4(a.add(i)),duplicate4(a.add(i+1)),
+                     duplicate4(b.add(i)),duplicate4(b.add(i+1)),_mm256_setzero_si256())
+                } else {
+                    let u = _mm256_loadu_si256(s.columns.add(x).cast());
+                    let left = _mm256_min_epu32(_mm256_srli_epi32::<8>(u), max_x);
+                    let right = _mm256_min_epu32(_mm256_sub_epi32(left, full), max_x);
+                    (_mm256_i32gather_epi32::<4>(a, left),
+                     _mm256_i32gather_epi32::<4>(a, right),
+                     _mm256_i32gather_epi32::<4>(b, left),
+                     _mm256_i32gather_epi32::<4>(b, right),u)
+                };
                 let solid = _mm256_and_si256(_mm256_and_si256(p, q), _mm256_and_si256(r, t));
                 if _mm256_testc_si256(solid, alpha) != 0 {
                     let fx = _mm256_and_si256(u, mask);
-                    let pixel = mix(mix(p, q, fx), mix(r, t, fx), vertical);
+                    let pixel = if EXACT {quarter_pixels(p,q,r,t,v&255)}else{mix(mix(p, q, fx), mix(r, t, fx), vertical)};
                     _mm256_storeu_si256(out.add(x).cast(), pixel);
                     let rb = _mm256_madd_epi16(
                         _mm256_and_si256(pixel, _mm256_set1_epi16(255)),
@@ -603,16 +670,14 @@ unsafe fn resize(s: &Resize) {
                 let u = (*s.columns.add(x)).clamp(0, last * 256) as u32;
                 let l = (u >> 8) as usize;
                 let r = (l + 1).min(last as usize);
-                let pixel = sample(
-                    [
+                let values=[
                         ptr::read_unaligned(a.add(l)) as u32,
                         ptr::read_unaligned(a.add(r)) as u32,
                         ptr::read_unaligned(b.add(l)) as u32,
                         ptr::read_unaligned(b.add(r)) as u32,
-                    ],
-                    u & 255,
-                    (v & 255) as u32,
-                );
+                    ];
+                let pixel=if EXACT {quarter(values,u&255,(v&255) as u32)}
+                    else {sample(values,u&255,(v&255) as u32)};
                 ptr::write_unaligned(out.add(x), pixel);
                 let y8 = (((pixel >> 16 & 255) * 54
                     + (pixel >> 8 & 255) * 183

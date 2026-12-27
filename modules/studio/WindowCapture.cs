@@ -186,7 +186,11 @@ sealed partial class DesktopDuplication
     {
         // WGC timestamps and Stopwatch use QPC. Never emit a queued frame
         // originating before the first active interval or while paused.
-        after=(long)(stamp*(10000000.0/Stopwatch.Frequency));
+        after=(long)Math.Ceiling(stamp*(10000000.0/Stopwatch.Frequency));
+        // A refresh after warm-up or resume must wait for a new WGC frame.
+        // Otherwise an empty pool would cause Read(refresh:true) to copy the
+        // last staging texture even though its timestamp predates this run.
+        valid=false;
     }
     bool WindowFrame()
     {

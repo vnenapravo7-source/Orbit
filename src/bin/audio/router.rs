@@ -1,7 +1,8 @@
 use super::*;
 use hub::routes::{self, Report, Settings};
 use std::io::{BufRead, Write};
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::Instant;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 fn applications(items: &[Item]) -> policy::Apps {
@@ -108,6 +109,7 @@ unsafe fn serve() -> Result<(), String> {
     let mut mapper = policy::Mapper::default();
     let mut apps = policy::Apps::new();
     loop {
+        let mut current_devices = None;
         let next = match snapshot(&e) {
             Ok((items, running)) => {
                 apps = running;
@@ -119,6 +121,7 @@ unsafe fn serve() -> Result<(), String> {
                 if let Err(error) = mapper.apply(&apps, &links) {
                     current.message = error;
                 }
+                current_devices = Some(items);
                 current
             }
             Err(message) => Report {
@@ -132,15 +135,57 @@ unsafe fn serve() -> Result<(), String> {
             }
             previous = Some(next);
         }
-        match rx.recv_timeout(Duration::from_millis(1100)) {
-            Ok(s) => {
-                settings = rx.try_iter().last().unwrap_or(s);
+        if !await_scan(&rx, &mut settings, Duration::from_millis(1100), |new| {
+            if let Some(items) = &current_devices {
+                buses.sync(new,items);
             }
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+        }) {
+            break;
         }
     }
     mapper.apply(&apps, &HashMap::new())
+}
+// A fader should only change the signal. Preserve the regular hot-plug
+// deadline during long drags and rescan immediately after a routing change.
+fn await_scan(rx: &Receiver<Settings>, settings: &mut Settings, maximum: Duration, mut dsp: impl FnMut(&Settings)) -> bool {
+    let now=Instant::now();
+    while now.elapsed()<maximum {
+        match rx.recv_timeout(maximum.saturating_sub(now.elapsed())) {
+            Ok(s) => {
+                let new=rx.try_iter().last().unwrap_or(s);
+                let reroute=new.plan!=settings.plan;
+                let update=new.plan.virtual_devices && new!=*settings;
+                *settings=new;
+                if reroute {return true;}
+                if update {dsp(settings);}
+            }
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => return true,
+        }
+    }
+    true
+}
+#[test]
+fn rapid_eq_edits_update_the_stream_without_reenumerating_windows_sessions() {
+    let (tx,rx)=channel();
+    let mut current=Settings::default();
+    current.plan.virtual_devices=true;
+    for gain in 20..45 {
+        tx.send(Settings {ceiling:Some(gain),..current.clone()}).unwrap();
+    }
+    let mut updates=vec![];
+    let timeout=Duration::from_secs(2);
+    assert!(await_scan(&rx,&mut current,timeout,|live|{
+        updates.push(live.ceiling);
+        let mut next=live.clone();
+        next.plan.priority[0].push("out:test".into());
+        tx.send(next).unwrap();
+    }));
+    assert_eq!(updates,[Some(44)]);
+    assert_eq!(current.plan.priority[0],["out:test"]);
+    assert!(await_scan(&rx,&mut current,Duration::ZERO,|_|panic!()));
+    drop(tx);
+    assert!(!await_scan(&rx,&mut current,timeout,|_|panic!()));
 }
 #[test]
 fn all_rendering_processes_are_routed_once() {

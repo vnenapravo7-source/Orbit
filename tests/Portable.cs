@@ -4,6 +4,25 @@ using System.IO.Compression;
 using System.Text;
 static class PortableTests {
     static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("OK "+name);}
+    sealed class CancelStream:MemoryStream
+    {
+        readonly Portable package;
+        public int Reads;
+        public CancelStream(Portable package):base(new byte[128*1024]){this.package=package;}
+        public override int Read(byte[] data,int offset,int size)
+        {
+            Reads++;
+            int count=base.Read(data,offset,size);
+            package.Dispose();
+            return count;
+        }
+    }
+    static void CheckCancelled(Action action,string name)
+    {
+        try { action(); }
+        catch(OperationCanceledException){Check(true,name);return;}
+        throw new Exception("cancellation: "+name);
+    }
     static void Main(){
         string root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
         try{
@@ -38,6 +57,27 @@ static class PortableTests {
                 try{package.Extract(archive,sha+"x",home,20);}
                 catch(InvalidDataException){blocked=true;}
                 Check(blocked,"archive digest");
+                foreach(int size in new[]{0,7,32768,90001})
+                {
+                    var data=new byte[size];
+                    new Random(size).NextBytes(data);
+                    using(var sample=new MemoryStream(data))
+                    {
+                        string reference=Portable.Hash(sample);
+                        sample.Position=0;
+                        Check(package.CheckedHash(sample)==reference,"streaming SHA-256 "+size);
+                    }
+                }
+                using(var stream=new CancelStream(package))
+                {
+                    CheckCancelled(()=>package.CheckedHash(stream),"stop during cache validation");
+                    Check(stream.Reads==1,"no reads after cancellation");
+                }
+                CheckCancelled(()=>package.Fetch("https://github.com/test/cache",new FileInfo(archive).Length,sha,archive),
+                    "cancelled warm cache");
+                string unused=Path.Combine(root,"cancelled");
+                CheckCancelled(()=>package.Extract(archive,sha,unused,100),"cancel before extraction");
+                Check(!Directory.Exists(unused),"no folder on cancelled extraction");
             }
         }finally{Directory.Delete(root,true);}
     }

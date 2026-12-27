@@ -13,6 +13,7 @@ sealed class CameraTrack : IDisposable
     sealed class Sample
     {
         internal int Frame;
+        internal long Started;
         internal Bitmap Image;
     }
     readonly BlockingCollection<Sample> queue=new BlockingCollection<Sample>(2);
@@ -20,22 +21,24 @@ sealed class CameraTrack : IDisposable
     readonly Thread worker;
     readonly Action<Exception> fail;
     volatile bool failed;
-    int dropped;
-    internal int Dropped {get{return Volatile.Read(ref dropped);}}
-    internal CameraTrack(string name,int fps,Action<Exception> failure)
+    readonly StudioMeter meter;
+    internal int Dropped {get{return meter.Sample().Dropped;}}
+    internal CameraTrack(string name,int fps,Action<Exception> failure,StudioMeter stats=null)
     {
+        meter=stats??new StudioMeter();
         fail=failure;
         stream=new Project(Project.CameraPath(name),960,540,fps);
         worker=new Thread(Run){Name="sTools Studio camera encoder",IsBackground=true};
         try{worker.Start();}
         catch{stream.Dispose();queue.Dispose();throw;}
     }
-    internal void Offer(Bitmap source,int index)
+    internal void Offer(Bitmap source,int index,long captured=0)
     {
         if(source==null)return;
-        if(!failed && queue.TryAdd(new Sample{Frame=index,Image=source}))return;
+        if(captured<=0)captured=System.Diagnostics.Stopwatch.GetTimestamp();
+        if(!failed && queue.TryAdd(new Sample{Frame=index,Image=source,Started=captured}))return;
         source.Dispose();
-        Interlocked.Increment(ref dropped);
+        meter.Drop(1);
     }
     // Webcam frames are normally opaque. Avoid a PNG encoder for these,
     // but preserve per-pixel alpha when sTools removed the background.
@@ -77,6 +80,7 @@ sealed class CameraTrack : IDisposable
                     if(!stream.Append(sample.Frame,new Point(image.Width,image.Height),-1,
                         output.GetBuffer(),checked((int)output.Length)))
                         throw new IOException("Не удалось сохранить отдельный кадр камеры.");
+                    meter.Commit(sample.Started,true);
                 }
             }
         }

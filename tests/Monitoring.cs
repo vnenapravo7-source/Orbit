@@ -81,6 +81,10 @@ static class MonitoringTests
     static void Processes(Assembly tasks)
     {
         var t=tasks.GetType("Tool",true);
+        string caption=(string)Call(t,"OwnerTitle",null,@"C:\User\private\Очень длинное имя документа о проверке версии для перехода.docx",
+            new DateTime(2026,1,1,9,10,20));
+        Check(caption.Contains("…") && caption.Contains(".docx") && caption.Contains("F5") && !caption.Contains("private"),
+            "file snapshot hint fits and shows only a shortened base name");
         var gpu=new Dictionary<int,double>();
         Call(t,"AddEngine",null,gpu,"pid_40_3D",56.0);
         Call(t,"AddEngine",null,gpu,"pid_40_Copy",32.0);
@@ -91,6 +95,36 @@ static class MonitoringTests
         var address=new byte[24];
         address[15]=1; address[20]=31; address[21]=144;
         Check((string)Call(t,"Endpoint",null,address,0,true)=="[::1]:8080","IPv6");
+        address[0]=0xfe; address[1]=0x80; address[16]=3;
+        Check((string)Call(t,"Endpoint",null,address,0,true)=="[fe80::1%3]:8080","IPv6 connection on a specific interface");
+        var probes=new List<string>();
+        Action<int,bool> query=(family,tcp)=>{
+            probes.Add((tcp?"TCP":"UDP")+family);
+            if(family==2 && tcp)throw new System.ComponentModel.Win32Exception(5);
+        };
+        string missing=(string)Call(t,"PortTables",null,query);
+        Check(probes.Count==4 && probes.Contains("UDP2") && probes.Contains("TCP23") && probes.Contains("UDP23") &&
+            missing.Contains("TCP/IPv4") && !missing.Contains("IPv6"),"one unsupported table does not hide the rest");
+        var udp=new byte[32];udp[0]=1;udp[28]=59;
+        Array.Copy(address,0,udp,4,24);
+        string endpoint=null;
+        Action<int,string> receive=(pid,value)=>endpoint=pid.ToString()+":"+value;
+        Call(t,"ParsePorts",null,udp,udp.Length,false,true,receive);
+        Check(endpoint=="59:UDP [fe80::1%3]:8080","complete UDP6 row retains scope, port and PID");
+        var tcp4=new byte[28];tcp4[0]=1;tcp4[4]=5;tcp4[24]=60;
+        Array.Copy(new byte[]{127,0,0,1,1,187,0,0,127,0,0,2,31,144,0,0},0,tcp4,8,16);
+        Call(t,"ParsePorts",null,tcp4,tcp4.Length,true,false,receive);
+        Check(endpoint=="60:TCP 127.0.0.1:443 → 127.0.0.2:8080","IPv4 local and remote endpoints");
+        tcp4[4]=2;
+        Call(t,"ParsePorts",null,tcp4,tcp4.Length,true,false,receive);
+        Check(endpoint=="60:TCP 127.0.0.1:443","listening sockets have no remote endpoint");
+        foreach(int size in new[]{-1,0,3,7,27,29})
+        {
+            bool blocked=false;
+            try { Call(t,"ParsePorts",null,tcp4,size,true,false,receive); }
+            catch(TargetInvocationException ex) { blocked=ex.InnerException is System.ComponentModel.Win32Exception; }
+            Check(blocked,"reject truncated network table, size "+size);
+        }
         var table=tasks.GetType("MonitorWorkspace+Table`1",true).MakeGenericType(typeof(string));
         Check((string)Call(table,"CsvField",null,"a\"b")=="\"a\"\"b\"","CSV quote escaping");
         Check(((string)Call(table,"CsvField",null,"\t=2+2")).StartsWith("\"'"),"CSV formula neutralisation");
@@ -107,6 +141,17 @@ static class MonitoringTests
             set(entry,"start",5000L);
             set(entry,"elapsed",1000d);
         }
+        set(row,"name","Sample");
+        Check((bool)Call(t,"Actionable",null,row,false,10) && !(bool)Call(t,"Actionable",null,row,true,10),
+            "history works for an identified background process, close requires a window");
+        set(row,"window",true);
+        Check((bool)Call(t,"Actionable",null,row,true,10) && !(bool)Call(t,"Actionable",null,row,true,291),
+            "never offer to close the task viewer itself");
+        set(row,"name","explorer");
+        Check(!(bool)Call(t,"Actionable",null,row,true,10),"the shell cannot be closed");
+        set(row,"name","Sample");set(row,"window",false);
+        set(row,"start",0L);
+        Check(!(bool)Call(t,"Actionable",null,row,false,10),"unverified lifetime blocks identity-dependent actions");
         set(row,"start",6000L);
         set(row,"elapsed",5000d);
         Call(t,"Delta",null,row,previous,2d,4);
@@ -201,6 +246,50 @@ static class MonitoringTests
         drain(end,noMatches);
         post(517,"Normal.exe",false,200);
         Check(drain(end.AddSeconds(3),(pid,name)=>pid==517).Count==0,"long process recorded by the normal snapshots");
+        post(518,"Quick.exe",false,-30);
+        Check(drain(end,noMatches).Count==0,"an exit notification alone is not a launch");
+        post(518,"Quick.exe",true,-340);
+        events=drain(end.AddSeconds(3),noMatches);
+        Check(events.Count==2 && events[0].Contains("Запуск\t518") && events[1].Contains("Выход\t518"),
+            "delayed launch callback can follow an exit in the next drain");
+        post(519,"Observed.exe",false,-100);
+        drain(end,noMatches);
+        post(519,"Observed.exe",true,-300);
+        Check(drain(end.AddSeconds(3),(pid,name)=>pid==519).Count==0 && drain(end.AddSeconds(6),noMatches).Count==0,
+            "out-of-order events for a sampled process never duplicate the snapshot");
+        post(529,"Old.exe",false,-200);
+        drain(end,noMatches);
+        post(529,"Old.exe",true,-400);
+        Check(drain(end.AddSeconds(32),noMatches).Count==0,"expired exit cannot match another launch");
+        for(int i=1;i<=3400;i++)post(600+i,"Event.exe",false,-i);
+        Check(drain(end,noMatches).Count==0 && ((System.Collections.ICollection)sourceType.GetField("deferred",Methods).GetValue(inbox)).Count==2048,
+            "both incoming events and retained unmatched callbacks are bounded");
+        Check(!(bool)Call(sourceType,"Ended",null,456L,0L,true) && !(bool)Call(sourceType,"Ended",null,456L,456L,true),
+            "temporary loss of access to a listed PID is not an exit");
+        Check((bool)Call(sourceType,"Ended",null,456L,567L,true) && (bool)Call(sourceType,"Ended",null,456L,0L,false),
+            "PID reuse and disappearance both end the old run");
+        var index=history.GetType("RunCounts",true);
+        var runs=Make(index,144);
+        for(int i=0;i<1950;i++)Call(index,"Add",runs,22,"Запуск");
+        Call(index,"Add",runs,22,"Выход");
+        Call(index,"Add",runs,125,"Выход");
+        Call(index,"Add",runs,143,"Пик");
+        Call(index,"Add",runs,-1,"Запуск");
+        Check((int)Call(index,"Total",runs,0,143,true)==1950 && (int)Call(index,"Total",runs,22,22,false)==1 &&
+            (int)Call(index,"Total",runs,23,143,false)==1,"run counts unaffected by 1500 displayed rows or CPU peaks");
+        Check((int)Call(index,"Next",runs,-1,1)==22 && (int)Call(index,"Next",runs,22,1)==125 &&
+            (int)Call(index,"Next",runs,144,-1)==125 && (int)Call(index,"Next",runs,22,-1)==-1 &&
+            (int)Call(index,"Next",runs,65,0)==-1,"keyboard navigation skips empty time ranges");
+        var bound=new DateTime(2026,1,1,23,59,45,DateTimeKind.Utc);
+        Check(!(bool)Call(index,"IncludesHour",null,"2026010122",bound,bound) &&
+            (bool)Call(index,"IncludesHour",null,"2026010123",bound,bound) &&
+            (bool)Call(index,"IncludesHour",null,"2026010200",bound,bound) &&
+            !(bool)Call(index,"IncludesHour",null,"2026010201",bound,bound),
+            "narrow selection reads only covered hours and delayed events across midnight");
+        Check((int)Call(t,"VisibleBin",null,end.AddSeconds(3),first,end,end.AddSeconds(4))==143 &&
+            (int)Call(t,"VisibleBin",null,first.AddSeconds(450),first,end,end.AddSeconds(4))==72 &&
+            (int)Call(t,"VisibleBin",null,end.AddSeconds(5),first,end,end.AddSeconds(4))==-1,
+            "new activities extend only the live edge without moving older click targets");
     }
     static bool Rejected(Action action)
     {

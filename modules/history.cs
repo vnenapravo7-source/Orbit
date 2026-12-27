@@ -49,7 +49,7 @@ partial class Tool : MonitorWorkspace
     long availableLogBytes;
     double peak;
     Task<Dictionary<int,double>> gpuTask;
-    DateTime gpuStarted, gpuRetry;
+    DateTime gpuStarted, gpuRetry, earliestGpu;
     string gpuText = "—";
     IntPtr query, disk;
     class Entry
@@ -57,6 +57,7 @@ partial class Tool : MonitorWorkspace
         public string name;
         public long start, ram;
         public double elapsed;
+        public bool inaccessible;
         public ProcessTotals counters;
         public double cpu=-1,gpu=-1,io=-1;
     }
@@ -276,7 +277,8 @@ partial class Tool : MonitorWorkspace
     }
     const int Buckets = 144;
     Item[] peaks = new Item[Buckets];
-    DateTime rangeStart, rangeEnd;
+    RunCounts runs=new RunCounts(Buckets);
+    DateTime rangeStart, rangeEnd, visibleUntil;
     int selectedBin=-1,lastBin=-1,hoverBin=-1,anchorBin=-1;
     int BinAt(int x) { return Math.Max(0,Math.Min(Buckets-1,x*Buckets/Math.Max(1,timeline.Width))); }
     void Unselect() { selectedBin=lastBin=anchorBin=-1; timeline.Invalidate(); }
@@ -285,24 +287,44 @@ partial class Tool : MonitorWorkspace
         if (point < first || point > end || end <= first) return -1;
         return Math.Min(Buckets-1,(int)((point-first).TotalSeconds / (end-first).TotalSeconds * Buckets));
     }
+    static int VisibleBin(DateTime point,DateTime first,DateTime end,DateTime latest)
+    {
+        if(point>end && point<=latest && end>first)return Buckets-1;
+        return Bin(point,first,end);
+    }
+    void NextRun(int direction)
+    {
+        if(loading || anchorBin>=0 || runs.Peak==0)return;
+        int start=direction<0?(selectedBin>=0?selectedBin:Buckets):lastBin;
+        int next=runs.Next(start,direction);
+        if(next<0)return;
+        selectedBin=lastBin=next;
+        log.ToStart();
+        LoadHistory();
+    }
     void PaintTimeline(object sender, PaintEventArgs e)
     {
         var g = e.Graphics;
         int w = timeline.ClientSize.Width, h = timeline.ClientSize.Height;
+        int top=runs.Peak==0?h:peaks.Any(p=>p!=null && p.load>0)?h/2:0;
+        Color started=MediaStyle.Dark?Color.Turquoise:Color.Teal;
+        Color ended=MediaStyle.Dark?Color.LightSalmon:Color.Firebrick;
         using (var fill = new SolidBrush(Accent))
         using (var hover = new SolidBrush(Color.FromArgb(65, Accent)))
         using (var axis = new Pen(Color.FromArgb(55, Ink)))
         {
-            for (int i=1;i<=4;i++) g.DrawLine(axis,0,(h-1)*i/4,w,(h-1)*i/4);
+            if(top>0)for (int i=1;i<=4;i++) g.DrawLine(axis,0,(top-1)*i/4,w,(top-1)*i/4);
             for (int i=0;i<Buckets;i++)
             {
                 float x = w*i/(float)Buckets, width = w/(float)Buckets;
                 if ((i>=selectedBin && i<=lastBin) || i==hoverBin) g.FillRectangle(hover,x,0,width,h);
                 var item = peaks[i];
-                if (item == null) continue;
-                float height = Math.Max(3, (float)Math.Min(100,item.load)*(h-2)/100);
-                g.FillRectangle(item.kind == "GPU" ? Brushes.SteelBlue : fill,x,h-height,Math.Max(1,width-1),height);
+                if (item == null || item.kind=="Запуск" || item.kind=="Выход") continue;
+                int baseline=top>0?top:h;
+                float height = Math.Max(3, (float)Math.Min(100,item.load)*(baseline-2)/100);
+                g.FillRectangle(item.kind == "GPU" ? Brushes.SteelBlue : fill,x,baseline-height,Math.Max(1,width-1),height);
             }
+            runs.Draw(g,top,w,h-top,started,ended,axis.Color);
         }
     }
     void TimelineCaption(int i)
@@ -310,25 +332,32 @@ partial class Tool : MonitorWorkspace
         if(i<0 && selectedBin>=0 && rangeEnd>rangeStart)
         {
             long length=(rangeEnd-rangeStart).Ticks;
+            DateTime stop=lastBin==Buckets-1?visibleUntil:rangeStart.AddTicks(length*(lastBin+1)/Buckets);
             caption.Text="Интервал   "+rangeStart.AddTicks(length*selectedBin/Buckets).ToLocalTime().ToString("dd.MM HH:mm:ss")+
-                "  —  "+rangeStart.AddTicks(length*(lastBin+1)/Buckets).ToLocalTime().ToString("dd.MM HH:mm:ss")+
-                "   ·   очищается правой кнопкой";
+                "  —  "+stop.ToLocalTime().ToString("dd.MM HH:mm:ss")+
+                "   ·   "+(runs.Peak==0?"правый клик сбрасывает выбор":runs.Summary(selectedBin,lastBin));
         }
         else if(i<0 || rangeEnd<=rangeStart)
-            caption.Text="История   ·   выделите интервал на графике   ·   правый клик сбрасывает выбор";
+            caption.Text=runs.Peak>0?runs.Summary(0,Buckets-1)+"     ·     Alt + ← / → к событиям     ·     ПКМ сбрасывает выбор":
+                "История   ·   выделите интервал на графике   ·   правый клик сбрасывает выбор";
         else
         {
             DateTime point = rangeStart.AddTicks((rangeEnd-rangeStart).Ticks*i/Buckets);
-            caption.Text = peaks[i] == null ? point.ToLocalTime().ToString("dd.MM HH:mm:ss") + "   ·   нет записей" :
-                peaks[i].line;
+            string when=point.ToLocalTime().ToString("dd.MM HH:mm:ss");
+            if(runs.Total(i,i,true)+runs.Total(i,i,false)>0)
+                caption.Text=when+"    "+runs.Summary(i,i)+(peaks[i]==null?"":"    ·    "+peaks[i].name+
+                    (peaks[i].Load=="—"?"":"   "+peaks[i].Load));
+            else caption.Text=peaks[i]==null?when+"   ·   нет записей":peaks[i].line;
         }
+        timeline.AccessibleDescription=caption.Text;
     }
     void NotifyProcesses(List<string> records)
     {
         if(!launchAlerts || !recording)return;
         var messages=records.Select(Parse).Where(x=>x!=null && noticeRules.Accept(x.kind,x.name))
-            .Select(x=>x.kind+"   ·   "+x.name+"   ·   PID "+x.pid).ToArray();
-        if(messages.Length!=0)activity.Offer(messages);
+            .Select(x=>new ActivityBanner.Notice(x.kind+"   ·   "+x.name+"   ·   PID "+x.pid,x.kind=="Запуск",
+                x.start>0?(Action)(()=>FocusRun(x)):Activity)).ToArray();
+        if(messages.Length!=0)activity.OfferProcesses(messages);
     }
     void Activity()
     {
@@ -474,6 +503,7 @@ partial class Tool : MonitorWorkspace
         alerts.CheckedChanged+=delegate { SaveOptions(); ChangeAlerts(); };
 
         timeline.Paint+=PaintTimeline;
+        timeline.AccessibleName="История запусков и завершений";
         timeline.MouseMove+=(s,e)=>{
             int bin=BinAt(e.X);
             if(bin==hoverBin)return;
@@ -499,6 +529,7 @@ partial class Tool : MonitorWorkspace
             selectedBin=Math.Min(anchorBin,BinAt(e.X));
             lastBin=Math.Max(anchorBin,BinAt(e.X));
             anchorBin=-1;
+            log.ToStart();
             LoadHistory();
         };
         TimelineCaption(-1);
@@ -507,6 +538,7 @@ partial class Tool : MonitorWorkspace
             label.TextAlign=ContentAlignment.MiddleLeft;
             label.Padding=new Padding(4,0,4,0);
             label.ForeColor=label==metrics ? Ink : MediaStyle.Sub;
+            label.UseMnemonic=false;
         }
         var body=new Panel { Dock=DockStyle.Fill };
         body.Controls.AddRange(new Control[]{log,summary,timeline,caption,graph});
@@ -524,6 +556,11 @@ partial class Tool : MonitorWorkspace
         KeyPreview=true;
         KeyDown+=(s,e)=> {
             if(e.Control && e.KeyCode==Keys.F) { search.Edit.Focus(); search.Edit.SelectAll(); e.SuppressKeyPress=true; }
+            if(e.Alt && (e.KeyCode==Keys.Left || e.KeyCode==Keys.Right))
+            {
+                NextRun(e.KeyCode==Keys.Left?-1:1);
+                e.SuppressKeyPress=true;
+            }
             if(e.KeyCode==Keys.Escape && selectedBin>=0) { Unselect(); LoadHistory(); e.SuppressKeyPress=true; }
         };
         graph.Paint+=(s,e)=>{
@@ -618,6 +655,11 @@ partial class Tool : MonitorWorkspace
         sampleVersion++;
         version++;
         loading = false;
+        earliestGpu=DateTime.UtcNow;
+        gpuText="—";
+        previous.Clear();
+        initialized=false;
+        bytes.Clear();
         deviceEvents.Clear();
         WatchProcesses();
         foreach (var file in Files().Concat(Files("perf"))) file.Delete();
@@ -630,6 +672,8 @@ partial class Tool : MonitorWorkspace
         peak = 0;
         Unselect();
         Array.Clear(peaks,0,peaks.Length);
+        runs=new RunCounts(Buckets);
+        TimelineCaption(-1);
         timeline.Invalidate();
         summary.Text = "История очищена";
     }
@@ -868,6 +912,7 @@ partial class Tool : MonitorWorkspace
         string eventType = kinds[kind.SelectedIndex];
         DateTime until = bin < 0 ? DateTime.UtcNow : rangeEnd;
         DateTime from = bin < 0 ? until.AddMinutes(-minutes[period.SelectedIndex]) : rangeStart;
+        DateTime latest=bin<0?until:visibleUntil;
         loading = true;
         summary.Text = "Читаю журнал…";
         try
@@ -876,29 +921,43 @@ partial class Tool : MonitorWorkspace
                 var recent = new Queue<Item>();
                 Item leader = null;
                 var bins = new Item[Buckets];
+                var totals = new RunCounts(Buckets);
                 var files=Files();
                 if(pid>0 && processStart>0)files=files.Concat(Files("perf"));
-                foreach(var item in Entries(files,from,pid,processStart,()=>token!=version))
+                DateTime first=from;
+                if(bin>=0)
+                {
+                    // Counts and peaks already describe the whole graph. Only
+                    // fetch the selected hours for the table and detail view.
+                    long ticks=(until-from).Ticks;
+                    first=from.AddTicks(ticks*bin/Buckets);
+                    DateTime stop=endBin==Buckets-1?latest:from.AddTicks(ticks*(endBin+1)/Buckets);
+                    files=files.Where(f=>RunCounts.IncludesHour(Path.GetFileNameWithoutExtension(f.Name),first,stop));
+                }
+                foreach(var item in Entries(files,first,pid,processStart,()=>token!=version))
                 {
                     if(token!=version)return null;
                     if(!OfKind(item,eventType) || !Matches(item,searchText))continue;
-                    int index=Bin(item.time,from,until);
+                    int index=VisibleBin(item.time,from,until,latest);
                     if(index<0)continue;
+                    totals.Add(index,item.kind);
                     if(bins[index]==null || item.load>=bins[index].load)bins[index]=item;
                     if(bin>=0 && (index<bin || index>endBin))continue;
                     if(item.cpu>0 && (leader==null || leader.cpu<item.cpu))leader=item;
                     recent.Enqueue(item);
                     if(recent.Count>1500)recent.Dequeue();
                 }
-                return new { recent, leader, bins };
+                return new { recent, leader, bins, totals };
             });
             if (token != version || results == null) return;
-            peaks = results.bins;
-            rangeStart = from;
-            rangeEnd = until;
-            // Rebuild before live data drifts by an entire column, but don't
-            // rescan a large history on every sample.
-            if (bin < 0) nextTrim = until.AddSeconds(Math.Min(60, (until-from).TotalSeconds/Buckets));
+            if (bin < 0)
+            {
+                peaks = results.bins;
+                runs = results.totals;
+                rangeStart = from;
+                rangeEnd = visibleUntil = until;
+                nextTrim = until.AddSeconds(Math.Min(60, (until-from).TotalSeconds/Buckets));
+            }
             timeline.Invalidate();
             TimelineCaption(-1);
             Render(results.recent.Reverse());
@@ -996,6 +1055,8 @@ partial class Tool : MonitorWorkspace
         var now = DateTime.UtcNow;
         double seconds = Math.Max(0.001, (now - last).TotalSeconds);
         var current = new Dictionary<int, Entry>();
+        var listed = new HashSet<int>();
+        var unavailable = new Dictionary<int, Entry>();
         var records = new List<string>();
         double max=0,cpu=0,detailUsage=-1;
         int winner = 0;
@@ -1009,6 +1070,7 @@ partial class Tool : MonitorWorkspace
                     try
                     {
                         if (p.Id == 0) continue;
+                        listed.Add(p.Id);
                         ProcessTotals counters;
                         if(!ProcessTotals.Query(p.Id,out counters))continue;
                         var item = new Entry { start=counters.Started, name=ProcessTransitions.Clean(p.ProcessName),
@@ -1017,7 +1079,7 @@ partial class Tool : MonitorWorkspace
                         Entry before;
                         if (beforeSample.TryGetValue(p.Id, out before) && before.start == item.start)
                         {
-                            if(seconds>12)continue;
+                            if(before.inaccessible || seconds>12)continue;
                             if(before.counters.HasIo && counters.HasIo)
                             {
                                 double read=ProcessTotals.Rate(before.counters.Read,counters.Read,seconds);
@@ -1047,8 +1109,14 @@ partial class Tool : MonitorWorkspace
                     catch (InvalidOperationException) { continue; }
                 }
             foreach (var old in beforeSample)
-                if (!current.ContainsKey(old.Key) || current[old.Key].start != old.Value.start)
+            {
+                Entry seen;
+                bool measured=current.TryGetValue(old.Key,out seen);
+                if (ProcessTransitions.Ended(old.Value.start,measured?seen.start:0,listed.Contains(old.Key)))
                     add("Выход", old.Key, old.Value, 0);
+                else if(!measured)
+                    unavailable.Add(old.Key,new Entry { start=old.Value.start,name=old.Value.name,inaccessible=true });
+            }
             if(winner!=0)add("Пик",winner,current[winner],max);
             if(detailUsage>=0 && detail!=winner)add("Срез",detail,current[detail],detailUsage);
         });
@@ -1067,7 +1135,7 @@ partial class Tool : MonitorWorkspace
                 gpuRetry = now.AddSeconds(30);
                 if (task.IsFaulted) summary.Text = task.Exception.GetBaseException().Message;
             }
-            else if ((now - gpuStarted).TotalSeconds <= 7)
+            else if (gpuStarted>=earliestGpu && (now - gpuStarted).TotalSeconds <= 7)
             {
                 foreach(var engine in engines)
                 {
@@ -1111,6 +1179,9 @@ partial class Tool : MonitorWorkspace
             frame=EncodeFrame(now,readings,current)+Environment.NewLine;
             nextFrame=now.AddSeconds(5);
         }
+        // A missing counter is not an exit. Preserve only the last identity
+        // for the next comparison, never a CPU/RAM/GPU reading for this tick.
+        foreach(var pair in unavailable)current.Add(pair.Key,pair.Value);
         previous = current;
         last = now;
         initialized = true;
@@ -1132,11 +1203,10 @@ partial class Tool : MonitorWorkspace
             LoadHistory();
             return;
         }
-        if(rangeEnd>rangeStart && now>rangeEnd)
-        {
-            rangeStart+=now-rangeEnd;
-            rangeEnd=now;
-        }
+        // Keep the existing columns at fixed timestamps between rebuilds.
+        // Extending only the right edge avoids selecting the neighbouring
+        // event when a fresh sample arrives between hover and click.
+        if(rangeEnd>rangeStart && now>visibleUntil)visibleUntil=now;
         var added=new List<Item>();
         foreach (var record in records)
         {
@@ -1147,13 +1217,15 @@ partial class Tool : MonitorWorkspace
             added.Add(item);
             if(rangeEnd>rangeStart)
             {
-                int bin=Bin(item.time,rangeStart,rangeEnd);
+                int bin=VisibleBin(item.time,rangeStart,rangeEnd,visibleUntil);
+                runs.Add(bin,item.kind);
                 if(bin>=0 && (peaks[bin]==null || item.load>=peaks[bin].load))peaks[bin]=item;
                 timeline.Invalidate();
             }
             if (item.cpu > peak) { peak = item.cpu; ShowPeak(item); }
         }
         if(added.Count==0)return;
+        TimelineCaption(hoverBin);
         if(order==0 && !ascending && added.All(item=>item.time>=now.AddSeconds(-1)))
             foreach(var item in added.OrderBy(row=>row.time))log.Insert(item,1500);
         else Render(added.Concat(log.Snapshot()).OrderByDescending(row=>row.time).Take(1500));
@@ -1376,7 +1448,11 @@ sealed class ProcessTransitions
     }
     const int Capacity=2048;
     readonly Queue<Signal> received=new Queue<Signal>();
-    readonly Dictionary<int,Signal> pending=new Dictionary<int,Signal>();
+    readonly Queue<Signal> deferred=new Queue<Signal>();
+    internal static bool Ended(long prior,long measured,bool listed)
+    {
+        return !listed || measured>0 && prior!=measured;
+    }
     internal static string Clean(string name)
     {
         if(String.IsNullOrWhiteSpace(name))return "";
@@ -1401,18 +1477,27 @@ sealed class ProcessTransitions
         lock(received) { changes=received.ToArray(); received.Clear(); }
         var records=new List<string>();
         DateTime limit=now.AddSeconds(-30);
-        foreach(var id in pending.Where(x=>x.Value.Time<limit || observed(x.Key,x.Value.Name)).Select(x=>x.Key).ToArray())
-            pending.Remove(id);
-        foreach(var item in changes.OrderBy(s=>s.Time))
+        // StartTrace and StopTrace are delivered on independent callbacks.
+        // Reorder by event time across polls. Retain at most one bounded
+        // batch of unmatched signals, including a stop arriving first.
+        var pending=new Dictionary<int,Signal>();
+        var unmatched=new List<Signal>();
+        var ordered=deferred.Concat(changes).OrderBy(s=>s.Time).ThenByDescending(s=>s.Started).ToArray();
+        deferred.Clear();
+        foreach(var item in ordered)
         {
             if(item.Time<limit || item.Time>now.AddSeconds(3) || observed(item.Id,item.Name))continue;
             if(item.Started)
             {
-                if(pending.Count<Capacity)pending[item.Id]=item;
+                pending[item.Id]=item;
                 continue;
             }
             Signal start;
-            if(!pending.TryGetValue(item.Id,out start))continue;
+            if(!pending.TryGetValue(item.Id,out start))
+            {
+                unmatched.Add(item);
+                continue;
+            }
             pending.Remove(item.Id);
             if(!String.Equals(start.Name,item.Name,StringComparison.OrdinalIgnoreCase) || start.Time>item.Time)continue;
             // A WMI timestamp is an event time, not a process creation handle.
@@ -1422,15 +1507,30 @@ sealed class ProcessTransitions
                 records.Add(String.Join("\t",s.Time.ToString("yyyyMMddHHmmss",CultureInfo.InvariantCulture),
                     s.Started?"Запуск":"Выход",s.Id.ToString(),identity.ToString(),start.Name,"0","0","WMI"));
         }
+        foreach(var signal in unmatched.Concat(pending.Values).OrderBy(s=>s.Time))
+        {
+            if(deferred.Count==Capacity)deferred.Dequeue();
+            deferred.Enqueue(signal);
+        }
         return records;
     }
 }
 
 sealed class ActivityBanner : Form
 {
+    internal sealed class Notice
+    {
+        internal readonly string Text;
+        internal readonly bool? Start;
+        internal readonly Action Open;
+        internal Notice(string text,bool? start,Action open) { Text=text; Start=start; Open=open; }
+    }
     readonly Timer expiry=new Timer { Interval=5500 };
     readonly Action activate;
-    readonly List<string> lines=new List<string>();
+    readonly Stopwatch shown=new Stopwatch();
+    readonly List<Notice> lines=new List<Notice>();
+    Notice pressed;
+    int hover=-1;
     int total,em;
     Rectangle close;
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
@@ -1470,18 +1570,25 @@ sealed class ActivityBanner : Form
     internal void Dismiss()
     {
         expiry.Stop();
+        shown.Reset();
         Hide();
         total=0;
+        hover=-1;
+        pressed=null;
         lines.Clear();
     }
     internal void Offer(IEnumerable<string> messages)
     {
+        OfferProcesses(messages.Select(text=>new Notice(text,null,activate)));
+    }
+    internal void OfferProcesses(IEnumerable<Notice> messages)
+    {
         if(!Allowed()) { if(Visible)Dismiss(); return; }
         Present(messages);
     }
-    void Present(IEnumerable<string> messages)
+    void Present(IEnumerable<Notice> messages)
     {
-        foreach(string value in messages)
+        foreach(var value in messages)
         {
             if(lines.Count==3)lines.RemoveAt(0);
             lines.Add(value);
@@ -1503,9 +1610,34 @@ sealed class ActivityBanner : Form
             MediaStyle.ShapeWindow(this,em);
             close=new Rectangle(width-2*em,0,2*em,2*em);
         }
-        AccessibleDescription=String.Join(". ",lines);
-        if(!Visible) { Show(); expiry.Start(); }
+        AccessibleDescription=String.Join(". ",lines.Select(item=>item.Text));
+        if(!Visible) { Show(); shown.Restart(); }
+        // A newly arrived message should be readable, but even a sustained
+        // burst must not pin the banner to the desktop indefinitely.
+        if(shown.ElapsedMilliseconds<10000)
+        {
+            expiry.Stop();
+            expiry.Interval=(int)Math.Max(100,Math.Min(5500,10000-shown.ElapsedMilliseconds));
+            expiry.Start();
+        }
         Invalidate();
+    }
+    int RowAt(Point p)
+    {
+        if(em<=0 || p.X<0 || p.X>=Width || p.Y<2*em)return -1;
+        for(int i=0;i<lines.Count;i++)if(p.Y<2*em+(i+1)*em*3/2)return i;
+        return -1;
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int next=RowAt(e.Location);
+        if(next!=hover) { hover=next; Invalidate(); }
+    }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hover=-1;Invalidate();
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1522,14 +1654,35 @@ sealed class ActivityBanner : Form
             g.DrawLine(line,x-r,y+r,x+r,y-r);
         }
         for(int i=0;i<lines.Count;i++)
-            MediaStyle.Draw(g,lines[i],Font,new Rectangle(em,2*em+i*em*3/2,Width-2*em,em*3/2),ForeColor);
+        {
+            var item=lines[i];
+            int top=2*em+i*em*3/2;
+            if(i==hover)
+                using(var brush=new SolidBrush(Color.FromArgb(42,MediaStyle.Accent)))
+                    g.FillRectangle(brush,em/2,top,Width-em,em*3/2);
+            Color color=!item.Start.HasValue?MediaStyle.Sub:item.Start.Value?
+                (MediaStyle.Dark?Color.Turquoise:Color.Teal):(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick);
+            using(var brush=new SolidBrush(color))g.FillEllipse(brush,em,top+em/2,em/2,em/2);
+            MediaStyle.Draw(g,item.Text,Font,new Rectangle(2*em,top,Width-3*em,em*3/2),ForeColor);
+        }
         MediaStyle.Draw(g,"Открыть журнал  →",Font,new Rectangle(em,Height-2*em,Width-2*em,2*em),MediaStyle.Accent);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        int index=RowAt(e.Location);
+        pressed=index<0?null:lines[index];
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        int index=RowAt(e.Location);
+        var target=index<0?null:lines[index];
+        bool same=Object.ReferenceEquals(target,pressed);
+        var open=target==null?activate:target.Open;
         Dismiss();
-        if(e.Button==MouseButtons.Left && !close.Contains(e.Location))activate();
+        if(same && e.Button==MouseButtons.Left && ClientRectangle.Contains(e.Location) && !close.Contains(e.Location))
+            open();
     }
     protected override void Dispose(bool disposing)
     {

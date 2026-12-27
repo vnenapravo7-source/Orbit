@@ -60,26 +60,7 @@ abstract class Orbit : Form
                     writer.Write(data,0,data.Length);
                 using(var reader=new BinaryReader(process.StandardOutput.BaseStream))
                 {
-                    int w=reader.ReadInt32(),h=reader.ReadInt32();
-                    if(w<1 || h<1 || w>16384 || h>16384 || (long)w*h>16000000)
-                        throw new InvalidDataException("Некорректное разрешение WebP");
-                    var bitmap=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    try {
-                        var pixels=bitmap.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.WriteOnly,bitmap.PixelFormat);
-                        try {
-                            var row=new byte[w*4];
-                            for(int y=0;y<h;y++){
-                                int off=0;
-                                while(off<row.Length){
-                                    int count=reader.Read(row,off,row.Length-off);
-                                    if(count==0) throw new EndOfStreamException();
-                                    off+=count;
-                                }
-                                Marshal.Copy(row,0,IntPtr.Add(pixels.Scan0,y*pixels.Stride),row.Length);
-                            }
-                        } finally {bitmap.UnlockBits(pixels);}
-                        return bitmap;
-                    } catch { bitmap.Dispose(); throw; }
+                    return ReadWebPPixels(reader);
                 }
             });
             try {
@@ -91,6 +72,29 @@ abstract class Orbit : Form
             } catch(AggregateException ex) {throw new InvalidDataException("Не удалось прочитать WebP",ex.GetBaseException());}
             finally { if(!process.WaitForExit(600))process.Kill(); }
         }
+    }
+    protected static Bitmap ReadWebPPixels(BinaryReader reader)
+    {
+        int w=reader.ReadInt32(),h=reader.ReadInt32();
+        if(w<1 || h<1 || w>16384 || h>16384 || (long)w*h>16000000)
+            throw new InvalidDataException("Некорректное разрешение WebP");
+        var bitmap=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try {
+            var pixels=bitmap.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.WriteOnly,bitmap.PixelFormat);
+            try {
+                var row=new byte[w*4];
+                for(int y=0;y<h;y++){
+                    int off=0;
+                    while(off<row.Length){
+                        int count=reader.Read(row,off,row.Length-off);
+                        if(count==0) throw new EndOfStreamException();
+                        off+=count;
+                    }
+                    Marshal.Copy(row,0,IntPtr.Add(pixels.Scan0,y*pixels.Stride),row.Length);
+                }
+            } finally {bitmap.UnlockBits(pixels);}
+            return bitmap;
+        } catch { bitmap.Dispose(); throw; }
     }
     protected static bool Down(Keys k)
     {
@@ -252,7 +256,7 @@ abstract class Orbit : Form
     int windowDpi = 96;
     Size roundedSize;
     int roundedDpi;
-    System.Drawing.Drawing2D.GraphicsPath WindowOutline(float inset)
+    protected System.Drawing.Drawing2D.GraphicsPath WindowOutline(float inset)
     {
         float x=ClientSize.Width-inset, y=ClientSize.Height-inset;
         float d=Math.Min(Math.Min(ClientSize.Width,ClientSize.Height),Math.Max(12,24*windowDpi/96))-2*inset;

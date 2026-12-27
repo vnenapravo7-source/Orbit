@@ -19,11 +19,31 @@ internal sealed class Portable : IDisposable
         using(var sha=SHA256.Create())
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
     }
-    static bool Matches(string path,long size,string hash)
+    // Large cached ZIPs must also stop promptly, including while validating
+    // an extracted resource. Keep the static one-shot Hash for callers that
+    // have no download lifetime associated with the stream.
+    internal string CheckedHash(Stream stream)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        using(var sha=SHA256.Create())
+        {
+            byte[] buffer=new byte[32768];
+            for(;;)
+            {
+                int n=stream.Read(buffer,0,buffer.Length);
+                stop.Token.ThrowIfCancellationRequested();
+                if(n==0)break;
+                sha.TransformBlock(buffer,0,n,buffer,0);
+            }
+            sha.TransformFinalBlock(buffer,0,0);
+            return BitConverter.ToString(sha.Hash).Replace("-","").ToLowerInvariant();
+        }
+    }
+    bool Matches(string path,long size,string hash)
     {
         if(!File.Exists(path))return false;
         CheckLink(path);
-        using(var f=File.OpenRead(path))return f.Length==size && Hash(f)==hash;
+        using(var f=File.OpenRead(path))return f.Length==size && CheckedHash(f)==hash;
     }
     static void CheckLink(string path)
     {
@@ -42,12 +62,15 @@ internal sealed class Portable : IDisposable
     }
     internal void Fetch(string url,long size,string digest,string path)
     {
+        stop.Token.ThrowIfCancellationRequested();
         if(!(url.StartsWith("https://github.com/",StringComparison.Ordinal) ||
              url.StartsWith("https://raw.githubusercontent.com/vnenapravo7-source/Orbit/",StringComparison.Ordinal)) ||
             url.IndexOfAny(new[]{' ','"', '\n','\r'})>=0 || size<=0 || size>256*1024*1024)
             throw new InvalidDataException("Неверная ссылка на релиз.");
         DirectoryFor(Path.GetDirectoryName(path));
-        if(Matches(path,size,digest))return;
+        bool cached=Matches(path,size,digest);
+        stop.Token.ThrowIfCancellationRequested();
+        if(cached)return;
         var temp=path+"."+Guid.NewGuid().ToString("N")+".part";
         try
         {
@@ -57,6 +80,7 @@ internal sealed class Portable : IDisposable
                 var info=new ProcessStartInfo(curl,"-q -fsSL --proto =https --proto-redir =https --retry 2 "+
                     "--connect-timeout 12 --max-time 180 --retry-max-time 200 --max-filesize "+size+
                     " -o \""+temp+"\" \""+url+"\""){UseShellExecute=false,CreateNoWindow=true};
+                stop.Token.ThrowIfCancellationRequested();
                 using(var child=Process.Start(info))
                 {
                     try {
@@ -78,6 +102,7 @@ internal sealed class Portable : IDisposable
                 // Older Windows builds may lack curl. Follow secure redirects only.
                 for(int hop=0;hop<6;hop++)
                 {
+                    stop.Token.ThrowIfCancellationRequested();
                     var request=(HttpWebRequest)WebRequest.Create(url);
                     request.Timeout=request.ReadWriteTimeout=20000;
                     request.UserAgent="sTools"; request.AllowAutoRedirect=false;
@@ -101,6 +126,7 @@ internal sealed class Portable : IDisposable
             }
             stop.Token.ThrowIfCancellationRequested();
             if(!Matches(temp,size,digest))throw new InvalidDataException("Контрольная сумма SHA-256 не совпадает. Запуск отменён.");
+            stop.Token.ThrowIfCancellationRequested();
             Replace(temp,path);
         }
         finally{if(File.Exists(temp))File.Delete(temp);}
@@ -134,10 +160,11 @@ internal sealed class Portable : IDisposable
     }
     internal void Extract(string archive,string digest,string root,long maximum)
     {
+        stop.Token.ThrowIfCancellationRequested();
         DirectoryFor(root);
         using(var file=File.OpenRead(archive))
         {
-            if(Hash(file)!=digest)throw new InvalidDataException("Архив изменился. Установка отменена.");
+            if(CheckedHash(file)!=digest)throw new InvalidDataException("Архив изменился. Установка отменена.");
             file.Position=0;
             using(var zip=new ZipArchive(file,ZipArchiveMode.Read))
             {
@@ -162,7 +189,7 @@ internal sealed class Portable : IDisposable
                     {
                         CheckLink(dest);
                         using(var current=File.OpenRead(dest))
-                        using(var original=entry.Open())if(Hash(original)==Hash(current))continue;
+                        using(var original=entry.Open())if(CheckedHash(original)==CheckedHash(current))continue;
                     }
                     string temp=dest+"."+Guid.NewGuid().ToString("N")+".new";
                     try
@@ -170,6 +197,7 @@ internal sealed class Portable : IDisposable
                         using(var source=entry.Open())
                         using(var output=File.Open(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                             Copy(source,output,entry.Length);
+                        stop.Token.ThrowIfCancellationRequested();
                         Replace(temp,dest);
                     }
                     finally{if(File.Exists(temp))File.Delete(temp);}

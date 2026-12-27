@@ -8,6 +8,43 @@ using System.Security.Principal;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
+// Count completed transfers, not the requested rate or the number of offers.
+// The producer can deliver a new frame, repeat it or fail closed to black.
+sealed class CameraDelivery
+{
+    readonly object gate=new object();
+    int start,unique,repeats,empty;
+    string last="";
+    internal void Reset(int now)
+    {
+        lock(gate){start=now;last="";unique=repeats=empty=0;}
+    }
+    internal void Written(bool valid,bool first)
+    {
+        lock(gate)
+        {
+            if(!valid)empty++;
+            else if(first)unique++;
+            else repeats++;
+        }
+    }
+    internal string Read(int now)
+    {
+        lock(gate)
+        {
+            uint elapsed=unchecked((uint)(now-start));
+            if(elapsed<750)return last;
+            double hz=1000.0/elapsed;
+            last=unique+repeats+empty==0?"Нет запросов от Windows.":
+                String.Format("Новые {0:0.#} к/с",unique*hz)+
+                (repeats==0?"":String.Format(" · Повторы {0:0.#}",repeats*hz))+
+                (empty==0?"":String.Format(" · Чёрные {0:0.#}",empty*hz));
+            start=now;unique=repeats=empty=0;
+            return last;
+        }
+    }
+}
+
 // Session-only virtual device. All MF calls, including shutdown, stay on
 // the same MTA. Frame Server pulls frames only when an app asks for video.
 sealed class VirtualCameraSession : IDisposable
@@ -31,6 +68,7 @@ sealed class VirtualCameraSession : IDisposable
     internal bool Connected {get{return Running && connected;}}
     internal string LastError {get{return lastError;}}
     internal int ConsumerHeight {get{return Connected?Frames.Height:0;}}
+    internal readonly CameraDelivery Delivery=new CameraDelivery();
     internal static void Attributes(IntPtr obj,Guid id,uint pid,uint session,uint mode)
     {
         VirtualMedia.Apply(obj,id,pid,session,mode);
@@ -226,19 +264,23 @@ sealed class VirtualCameraSession : IDisposable
                         {
                             Array.Clear(output,0,output.Length);
                             output=new byte[Frames.Length];
+                            Delivery.Reset(Environment.TickCount);
                         }
                         if(!connected)
                         {
+                            Delivery.Reset(Environment.TickCount);
                             connected=true;
                             note("Служба камеры Windows получает изображение · "+Frames.Height+"p.");
                         }
-                        Frames.Pull(output);
+                        bool first;
+                        bool valid=Frames.Pull(output,out first);
                         lock(gate)
                         {
                             if(closing)return;
                             pending=pipe.BeginWrite(output,0,output.Length,null,null);
                         }
                         pipe.EndWrite(pending);
+                        Delivery.Written(valid,first);
                     }
                 }
                 catch(IOException ex)

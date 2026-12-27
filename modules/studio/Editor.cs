@@ -13,6 +13,8 @@ sealed partial class StudioEditor : Orbit
     readonly Project doc;
     readonly EditorView preview=new EditorView{Placeholder="Загрузка записи…",AccessibleName="Предпросмотр записи"};
     readonly StudioTimeline timeline=new StudioTimeline();
+    readonly StudioResult resultBar;
+    StudioOrder order;
     readonly MediaPage[] pages=new MediaPage[6];
     readonly MediaButton[] tabs=new MediaButton[6];
     readonly MediaChoice background=new MediaChoice("Цвет фона",FieldWidth,"Графит","Светлый","Море","Сирень","Закат"),
@@ -94,6 +96,8 @@ sealed partial class StudioEditor : Orbit
             var view=new Panel{Dock=DockStyle.Fill};
             view.Controls.AddRange(new Control[]{preview,sidebar});
             remove=Button("Удалить",121,RemoveAnnotation);
+            resultBar=new StudioResult(hint);
+            resultBar.Seek=index=>Safe(()=>SeekResult(index));
             BuildTools();
             bar.Controls.AddRange(new Control[]{
                 undo=Button("Назад",83,()=>History(-1)),redo=Button("Вперёд",88,()=>History(1)),
@@ -111,12 +115,13 @@ sealed partial class StudioEditor : Orbit
             bar.Padding=new Padding(1,1,1,8);
             transport.Dock=DockStyle.Bottom;
             transport.Padding=new Padding(1,6,1,0);
-            Controls.AddRange(new Control[]{view,transport,timeline,state,bar});
+            Controls.AddRange(new Control[]{view,transport,timeline,resultBar,state,bar});
             hint.SetToolTip(undo,"Отменить правку · Ctrl + Z");
             hint.SetToolTip(redo,"Вернуть правку · Ctrl + Y");
             hint.SetToolTip(timeline,"Тяните за края для выделения. Shift и мышь выделяют фрагмент. Потяните метку, чтобы сдвинуть её или изменить длину.");
             hint.SetToolTip(save,"Файл правок хранится рядом с исходной записью. Исходные кадры не меняются.");
             hint.SetToolTip(play,"Пробел — запуск и пауза");
+            hint.SetToolTip(time,"Позиция в исходной записи. Итоговое время показано под шкалой монтажа.");
             timeline.Seek=Seek;
             timeline.Trim=(a,b)=>Safe(()=>SelectRange(a,b));
             timeline.Edit=(entry,a,b)=>Safe(()=>EditSpan(entry,a,b));
@@ -287,7 +292,12 @@ sealed partial class StudioEditor : Orbit
                 .SequenceEqual(plan.Speeds.Select(s=>s.First+"-"+s.Last+"-"+s.Percent)) ||
             renderPlan.Cuts.Count!=plan.Cuts.Count || !renderPlan.Cuts.Select(s=>s.First+"-"+s.Last)
                 .SequenceEqual(plan.Cuts.Select(s=>s.First+"-"+s.Last)))
+        {
             sequence=plan.Timeline(doc);
+            order=new StudioOrder(plan,sequence);
+            resultBar.SetPlan(order,doc.Fps);
+            AlignResult();
+        }
         renderPlan=Edition.Restore(snapshot,doc);
         dirty=saved!=snapshot;
         discardOnClose=false;
@@ -403,6 +413,20 @@ sealed partial class StudioEditor : Orbit
     {
         StopPlayback();
         position=Math.Max(0,Math.Min(doc.Duration-1,index));
+        AlignResult();
+        Render();
+    }
+    void AlignResult()
+    {
+        int at=SeekIndex(position);
+        resultBar.SetPosition(at,sequence[at]==position,position<sequence[at]);
+    }
+    void SeekResult(int index)
+    {
+        StopPlayback();
+        int at=Math.Max(0,Math.Min(sequence.Length-1,index));
+        position=sequence[at];
+        resultBar.SetPosition(at,true);
         Render();
     }
     Point CanvasPoint(Point pixel)
@@ -415,6 +439,7 @@ sealed partial class StudioEditor : Orbit
     void Render()
     {
         timeline.SetPosition(position);
+        if(sequence[resultBar.Current]!=position)AlignResult();
         time.Text=Stamp(position)+"  /  "+Stamp(doc.Duration);
         if(rendering || shuttingDown || exporting) { pending=true;return; }
         int frame=position;
@@ -436,24 +461,17 @@ sealed partial class StudioEditor : Orbit
             }
         });
     }
-    // Split pieces can be reordered. In that case the output timeline is
-    // not sorted by source frame and binary search is not valid.
     int SeekIndex(int frame)
     {
-        int nearest=-1;
-        for(int i=0;i<sequence.Length;i++)
-        {
-            if(sequence[i]==frame)return i;
-            if(sequence[i]>frame && (nearest<0 || sequence[i]<sequence[nearest]))nearest=i;
-        }
-        return nearest<0?sequence.Length-1:nearest;
+        return order.IndexOfSource(frame);
     }
     void Play()
     {
         if(playing) { StopPlayback();return; }
-        playStart=SeekIndex(position);
+        playStart=sequence[resultBar.Current]==position?resultBar.Current:SeekIndex(position);
         if(playStart>=sequence.Length-1) playStart=0;
         position=sequence[playStart];
+        resultBar.SetPosition(playStart,true);
         if (EditedPcm.Available(doc,plan))
             audio=new StudioSound(doc,renderPlan,sequence,playStart,message=>Post(()=>Status(message)));
         playing=true;play.Text="Пауза";Tools();
@@ -465,8 +483,9 @@ sealed partial class StudioEditor : Orbit
         int at=playStart+(int)(clock.Elapsed.TotalSeconds*doc.Fps);
         if(at>=sequence.Length)
         {
-            StopPlayback();position=sequence[sequence.Length-1];Render();return;
+            SeekResult(sequence.Length-1);return;
         }
+        if(at!=resultBar.Current)resultBar.SetPosition(at,true);
         if(position!=sequence[at]) {position=sequence[at];Render();}
     }
     void StopPlayback()
@@ -515,7 +534,7 @@ sealed partial class StudioEditor : Orbit
         }
         export.Text="Отменить";
         foreach(Control item in bar.Controls)if(item!=export)item.Enabled=false;
-        sidebar.Enabled=timeline.Enabled=transport.Enabled=false;
+        sidebar.Enabled=timeline.Enabled=resultBar.Enabled=transport.Enabled=false;
         exporting=true;cancelled=false;Tools();Status("Подготовка видео…");
         var options=renderPlan;
         encode=Task.Run(delegate{
@@ -534,7 +553,7 @@ sealed partial class StudioEditor : Orbit
                 exporting=false;
                 export.Text="Экспорт";
                 foreach(Control item in bar.Controls)item.Enabled=true;
-                sidebar.Enabled=timeline.Enabled=transport.Enabled=true;
+                sidebar.Enabled=timeline.Enabled=resultBar.Enabled=transport.Enabled=true;
                 Tools();Changed(false);Status(result);
                 if(closing) Close();
             });
@@ -582,6 +601,13 @@ sealed partial class StudioEditor : Orbit
         if (key==Keys.Escape && playing) {StopPlayback();return true;}
         if (caption.Focused || exporting) return base.ProcessCmdKey(ref msg,key);
         if(key==Keys.Space){Safe(Play);return true;}
+        if(key==(Keys.Alt|Keys.Left) || key==(Keys.Alt|Keys.Right) ||
+           key==(Keys.Control|Keys.Left) || key==(Keys.Control|Keys.Right))
+        {
+            int direction=(key&Keys.KeyCode)==Keys.Left?-1:1;
+            resultBar.Jump((key&Keys.Control)!=0 ? 2*direction : direction);
+            return true;
+        }
         if(key==(Keys.Control|Keys.S)){Safe(SavePlan);return true;}
         if(key==(Keys.Control|Keys.Z)){Safe(()=>History(-1));return true;}
         if(key==(Keys.Control|Keys.Y)){Safe(()=>History(1));return true;}

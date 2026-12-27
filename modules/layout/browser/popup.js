@@ -19,17 +19,19 @@ function bind(id,run) {
         finally {button.disabled=false;}
     };
 }
-async function action(name,arg=null) {
+async function action(name,arg=null,optional=false) {
     const current=await rules();
     const [active]=await chrome.tabs.query({active:true,currentWindow:true});
     if (active?.id!==tabId || !allowed(current,new URL(active.url)) ||
         (await chrome.storage.local.get('disabled')).disabled)
         throw new Error('Вкладка или разрешения изменились. Откройте помощник заново.');
     if (['preserve','recover','fill','check'].includes(name) && !current.forms ||
-        ['preserve','recover'].includes(name) && !current.draft || name==='audit' && !current.audit)
+        ['preserve','recover'].includes(name) && !current.draft || name==='audit' && !current.audit ||
+        name==='read' && optional && !current.offer)
         throw new Error('Эта функция отключена в sTools.');
     const [frame]=await chrome.scripting.executeScript({target:{tabId},func:onPage,args:[where,name,arg]});
     const result=frame?.result;
+    if (optional && result?.error) return null;
     if (!result || result.error) throw new Error(result?.error || 'Нет доступа к странице.');
     return result;
 }
@@ -69,10 +71,10 @@ async function initialize() {
     });
     if (disabled) return;
     pageKey=key('form')+':'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(where.path)))).join('-');
-    const data=await storage.get(['profile',key('method')]);
+    const data=await storage.get(['profile',key('method'),key('lang')]);
     ui('actions').disabled=false;
     document.querySelectorAll('nav button').forEach(button=>{
-        button.hidden=(button.dataset.page==='security' && !policy.audit) || (button.dataset.page==='forms' && !policy.forms);
+        button.hidden=(button.dataset.page==='security' && !policy.audit && !policy.draft) || (button.dataset.page==='forms' && !policy.forms);
         button.onclick=()=>{
             document.querySelectorAll('nav button').forEach(el=>el.setAttribute('aria-pressed',el===button));
             document.querySelectorAll('section').forEach(el=>el.hidden=el.id!==button.dataset.page);
@@ -82,6 +84,7 @@ async function initialize() {
     });
     ui('translations').hidden=!policy.translate;
     ui('analysis').hidden=!policy.explain;
+    ui('auditBox').hidden=!policy.audit;
     ui('spelling').hidden=!policy.spelling;
     ui('draft').hidden=ui('snapshot').hidden=ui('signin').hidden=!policy.draft;
     bind('read',async()=>{selected=(await action('read')).value; replace(selected);});
@@ -96,8 +99,17 @@ async function initialize() {
     bind('copy',async()=>{await navigator.clipboard.writeText(text());statusLine.textContent='Скопировано.';});
     bind('undo',()=>replace(previous));
     ui('spell').onchange=()=>{editor.spellcheck=policy.spelling && ui('spell').checked; editor.focus();};
-    bind('ru',()=>transform(value=>translate(value,ui('language').value,'ru')));
-    bind('foreign',()=>transform(value=>translate(value,'ru',ui('language').value)));
+    if (policy.translate) {
+        const language=ui('language');
+        if ([...language.options].some(o=>o.value===data[key('lang')])) language.value=data[key('lang')];
+        language.onchange=async()=>{
+            try { await storage.set({[key('lang')]:language.value}); }
+            catch { statusLine.textContent='Не удалось запомнить язык до закрытия браузера.'; }
+        };
+        const progress=value=>{statusLine.textContent='Загрузка языковой модели на устройство · '+value+'%';};
+        bind('ru',()=>transform(value=>translate(value,language.value,'ru',progress)));
+        bind('foreign',()=>transform(value=>translate(value,'ru',language.value,progress)));
+    }
     bind('intent',()=>replace(extract(text(),false),'Предложения с вопросами, просьбами или сроками.'));
     bind('tone',()=>{const result=polite(text()); replace(result,result===editor.value?'Резких фраз по локальному словарю не найдено.':'Проверьте формулировку перед отправкой.');});
     bind('reviews',()=>transform(value=>brief(value,policy.model)));
@@ -111,10 +123,14 @@ async function initialize() {
         replace(draft);
     });
     bind('forget',async()=>{await storage.remove(key('draft'));statusLine.textContent='Черновик удалён.';});
-    bind('audit',async()=>{
+    const inspect=async()=>{
         const {alerts}=await action('audit');
+        const siteTab=document.querySelector('[data-page=security]');
+        siteTab.textContent=alerts.length?'Сайт · '+alerts.length:'Сайт';
+        siteTab.classList.toggle('warning',alerts.length>0);
         ui('alerts').textContent=alerts.length?alerts.map(s=>'• '+s).join('\n'):'Явных признаков по локальным правилам не найдено.';
-    });
+    };
+    bind('audit',inspect);
     ui('method').value=data[key('method')] || '';
     bind('remember',async()=>{
         const selected=ui('method').value;
@@ -166,6 +182,17 @@ async function initialize() {
         await navigator.clipboard.writeText(code);
         ui('manual').value='';
         statusLine.textContent='Скопировано в буфер обмена.';
+    });
+    // Both actions still require the user's explicit invocation of activeTab.
+    // No persistent site access, event listeners on the page, or message logs.
+    const offered=policy.offer ? action('read',null,true).then(found=>{
+        if (found && !editor.value && !previous && !selected) {
+            selected=found.value;
+            replace(selected);
+        }
+    }) : null;
+    await Promise.all([offered,policy.audit ? inspect() : null]).catch(error=>{
+        statusLine.textContent=error.message;
     });
 }
 initialize().catch(e=>{ui('site').textContent='Настройки недоступны. Подготовьте расширение в sTools.';statusLine.textContent=e.message;});

@@ -183,11 +183,30 @@ sealed class Raisr : IDisposable
         }
     }
 
-    unsafe void Interpolate(BitmapData input,BitmapData output,bool refine,Operation job)
+    // At 2x every phase is a quarter-pixel multiple. Keep four 16-bit
+    // lanes across both axes. Rounding twice can inject a one-code edge
+    // into a low-contrast surface before the trained filter sees it.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Expanded(uint pixel)
     {
+        return (pixel | ((ulong)pixel<<24))&0x00ff00ff00ff00ffUL;
+    }
+    static uint Quarter(uint a,uint b,uint c,uint d,uint u,uint v)
+    {
+        if((a&b&c&d)<0xff000000u)return PortraitEffects.Sample(a,b,c,d,u,v);
+        uint x=u>>6,y=v>>6;
+        ulong top=Expanded(a)*(4-x)+Expanded(b)*x;
+        ulong bottom=Expanded(c)*(4-x)+Expanded(d)*x;
+        ulong sum=((top*(4-y)+bottom*y+0x0008000800080008UL)>>4)&0x00ff00ff00ff00ffUL;
+        return unchecked((uint)(sum | (sum>>24)));
+    }
+
+    unsafe void Interpolate(BitmapData input,BitmapData output,bool refine,Operation job,bool exact)
+    {
+        var interpolation=native==null?null:exact?native.InterpolateExact:native.Interpolate;
         Workers(worker=>{
             int end=(worker+1)*height/threads;
-            if(refine && native!=null && Math.Abs((long)input.Stride)<=65536 && Math.Abs((long)output.Stride)<=65536)
+            if(refine && interpolation!=null && Math.Abs((long)input.Stride)<=65536 && Math.Abs((long)output.Stride)<=65536)
             {
                 fixed(int* xx=columns,yy=rows)
                 fixed(float* src=raw,dest=filtered)
@@ -202,7 +221,7 @@ sealed class Raisr : IDisposable
                         if(job.Stop())return;
                         resample.First=start;
                         resample.End=Math.Min(end,start+48);
-                        if(native.Interpolate(ref resample)!=1)throw new InvalidOperationException("Проверьте размер кадра RAISR.");
+                        if(interpolation(ref resample)!=1)throw new InvalidOperationException("Проверьте размер кадра RAISR.");
                     }
                 }
                 return;
@@ -218,7 +237,8 @@ sealed class Raisr : IDisposable
                 for(int x=0,p=y*width;x<width;x++,p++)
                 {
                     int u=columns[x],left=u>>8,right=Math.Min(left+1,source.Width-1);
-                    uint pixel=PortraitEffects.Sample(a[left],a[right],b[left],b[right],(uint)(u&255),(uint)(v&255));
+                    uint pixel=exact?Quarter(a[left],a[right],b[left],b[right],(uint)(u&255),(uint)(v&255)):
+                          PortraitEffects.Sample(a[left],a[right],b[left],b[right],(uint)(u&255),(uint)(v&255));
                     line[x]=pixel;
                     if(!refine)continue;
                     // Work in full-range BT.709-like luma, keeping the colour
@@ -347,7 +367,6 @@ sealed class Raisr : IDisposable
             Change(a,b,1)-Change(a,b,w-1)-Change(a,b,w)-Change(a,b,w+1);
     }
 
-    // The single-phase 1.5x table can overshoot on already crisp inputs.
     // Project the unmodified estimate and the proposed correction back
     // onto sensor cells. Choose the bounded least-squares gain that best
     // reconstructs the measured input. Neither a reference image nor a
@@ -395,7 +414,18 @@ sealed class Raisr : IDisposable
         if(count==0)return requested;
         // Include the variance of a one-code quantisation interval, so
         // flat regions and sensor noise cannot induce unbounded gain.
-        double gain=Math.Max(0,Math.Min(1,cross/(energy+count/12.0)));
+        double noise=count/12.0;
+        double gain=Math.Max(0,Math.Min(1,(cross-(phases==4?noise:0))/(energy+noise)));
+        if(phases==4)
+        {
+            // The four 2x kernels already reconstruct a soft optical edge.
+            // Let them retain their gain where the correction is clear.
+            // Use the projection near one code RMS and drop unresolvable
+            // changes below the quantisation floor.
+            if(cross<=noise)return 0;
+            gain+=(1-gain)*energy/(energy+count);
+            if(gain*gain*energy<noise)return 0;
+        }
         return (int)(requested*gain+.5);
     }
 
@@ -458,12 +488,12 @@ sealed class Raisr : IDisposable
                     bool vector=native!=null && Math.Abs((long)destination.Stride)<=65536;
                     try
                     {
-                        Interpolate(input,destination,refine,job);
+                        Interpolate(input,destination,refine,job,adapt && phases==4);
                         if(refine)
                         {
                             if(vector)Workers(worker=>VectorPass(destination,strength,0,worker,job),job);
                             else Workers(worker=>Filter(worker,job),job);
-                            if(adapt && phases==1)strength=ConsistentStrength(input,strength,job);
+                            if(adapt)strength=ConsistentStrength(input,strength,job);
                         }
                     }
                     finally {frame.UnlockBits(input);}

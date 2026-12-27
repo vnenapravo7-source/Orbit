@@ -16,21 +16,21 @@ partial class Tool : Orbit
         AccessibleName="OAuth-токен Яндекса",Margin=new Padding(5,9,7,5)},
         search=new TextBox{Width=194,MaxLength=180,AccessibleName="Поиск",Margin=new Padding(3,10,5,4)};
     readonly MediaCheck remember=new MediaCheck("Сохранить вход в Windows",268),
-        automatic=new MediaCheck("Каждые 30 с",165,true);
+        automatic=new MediaCheck("Обновлять раз в 30 с",230,true){Dock=DockStyle.Right};
     readonly MediaChoice houses=new MediaChoice("Выберите дом",193),
         rooms=new MediaChoice("Выберите комнату",192);
     readonly MediaPage cards=new MediaPage();
-    readonly Label status=new Label{Dock=DockStyle.Bottom,Height=47,TextAlign=ContentAlignment.MiddleLeft,
+    readonly Label status=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,
         ForeColor=MediaStyle.Sub,Padding=new Padding(4,0,4,0)};
     readonly MediaPage login=new MediaPage();
     readonly FlowLayoutPanel header=MediaStyle.Row(),nav=MediaStyle.Row();
     readonly MediaButton connect,update,logout;
-    readonly MediaButton[] categories=new MediaButton[6];
+    readonly MediaButton[] categories=new MediaButton[7];
     readonly NotifyIcon tray=new NotifyIcon{Text="sTools · Умный дом",Icon=SystemIcons.Application};
-    readonly ContextMenuStrip quick=new ContextMenuStrip();
+    readonly ContextMenuStrip quick=new ContextMenuStrip{Renderer=new MediaChoice.MenuPainter()};
     readonly ToolTip help=new ToolTip();
-    readonly HashSet<string> favorites=new HashSet<string>();
-    readonly string favoritesPath=Path.Combine(Root,"home-favorites.txt");
+    readonly HashSet<string> favorites=new HashSet<string>(),hidden=new HashSet<string>();
+    readonly string favoritesPath=Path.Combine(Root,"home-favorites.txt"),hiddenPath=Path.Combine(Root,"home-hidden.txt");
     string[] homeIds=new string[0],roomIds=new string[0];
     int page;
     HouseData data;
@@ -64,18 +64,31 @@ partial class Tool : Orbit
             remember,MediaStyle.Label("Без сохранения токен действует до отключения модуля.",548,42)});
         foreach(int i in new[]{0,1,3,4,6,7,9,10}) account.SetFlowBreak(account.Controls[i],true);
         help.SetToolTip(remember,"Шифрование DPAPI для текущего пользователя Windows. «Выйти» удаляет локальное сохранение.");
-        header.Controls.AddRange(new Control[]{houses,rooms,MediaStyle.Label("Поиск",55),new MediaInput(search),update,logout});
-        string[] labels={"Все","Избранное","Устройства","Группы","Сценарии","Датчики"};
-        int[] widths={64,115,119,87,108,97};
+        var textSearch=new MediaInput(search);
+        var searchTitle=MediaStyle.Label("Поиск",55);
+        header.AutoSize=false;header.WrapContents=false;header.Height=43;
+        header.Controls.AddRange(new Control[]{houses,rooms,searchTitle,textSearch,update,logout});
+        header.Resize+=delegate
+        {
+            int space=header.ClientSize.Width-header.Padding.Horizontal-searchTitle.Width-update.Width-logout.Width-
+                header.Controls.Cast<Control>().Sum(c=>c.Margin.Horizontal)-4;
+            if(space<160)return;
+            houses.Width=Math.Max(98,(int)Math.Round(space*.300));
+            rooms.Width=Math.Max(112,(int)Math.Round(space*.370));
+            textSearch.Width=Math.Max(94,space-houses.Width-rooms.Width);
+        };
+        string[] labels={"Все","Избранное","Устройства","Группы","Сценарии","Датчики","Скрытые"};
+        int[] widths={59,103,109,84,102,92,96};
         for(int i=0;i<categories.Length;i++)
         {
             int k=i;
             categories[i]=new MediaButton(labels[i],widths[i],()=>Filter(k));
             nav.Controls.Add(categories[i]);
         }
-        nav.Controls.Add(automatic);
         nav.Padding=new Padding(1,3,1,7);
-        Controls.AddRange(new Control[]{cards,login,status,nav,header});
+        var footer=new Panel{Dock=DockStyle.Bottom,Height=45,Padding=new Padding(2,5,2,6)};
+        footer.Controls.AddRange(new Control[]{status,automatic});
+        Controls.AddRange(new Control[]{cards,login,footer,nav,header});
         token.TextChanged+=delegate{if(!connected && !busy){stale=false;attempts=0;}};
         token.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter) {e.SuppressKeyPress=true;Send(null);} };
         search.TextChanged+=delegate{if(!building)Filter(page);};
@@ -93,12 +106,8 @@ partial class Tool : Orbit
         quick.BackColor=MediaStyle.Field;quick.ForeColor=MediaStyle.Text;
         quick.ShowImageMargin=false;
         tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)quick.Show(Cursor.Position);};
-        try
-        {
-            if(File.Exists(favoritesPath) && new FileInfo(favoritesPath).Length<=65536)
-                favorites.UnionWith(File.ReadAllLines(favoritesPath).Where(f=>f.Length==64 && f.All(Uri.IsHexDigit)));
-        }
-        catch(Exception ex){connectionWarning="Не удалось загрузить избранное. "+ex.Message;}
+        ReadFlags(favorites,favoritesPath);
+        ReadFlags(hidden,hiddenPath);
         UpdateControls();
         Status("Для управления нужен ваш токен Яндекса.");
     }
@@ -158,7 +167,7 @@ partial class Tool : Orbit
     }
     void UpdateControls()
     {
-        login.Visible=!connected;header.Visible=nav.Visible=cards.Visible=connected;
+        login.Visible=!connected;header.Visible=nav.Visible=cards.Visible=automatic.Visible=connected;
         connect.Enabled=token.Enabled=remember.Enabled=update.Enabled=!busy;
         cards.Enabled=connected && !busy && !stale;
         tray.Visible=connected && data!=null && data.Items.Count>0;
@@ -170,22 +179,41 @@ partial class Tool : Orbit
             return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-","");
     }
     bool Favorite(Target target){return favorites.Contains(FavoriteKey(target.Key));}
-    bool ToggleFavorite(Target target)
+    bool Hidden(Target target){return hidden.Contains(FavoriteKey(target.Key));}
+    void ReadFlags(HashSet<string> flags,string path)
     {
-        string key=FavoriteKey(target.Key);
-        var next=new HashSet<string>(favorites);
-        if(!next.Remove(key))next.Add(key);
-        string tmp=favoritesPath+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            File.WriteAllLines(tmp,next);
-            if(File.Exists(favoritesPath))File.Replace(tmp,favoritesPath,null);
-            else File.Move(tmp,favoritesPath);
+            if(!File.Exists(path))return;
+            var file=new FileInfo(path);
+            if(file.Length>65536 || (file.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("Проверьте "+file.Name);
+            flags.UnionWith(File.ReadAllLines(path).Where(f=>f.Length==64 && f.All(Uri.IsHexDigit)).Select(f=>f.ToUpperInvariant()));
+        }
+        catch(Exception ex){connectionWarning="Не удалось загрузить настройки карточек. "+ex.Message;}
+    }
+    bool ToggleFlag(Target target,HashSet<string> flags,string path)
+    {
+        string key=FavoriteKey(target.Key);
+        var next=new HashSet<string>(flags);
+        if(!next.Remove(key))next.Add(key);
+        if(next.Count*66>65536)throw new IOException("Слишком много сохранённых карточек.");
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            File.WriteAllLines(tmp,next,new UTF8Encoding(false));
+            if(File.Exists(path))
+            {
+                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidDataException("Недопустимый путь к настройкам карточек.");
+                File.Replace(tmp,path,null);
+            }
+            else File.Move(tmp,path);
         }
         finally {if(File.Exists(tmp))File.Delete(tmp);}
-        favorites.Clear();favorites.UnionWith(next);
+        flags.Clear();flags.UnionWith(next);
         RefreshQuick();
-        return favorites.Contains(key);
+        return flags.Contains(key);
     }
     void ClearQuick()
     {
@@ -195,15 +223,40 @@ partial class Tool : Orbit
     {
         ClearQuick();
         if(data==null)return;
-        foreach(var target in data.Items.Values.Where(Favorite).OrderBy(t=>t.Title))
+        foreach(var target in data.Items.Values.Where(t=>Favorite(t) && !Hidden(t)).OrderBy(t=>t.Title))
         {
-            var entry=quick.Items.Add((target.Title+" · "+target.Status).Replace("&","&&"));
-            entry.Click+=delegate{Reveal();ShowTarget(target);};
+            string title=target.Title+" · "+target.Status;
+            var entry=new ToolStripMenuItem(title.Length>68?title.Substring(0,66)+"…":title)
+                {ForeColor=MediaStyle.Text,ToolTipText=title};
+            quick.Items.Add(entry);
+            if(target.Scenario && Available(target.Data))
+                QuickAction(entry,"Запустить сценарий",target,()=>Command.Scenario(target.Id));
+            if(target.CanChange && Switch(target.Data)!=null)
+            {
+                bool? active=State(Switch(target.Data));
+                if(active!=true)QuickAction(entry,"Включить",target,()=>Command.Action(target,Power,"on",true));
+                if(active!=false)QuickAction(entry,"Выключить",target,()=>Command.Action(target,Power,"on",false));
+            }
+            if(entry.HasDropDownItems)
+            {
+                entry.DropDown.Renderer=quick.Renderer;
+                entry.DropDownItems.Add("Подробнее",null,delegate{Reveal();ShowTarget(target);}).ForeColor=MediaStyle.Text;
+            }
+            else entry.Click+=delegate{Reveal();ShowTarget(target);};
         }
         if(quick.Items.Count>0)quick.Items.Add(new ToolStripSeparator());
         quick.Items.Add("Сценарии · "+HotkeyLabel(Keys.H),null,delegate{ChooseScenario();});
         quick.Items.Add("Открыть дом",null,delegate{Open();});
         quick.Items.Add("Обновить",null,delegate{Send(null);});
+    }
+    void QuickAction(ToolStripMenuItem entry,string label,Target target,Func<Command> command)
+    {
+        entry.DropDownItems.Add(label,null,delegate
+        {
+            if(!Current(target)){Reveal();Status("Обновите данные дома перед отправкой команды.");return;}
+            try {Send(command(),true);}
+            catch(Exception ex){Reveal();Status("Команда не отправлена. "+ex.GetBaseException().Message);}
+        }).ForeColor=MediaStyle.Text;
     }
     void LoadRooms(string selected)
     {
@@ -229,16 +282,12 @@ partial class Tool : Orbit
     }
     bool Matches(Target target)
     {
+        if((page==6)!=Hidden(target))return false;
         if(page==1 && !Favorite(target) || page==2 && (target.Group || target.Scenario) ||
            page==3 && !target.Group || page==4 && !target.Scenario || page==5 && !target.Sensor) return false;
-        if(Home.Length!=0 && target.House!=Home && !(target.Scenario && target.House==""))return false;
-        if(Room.Length!=0 && target.Room!=Room && !target.Scenario)
-        {
-            if(!target.Group || !target.Members.Any(id=>data.Items.ContainsKey("devices/"+id) &&
-                data.Items["devices/"+id].Room==Room))return false;
-        }
+        if(!target.InLocation(Home,Room))return false;
         string text=search.Text.Trim();
-        return text.Length==0 || (target.Title+" "+target.Status).IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0;
+        return text.Length==0 || target.Matches(text);
     }
     void Filter(int next)
     {
@@ -291,7 +340,8 @@ partial class Tool : Orbit
                 cards.Body.Controls.Add(tile);
             }
             if(cards.Body.Controls.Count==0)
-                cards.Body.Controls.Add(MediaStyle.Label(page==1?"Выберите устройство или сценарий и нажмите «В избранное».":"Ничего не найдено.",420,58));
+                cards.Body.Controls.Add(MediaStyle.Label(page==1?"Выберите устройство или сценарий и нажмите «В избранное».":
+                    page==6?"Здесь появятся карточки, которые вы скрыли. Нажмите «Вернуть», чтобы снова видеть их в доме.":"Ничего не найдено.",420,58));
         }
         finally
         {
@@ -299,16 +349,21 @@ partial class Tool : Orbit
             SizeCards();if(reset)cards.ShowStart();
         }
     }
+    bool Current(Target target)
+    {
+        return connected && !stopping && !busy && !stale && !confirming && data!=null &&
+            data.Items.ContainsKey(target.Key) && data.Items[target.Key]==target;
+    }
     void ShowTarget(Target target)
     {
         if (stale) {Status("Сначала обновите данные дома.");return;}
-        if (!connected || busy || confirming || data==null || !data.Items.ContainsKey(target.Key) ||
-            data.Items[target.Key]!=target)return;
+        if(!Current(target))return;
         confirming=true;
         int epoch=session;
         try
         {
-            using(var form=new Details(target,Favorite(target),()=>ToggleFavorite(target)))
+            using(var form=new Details(target,Favorite(target),()=>ToggleFlag(target,favorites,favoritesPath),
+                Hidden(target),()=>ToggleFlag(target,hidden,hiddenPath)))
             {
                 var result=form.ShowDialog(this);
                 if(epoch!=session || stopping)return;
@@ -327,6 +382,7 @@ partial class Tool : Orbit
 #if HOME_TEST
     public static void Main()
     {
+        CheckHome();
         var serializer = new JavaScriptSerializer();
         var data = serializer.Deserialize<Row>(@"{""status"":""ok"",""devices"":[{""id"":""lamp"",""capabilities"":[{""type"":""devices.capabilities.on_off"",""state"":{""instance"":""on"",""value"":false,""action_result"":{""status"":""DONE""}}}]}]}");
         var cap = Switch(Rows(data, "devices").Single());

@@ -122,6 +122,15 @@ fn band(key: &str) -> Result<usize, String> {
         .filter(|&i| i < SLOTS)
         .ok_or_else(|| "Неизвестная точка".into())
 }
+fn title(key: &str, mut devices: impl Iterator<Item = Device>) -> Result<slint::SharedString, String> {
+    if key == "global" {
+        return Ok("Общий EQ · Gaming и Chat".into());
+    }
+    devices
+        .find(|d| d.key == key && (key.starts_with("out:") || key.starts_with("in:")))
+        .map(|d| d.title)
+        .ok_or_else(|| "Устройство отключено".into())
+}
 impl State {
     pub fn eq_status(&self, ui: &Hub) {
         let active = &self.router.status.active;
@@ -177,9 +186,6 @@ impl State {
                 .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, json])
                 .map_err(err)?;
             self.last_profile = None;
-            if self.router.plan.virtual_devices {
-                self.refresh_routes()?;
-            }
         }
         Ok(())
     }
@@ -187,18 +193,7 @@ impl State {
         if self.workers.contains_key("stream") {
             self.stop_stream(ui);
         }
-        let current = ui.get_devices();
-        let global = key == "global";
-        let device = current
-            .iter()
-            .find(|d| {
-                if global {
-                    d.output && d.title.starts_with("Выход • основной")
-                } else {
-                    d.key == key
-                }
-            })
-            .ok_or("Устройство отключено")?;
+        let name = title(key, ui.get_devices().iter())?;
         self.flush_profile()?;
         self.eq = key.into();
         let cfg: Option<String> = self
@@ -228,11 +223,7 @@ impl State {
         ui.set_personal_preset(self.eq_saved.is_some());
         ui.set_preset_index(preset_index(&p, self.eq_saved.as_ref()));
         apply(ui, p);
-        ui.set_eq_title(if global {
-            "Общий EQ · Gaming и Chat".into()
-        } else {
-            device.title
-        });
+        ui.set_eq_title(name);
         ui.set_mic(key.starts_with("in:"));
 
         ui.set_eq_details(false);
@@ -343,6 +334,9 @@ impl State {
         ui.set_point_count(p.shape.iter().filter(|&&k| k > 0).count() as i32);
         let json = serde_json::to_string(&p).map_err(err)?;
         self.last_profile = Some((self.eq.clone(), json.clone(), std::time::Instant::now()));
+        // Audition on the existing virtual path as the point moves. Delayed
+        // persistence must not hold back the sound until the mouse is released.
+        self.router.dsp_changed |= self.router.plan.virtual_devices;
         if let Some(stdin) = self
             .workers
             .get_mut("stream")
@@ -435,6 +429,14 @@ impl State {
         );
         Ok(())
     }
+}
+
+#[test]
+fn global_equalizer_does_not_depend_on_the_default_device() {
+    assert!(title("global", std::iter::empty()).is_ok());
+    assert!(title("out:gone", std::iter::empty()).is_err());
+    let device=Device { key:"out:usb".into(), title:"USB".into(), ..Default::default() };
+    assert_eq!(title("out:usb", [device].into_iter()).unwrap(), "USB");
 }
 
 #[test]

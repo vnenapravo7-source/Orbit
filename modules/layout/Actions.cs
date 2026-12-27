@@ -25,6 +25,7 @@ partial class Tool
     }
     static string Hint(string text)
     {
+        text=text.TrimEnd(' ');
         if(text.Length<3 || text.Length>32 || text.Any(Char.IsDigit)) return null;
         string fixedText=Swap(text);
         // Only suggest high confidence corrections. Never type automatically.
@@ -33,18 +34,25 @@ partial class Tool
     }
     sealed class Tip : Form
     {
+        internal Action Apply;
         public Tip()
         {
             FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual;
             TopMost=true; ShowInTaskbar=false; DoubleBuffered=true;
             Font=new Font("Segoe UI",10.5f);
             BackColor=MediaStyle.Field; ForeColor=MediaStyle.Text;
-            Click+=delegate { Hide(); };
+            Click+=delegate { var run=Apply; Apply=null; Hide(); if(run!=null)run(); };
         }
         protected override bool ShowWithoutActivation { get {return true;} }
         protected override CreateParams CreateParams
         {
             get {var p=base.CreateParams; p.ExStyle|=0x08000000|0x80;return p;}
+        }
+        protected override void WndProc(ref Message message)
+        {
+            // A click must leave the input caret in its original application.
+            if(message.Msg==0x21) {message.Result=(IntPtr)3;return;} // MA_NOACTIVATE
+            base.WndProc(ref message);
         }
         public void Present(string title,Point point)
         {
@@ -57,7 +65,15 @@ partial class Tool
             Bounds=new Rectangle(x,Math.Max(area.Top+5,y),width,h);
             MediaStyle.ShapeWindow(this,13);
             Invalidate();
-            if(!Visible) Show();
+            if(!Visible)
+            {
+                var previous=GetForegroundWindow();
+                Show();
+                // Some window managers activate even a WS_EX_NOACTIVATE tool
+                // window while it is being shown. Never take focus from a third app.
+                if(previous!=IntPtr.Zero && GetForegroundWindow()==Handle)
+                    SetForegroundWindow(previous);
+            }
         }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -80,7 +96,9 @@ partial class Tool
             autoHide=new Timer {Interval=3600};
             autoHide.Tick+=delegate {autoHide.Stop();tip.Close();tip.Dispose();tip=null;autoHide.Dispose();autoHide=null;};
         }
-        autoHide.Stop(); tip.Present(label,point); autoHide.Start();
+        tip.Apply=null;
+        tip.Cursor=Cursors.Default;
+        autoHide.Stop(); autoHide.Interval=3600; tip.Present(label,point); autoHide.Start();
     }
     IntPtr lastWindow;
     int lastX=-1,lastY=-1;
@@ -88,6 +106,8 @@ partial class Tool
     void SetHints(bool on)
     {
         if(suggest!=null) {suggest.Stop();suggest.Dispose();suggest=null;}
+        if(tip!=null && tip.Apply!=null){tip.Apply=null;tip.Hide();}
+        lastWindow=IntPtr.Zero;
         if(on) suggest=Every(480,Suggest);
     }
     async void Suggest()
@@ -102,9 +122,16 @@ partial class Tool
         try
         {
             var target=await Task.Run(()=>ReadTarget(window,true,true));
-            if(stopping || suggest==null || target==null || GetForegroundWindow()!=window) return;
+            if(stopping || suggest==null || target==null || GetForegroundWindow()!=window ||
+               (tip!=null && tip.Visible && tip.Apply==null)) return;
             var hint=Hint(target.text);
-            if(hint!=null) Note(hint+"   ·   "+HotkeyLabel(Keys.L),target.position);
+            if(hint!=null)
+            {
+                Note(hint+"   ·   "+HotkeyLabel(Keys.L),target.position);
+                tip.Cursor=Cursors.Hand;
+                tip.Apply=()=>ApplyLater(target,Swap(target.text));
+            }
+            else if(tip!=null && tip.Apply!=null){tip.Apply=null;tip.Hide();}
         }
         catch(Exception e) { System.Diagnostics.Trace.TraceWarning("Подсказка недоступна. "+e.GetType().Name); }
         finally {checking=false;}
@@ -143,6 +170,9 @@ partial class Tool
             AddAction(rows,"нижний регистр",()=>ApplyLater(target,target.text.ToLowerInvariant()));
             AddAction(rows,"Убрать лишние пробелы",()=>ApplyLater(target,Regex.Replace(target.text,@"[ \t]+"," ").Trim()));
             AddAction(rows,"Пояснить сообщение",()=>Note(Explain(target.text)));
+            var meeting=ParseMeeting(target.text,DateTime.Now);
+            if(meeting.HasValue)
+                AddAction(rows,"Напомнить о встрече   "+meeting.Value.ToString("dd.MM   HH:mm"),()=>PrepareMeeting(meeting.Value));
         }
         if(entries.Count>0)
         {
@@ -189,6 +219,7 @@ partial class Tool
     {
         stopping=true;
         SetHints(false);
+        if(nextMeeting!=null){nextMeeting.Dispose();nextMeeting=null;}
         if(palette!=null) palette.Dispose();
         if(autoHide!=null) autoHide.Dispose();
         if(tip!=null) tip.Dispose();

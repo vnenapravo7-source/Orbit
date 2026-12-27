@@ -18,6 +18,15 @@ class SphynxTests
     }
     static void Main(string[] args)
     {
+        var area=new Rectangle(-1440,0,1440,960);
+        var tall=new Rectangle(-340,330,310,630);
+        var portrait=SphynxPlacement.Fit(area,tall,new Size(310,347),true);
+        if(portrait.Bottom!=area.Bottom || portrait.Left!=tall.Left ||
+            SphynxPlacement.Fit(area,portrait,tall.Size,true)!=tall)throw new Exception("Model drift");
+        var restored=SphynxPlacement.Fit(area,new Rectangle(-310,120,0,0),portrait.Size,false);
+        if(restored.Top!=120 || restored.Right!=area.Right)throw new Exception("Saved position");
+        var large=SphynxPlacement.Fit(area,restored,new Size(400,680),true);
+        if(large.Top!=0 || large.Right!=0 || !area.Contains(large))throw new Exception("Screen edges");
         var parser=new JavaScriptSerializer {MaxJsonLength=12000000,RecursionLimit=32};
         foreach(string value in new[]{"Portrait","Upright"}){
             string name="modules/sphynx/Sphynx-"+value+".json";

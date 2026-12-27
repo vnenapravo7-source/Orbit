@@ -19,7 +19,8 @@ class Tool : Orbit
     readonly Portable package=new Portable();
     Process child;
     Timer watch;
-    bool pending;
+    enum Request { None, Show, Toggle }
+    Request pending;
     delegate bool Callback(IntPtr window,IntPtr state);
     [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr state);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,StringBuilder cls,int size);
@@ -39,6 +40,7 @@ class Tool : Orbit
     }
     static void Download(Portable p)
     {
+        if(p.Cancelled)throw new OperationCanceledException();
         Portable.DirectoryFor(Path.GetDirectoryName(Home));
         p.Fetch(Source+App,62243681,AppHash,Path.Combine(Home,App));
         p.Fetch(Source+Themes,59118123,ThemesHash,Path.Combine(Home,Themes));
@@ -53,8 +55,10 @@ class Tool : Orbit
     {
         try
         {
+            await Task.Yield();
+            if(package.Cancelled||IsDisposed)return;
             if(Overlay(0)!=IntPtr.Zero)throw new IOException("Закройте уже запущенный Codex Pets в трее и включите модуль снова.");
-            Hotkey(Keys.P,Open);
+            Hotkey(Keys.P,Toggle);
             await Task.Run(delegate{Download(package);Unpack(package,Home);});
             if(package.Cancelled||IsDisposed)return;
             if(Overlay(0)!=IntPtr.Zero)throw new IOException("Codex Pets уже запущен.");
@@ -62,7 +66,7 @@ class Tool : Orbit
                 UseShellExecute=false,WorkingDirectory=Home},BinaryHash);
             watch=Every(500,delegate{
                 if(child.HasExited){Environment.ExitCode=child.ExitCode;Application.ExitThread();}
-                else if(pending)Open();
+                else if(pending!=Request.None)Deliver();
             });
         }
         catch(Exception ex)
@@ -74,9 +78,28 @@ class Tool : Orbit
     }
     protected override void Open()
     {
+        if(package.Cancelled)return;
+        pending=Request.Show;
+        Deliver();
+    }
+    void Toggle()
+    {
+        if(package.Cancelled)return;
+        pending=pending==Request.Toggle ? Request.None : Request.Toggle;
+        Deliver();
+    }
+    void Deliver()
+    {
+        if(pending==Request.None)return;
         var h=child!=null&&!child.HasExited ? Overlay(child.Id) : IntPtr.Zero;
-        // Exact same message as a left click on this version's tray icon.
-        pending=h==IntPtr.Zero || !PostMessage(h,0x8003,IntPtr.Zero,new IntPtr(0x0202));
+        if(h==IntPtr.Zero)return;
+        // Upstream 0.13.1 distinguishes tray Show from hotkey Toggle.
+        // The hub registered the chord first, so forward the latter to the
+        // owned overlay with its native kHotkeyId, even for remapped keys.
+        bool sent=pending==Request.Show
+            ? PostMessage(h,0x8003,IntPtr.Zero,new IntPtr(0x0202))
+            : PostMessage(h,0x0312,new IntPtr(1),new IntPtr(((int)EffectiveKey(Keys.P)<<16)|(int)EffectiveModifiers(Keys.P)));
+        if(sent)pending=Request.None;
     }
     protected override void StopModule()
     {
@@ -90,6 +113,6 @@ class Tool : Orbit
                 child.WaitForExit(60);
             }
             if(!child.WaitForExit(2600)){child.Kill();child.WaitForExit(750);}
-        }finally{child.Dispose();}
+        }finally{child.Dispose();child=null;}
     }
 }

@@ -10,6 +10,7 @@ using System.Web.Script.Serialization;
 sealed class ClickPlan
 {
     public readonly int Rate, Limit, Seconds;
+    readonly int interval, pairGap;
     public int Sent { get; private set; }
     long next, releaseAt;
     public bool ReleaseDue(long ms) { return Sent>0 && ms>=releaseAt; }
@@ -21,13 +22,17 @@ sealed class ClickPlan
         // root, but remains in the same foreground window's owner chain.
         return !lockWindow || (selected!=IntPtr.Zero && owner==selected && hitOwner==selected);
     }
-    public ClickPlan(int rate, int limit, int seconds)
+    public ClickPlan(int rate, int limit, int seconds, bool doubleClick=false, int systemDoubleClickMs=500)
     {
         if (rate < 1 || rate > 40 || limit < 0 || limit > 1000000 || seconds < 0 || seconds > 3600)
             throw new ArgumentOutOfRangeException();
         Rate = rate;
         Limit = limit;
         Seconds = seconds;
+        interval=(1000+Rate-1)/Rate;
+        // A pair takes two ordinary intervals, including the pause until
+        // the next pair. Limits and speed always count individual presses.
+        pairGap=doubleClick ? Math.Min(interval,Math.Max(25,Math.Min(70,systemDoubleClickMs/2))) : interval;
     }
     public bool Done(long ms)
     {
@@ -44,10 +49,16 @@ sealed class ClickPlan
         Sent++;
         // Some programs sample button state once per frame. A DOWN and UP
         // delivered in the same SendInput call never become visible there.
-        int interval=(1000+Rate-1)/Rate;
-        releaseAt=ms+Math.Min(40,Math.Max(10,interval/3));
-        next+=interval;
-        if(next<=releaseAt) next=ms+interval;
+        int gap=(Sent&1)!=0 ? pairGap : 2*interval-pairGap;
+        releaseAt=ms+Math.Min(40,Math.Max(10,gap/3));
+        next+=gap;
+        if(next<=releaseAt) next=ms+gap;
+    }
+    public void Released(long ms)
+    {
+        // The timer may have been held up by a repaint. Do not send UP
+        // and the next DOWN in the same tick when recovering from a stall.
+        next=Math.Max(next,ms+5);
     }
 }
 class Tool : Orbit
@@ -280,7 +291,8 @@ class Tool : Orbit
     readonly Amount rate=new Amount("Кликов в секунду",1,40,8),
                     limit=new Amount("Лимит кликов",0,1000000,0),
                     seconds=new Amount("Лимит в секундах",0,3600,0);
-    readonly Toggle hold=new Toggle("При удержании",false), lockFocus=new Toggle("Стоп при смене окна",true),
+    readonly Toggle hold=new Toggle("Удержание",false), doubleClick=new Toggle("Двойной клик",false),
+        lockFocus=new Toggle("Стоп при смене окна",true),
         fixedPoint=new Toggle("Фиксированная точка",false);
     readonly Timer timer = new Timer { Interval=10 };
     readonly Stopwatch clock = new Stopwatch();
@@ -288,7 +300,7 @@ class Tool : Orbit
     readonly Panel config=new Panel { Dock=DockStyle.Fill };
     readonly Button pick;
     Point target;
-    bool chosen,picking,waiting,precise;
+    bool chosen,picking,waiting,precise,disabled;
     ClickPlan plan;
     IntPtr focus;
     Keys key;
@@ -306,8 +318,9 @@ class Tool : Orbit
         seconds.Bounds=new Rectangle(384,78,180,66);
         var note=new Label { Text="Скорость 1–40. Ноль в лимитах снимает ограничение.", ForeColor=muted,
             TextAlign=ContentAlignment.MiddleLeft, Bounds=new Rectangle(0,147,564,25) };
-        hold.Bounds=new Rectangle(0,183,252,31);
-        lockFocus.Bounds=new Rectangle(278,183,286,31);
+        hold.Bounds=new Rectangle(0,183,159,31);
+        doubleClick.Bounds=new Rectangle(159,183,181,31);
+        lockFocus.Bounds=new Rectangle(340,183,224,31);
         fixedPoint.Bounds=new Rectangle(0,224,276,31);
         pick=ButtonFor("Выбрать точку за 3 с",Pick);
         pick.AutoSize=false;
@@ -319,7 +332,7 @@ class Tool : Orbit
         state.Bounds=new Rectangle(0,0,403,52);
         state.ForeColor=muted;
         status.Controls.AddRange(new Control[]{state,stop});
-        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,hold,lockFocus,fixedPoint,pick});
+        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,hold,doubleClick,lockFocus,fixedPoint,pick});
         Controls.Add(config);
         Controls.Add(status);
         timer.Tick+=delegate {
@@ -331,12 +344,17 @@ class Tool : Orbit
         limit.Changed+=SaveSettings;
         seconds.Changed+=SaveSettings;
         hold.CheckedChanged+=delegate { SaveSettings(); Hint(); };
+        doubleClick.CheckedChanged+=delegate { SaveSettings(); Hint(); };
         lockFocus.CheckedChanged+=delegate { SaveSettings(); };
-        fixedPoint.CheckedChanged+=delegate { if(fixedPoint.Checked && !chosen) Pick(); };
+        fixedPoint.CheckedChanged+=delegate {
+            if(fixedPoint.Checked && !chosen) Pick();
+            else if(!fixedPoint.Checked && picking) Stop("Выбор отменён");
+        };
     }
     void Hint()
     {
-        state.Text=hold.Checked ?
+        state.Text=doubleClick.Checked ? "Клики идут парами. Скорость и лимит считают каждое нажатие." :
+            hold.Checked ?
             (EffectiveModifiers(Keys.F6)!=0 || EffectiveModifiers(Keys.F7)!=0 ?
                 "Удерживайте сочетание. Зажатые клавиши тоже передаются в окно." :
                 "Удерживайте клавишу в нужном окне.") :
@@ -346,7 +364,7 @@ class Tool : Orbit
     public sealed class Preferences
     {
         public int Rate=8,Limit,Seconds;
-        public bool Hold,LockFocus=true;
+        public bool Hold,DoubleClick,LockFocus=true;
     }
     void LoadSettings()
     {
@@ -362,6 +380,7 @@ class Tool : Orbit
                     limit.Set(prefs.Limit);
                     seconds.Set(prefs.Seconds);
                     hold.Checked=prefs.Hold;
+                    doubleClick.Checked=prefs.DoubleClick;
                     lockFocus.Checked=prefs.LockFocus;
                 }
             }
@@ -374,7 +393,7 @@ class Tool : Orbit
         try
         {
             var prefs=new Preferences { Rate=rate.Value,Limit=limit.Value,Seconds=seconds.Value,
-                Hold=hold.Checked,LockFocus=lockFocus.Checked };
+                Hold=hold.Checked,DoubleClick=doubleClick.Checked,LockFocus=lockFocus.Checked };
             string temp=settings+"."+Guid.NewGuid().ToString("N")+".part";
             try
             {
@@ -395,6 +414,8 @@ class Tool : Orbit
     }
     protected override void StopModule()
     {
+        if(disabled) return;
+        disabled=true;
         Stop("Остановлено");
         timer.Dispose();
     }
@@ -405,6 +426,7 @@ class Tool : Orbit
     }
     void Pick()
     {
+        if(disabled) return;
         if(plan!=null || picking) { Stop("Выбор отменён"); return; }
         picking=true;
         clock.Restart();
@@ -414,6 +436,7 @@ class Tool : Orbit
     }
     void Begin(Keys button)
     {
+        if(disabled) return;
         if(picking) { Stop("Выбор отменён"); return; }
         if(plan!=null)
         {
@@ -422,6 +445,7 @@ class Tool : Orbit
             Stop("Остановлено");
             if(same) return;
         }
+        if(!ReleaseButton()) { state.Text="Windows отклонила отпускание кнопки."; return; }
         if(fixedPoint.Checked && !chosen) { Open(); state.Text="Сначала выберите точку."; return; }
         focus=RootOwner(GetForegroundWindow());
         if(focus==IntPtr.Zero || focus==Handle)
@@ -433,7 +457,7 @@ class Tool : Orbit
         rate.Commit(0);
         limit.Commit(0);
         seconds.Commit(0);
-        plan=new ClickPlan(rate.Value,limit.Value,seconds.Value);
+        plan=new ClickPlan(rate.Value,limit.Value,seconds.Value,doubleClick.Checked,SystemInformation.DoubleClickTime);
         key=button;
         shown=0;
         config.Enabled=false;
@@ -441,6 +465,7 @@ class Tool : Orbit
         if(waiting) state.Text="Отпустите сочетание для запуска.";
         if(plan.Rate>=16 && Environment.OSVersion.Platform==PlatformID.Win32NT)
             precise=timeBeginPeriod(1)==0;
+        timer.Interval=plan.Rate>=16 ? 5 : 10;
         clock.Restart();
         timer.Start();
     }
@@ -462,6 +487,7 @@ class Tool : Orbit
         clock.Stop();
         if(!ReleaseButton()) reason="Windows отклонила отпускание кнопки.";
         if(precise) { timeEndPeriod(1); precise=false; }
+        timer.Interval=10;
         if(picking)
         {
             picking=false;
@@ -519,6 +545,7 @@ class Tool : Orbit
         {
             if(!plan.ReleaseDue(ms)) return;
             if(!ReleaseButton()) { Stop("Windows отклонила отпускание кнопки."); return; }
+            plan.Released(ms);
         }
         if(plan.Done(ms)) { Stop("Достигнут лимит"); return; }
         if(!plan.Due(ms) || (!hold.Checked && CurrentModifiers()!=0)) return;

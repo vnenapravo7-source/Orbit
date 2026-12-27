@@ -99,8 +99,15 @@ partial class Tool
                 if(text.Length+n>2097152)throw new IOException("Ответ Яндекса превышает 2 МБ.");
                 text.Append(chunk,0,n);
             }
-            return new JavaScriptSerializer().Deserialize<Row>(text.ToString());
+            return DecodeResponse(text.ToString(),body=="");
         }
+    }
+    static Row DecodeResponse(string text,bool scenario)
+    {
+        // A 2xx with no body can acknowledge a scenario request. It
+        // doesn't confirm that each physical device changed state.
+        if(scenario && String.IsNullOrWhiteSpace(text))return new Row{{"status","accepted"}};
+        return new JavaScriptSerializer().Deserialize<Row>(text);
     }
     Task<Row> Request(string key,string endpoint,string body)
     {
@@ -137,9 +144,9 @@ partial class Tool
     }
     // A command may have reached a device even when the response was lost.
     // Retry only user/info, never a scene or a physical device action.
-    async void Send(Command command)
+    async void Send(Command command,bool fromTray=false)
     {
-        if(busy || stopping) return;
+        if(busy || stopping || command==null && confirming)return;
         string key=token.Text.Trim();
         if(!ValidToken(key)) { Status("Вставьте OAuth-токен без пробелов.");return; }
         int epoch=session;
@@ -148,6 +155,7 @@ partial class Tool
         UpdateControls();
         Status(command==null?"Обновление…":"Отправляю команду…");
         string notice="";
+        bool confirmed=false;
         try
         {
             if(command!=null)
@@ -155,7 +163,9 @@ partial class Tool
                 try
                 {
                     var reply=await Request(key,command.Path,command.Body);
-                    notice=Confirmed(reply,command)?"Команда подтверждена. ":"Не все действия подтверждены. ";
+                    confirmed=Confirmed(reply,command) || command.Id==null && Field(reply,"status")=="accepted";
+                    notice=!confirmed?"Не все действия подтверждены. ":
+                        command.Id==null?"Запрос сценария принят. ":"Команда подтверждена. ";
                 }
                 catch(Exception ex)
                 {
@@ -203,7 +213,12 @@ partial class Tool
         }
         finally
         {
-            if(epoch==session && !stopping) {pending=null;busy=false;UpdateControls();}
+            if(epoch==session && !stopping)
+            {
+                pending=null;busy=false;UpdateControls();
+                if(fromTray && !confirmed && tray.Visible)
+                    tray.ShowBalloonTip(4500,"sTools · Умный дом",notice.Trim(),System.Windows.Forms.ToolTipIcon.Warning);
+            }
         }
     }
     void RefreshWhenDue()

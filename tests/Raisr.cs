@@ -141,7 +141,7 @@ static class RaisrTests
         {
             Check(!managed.Accelerated,"reference path");
             var before=Snapshot(input);
-            using(var basis=managed.Scale(input,0,null))
+            using(var basis=managed.ScaleReference(input,0,null))
             using(var scaled=managed.ScaleReference(input,100,null))
             using(var vector=fast.ScaleReference(input,100,null))
             {
@@ -178,13 +178,21 @@ static class RaisrTests
                 }
                 if(w<6)Check(changes==0,"subpatch image");
                 if(w>100 && h>60)Check(changes>100,"filter changes the valid region");
+                using(var rawReduced=fast.ScaleReference(input,35,null))
+                using(var baseOutput=managed.Scale(input,0,null))
                 using(var steady=managed.Scale(input,100,null))
                 using(var adapted=fast.Scale(input,100,null))
                 using(var reduced=fast.Scale(input,35,null))
                 {
                     var q=Snapshot(reduced);var actual=Snapshot(adapted);
+                    var partial=Snapshot(rawReduced);var baseline=Snapshot(baseOutput);
                     Compare(Snapshot(steady),actual);
-                    if(ratio==4)Compare(Snapshot(vector),actual);
+                    if(ratio==4)
+                    {
+                        using(var trueLinear=FrameOps.Scale(input,baseOutput.Size,false))
+                            Check(System.Linq.Enumerable.SequenceEqual(baseline,Snapshot(trueLinear)),"single rounding x2");
+                    }
+                    else Compare(original,baseline);
                     for(int p=0;p<q.Length;p++)
                     {
                         if((actual[p]>>24)!=(original[p]>>24) || ((actual[p]>>24)==0 && actual[p]!=0))
@@ -193,8 +201,11 @@ static class RaisrTests
                         {
                             int initial=(original[p]>>channel)&255;
                             int expected=Math.Abs(((pixels[p]>>channel)&255)-initial);
-                            int full=Math.Abs(((actual[p]>>channel)&255)-initial);
-                            if(full>expected+1 || Math.Abs(((q[p]>>channel)&255)-initial)>1+full)
+                            if(Math.Abs(((partial[p]>>channel)&255)-initial)>expected+1)
+                                throw new Exception("RAISR reference strength");
+                            int ground=(baseline[p]>>channel)&255;
+                            int full=Math.Abs(((actual[p]>>channel)&255)-ground);
+                            if((ratio==3 && full>expected+1) || Math.Abs(((q[p]>>channel)&255)-ground)>1+full)
                                 throw new Exception("RAISR strength exceeds the full result");
                         }
                     }
@@ -251,7 +262,46 @@ static class RaisrTests
                 Console.WriteLine("RAISR x{0} cell average Y RMSE: bilinear {1:F3}, reference {2:F3}, output {3:F3}",
                     ratio*.5,Math.Sqrt(error[0]/n),Math.Sqrt(error[1]/n),Math.Sqrt(error[2]/n));
                 Check(error[2]<error[0],"lower error than bilinear");
-                if(ratio==3)Check(error[2]<error[1],"less ringing than the raw table");
+                Check(error[2]<error[1],"less ringing than the raw table");
+            }
+        }
+    }
+    // Low-amplitude, slowly varying luminance should not turn into a
+    // checkerboard at the four phase positions. Include both backends.
+    static void LowContrast(string folder)
+    {
+        const int w=128,h=76;
+        using(var sensor=new Bitmap(w,h))
+        using(var managed=new Raisr(folder,sensor.Size,4,false))
+        using(var simd=new Raisr(folder,sensor.Size,4))
+        {
+            var target=new int[w*h*4];
+            for(int y=0;y<2*h;y++)
+            for(int x=0;x<2*w;x++)
+                target[y*2*w+x]=(int)Math.Round(113+2*Math.Sin(x*.07)+3*Math.Cos(y*.11));
+            for(int y=0;y<h;y++)
+            for(int x=0;x<w;x++)
+            {
+                int p=4*w*y+2*x;
+                int luma=(target[p]+target[p+1]+target[p+2*w]+target[p+2*w+1]+2)/4;
+                sensor.SetPixel(x,y,Color.FromArgb(luma,luma,luma));
+            }
+            using(var reference=simd.ScaleReference(sensor,100,null))
+            using(var baseline=FrameOps.Scale(sensor,reference.Size,false))
+            using(var cpu=managed.Scale(sensor,100,null))
+            using(var output=simd.Scale(sensor,100,null))
+            {
+                var previous=Snapshot(reference);var linear=Snapshot(baseline);var current=Snapshot(output);
+                Compare(Snapshot(cpu),current);
+                long raw=0,basis=0,actual=0;
+                for(int p=0;p<target.Length;p++)
+                {
+                    int a=(previous[p]&255)-target[p],b=(linear[p]&255)-target[p],c=(current[p]&255)-target[p];
+                    raw+=a*a;basis+=b*b;actual+=c*c;
+                }
+                Console.WriteLine("RAISR x2 low contrast Y RMSE: bilinear {0:F3}, reference {1:F3}, output {2:F3}",
+                    Math.Sqrt(basis/(double)target.Length),Math.Sqrt(raw/(double)target.Length),Math.Sqrt(actual/(double)target.Length));
+                Check(actual<=basis && actual<raw,"2x quantisation noise");
             }
         }
     }
@@ -306,6 +356,7 @@ static class RaisrTests
                 Directory.CreateDirectory(samples);
                 Console.WriteLine("RAISR samples: "+samples);
             }
+            LowContrast(args[0]);
             foreach(int ratio in new[]{3,4})
             {
                 Exercise(args[0],ratio,201,117,false);

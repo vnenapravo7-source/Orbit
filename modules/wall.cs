@@ -27,7 +27,7 @@ partial class Tool : Orbit
     struct RECT { public int l, t, r, b; }
     static readonly string[] Modes = { "Волны", "Кольца", "Плазма", "Дождь", "Спираль", "Тоннель", "Орбиты", "Интерференция", "Соты", "Пульс", "Северное сияние", "Звёзды", "Ромб", "Шахматы", "Галактика", "Горы", "Песок", "Поток", "Муар", "Океан" };
     static readonly Color[] Colors = { Color.Coral, Color.Turquoise, Color.Goldenrod, Color.Plum, Color.LightGreen, Color.DeepSkyBlue, Color.WhiteSmoke, Color.LightPink };
-    public sealed class Scene
+    public sealed partial class Scene
     {
         public int Mode, Palette;
         public bool Disabled;
@@ -36,6 +36,7 @@ partial class Tool : Orbit
         public bool Battery = true;
         public void Validate()
         {
+            CheckPlayback();
             if (Mode < 0 || Mode >= Modes.Length || Palette < 0 || Palette >= Colors.Length || Size < 10 || Size > 48 ||
                 Speed < 10 || Speed > 300 || Fps < 1 || Fps > 24 ||
                 String.IsNullOrWhiteSpace(FontName) || FontName.Length > 60 || FontName.Any(Char.IsControl) ||
@@ -72,8 +73,10 @@ partial class Tool : Orbit
         return (int)((Math.Max(-2, Math.Min(2, wave)) + 2) * (count - 1) / 4);
     }
 #if WALL_TEST
+    [STAThread]
     static void Main(string[] args)
     {
+        CheckPlayback();
         for (int m=0;m<Modes.Length;m++) {
             new Scene { Mode=m }.Validate();
             var bins=new HashSet<int>();
@@ -99,52 +102,6 @@ partial class Tool : Orbit
         Console.WriteLine("Wallpaper scene tests passed · "+Modes.Length);
     }
 #endif
-    sealed class Canvas : Form
-    {
-        readonly Scene scene;
-        readonly Font face;
-        readonly StringFormat layout = StringFormat.GenericTypographic;
-        readonly SolidBrush brush;
-        readonly int step;
-        public DateTime due;
-        public double phase;
-        public Canvas(Scene settings)
-        {
-            scene = settings;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            DoubleBuffered = true;
-            StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(22, 24, 28);
-            face = new Font(scene.FontName, scene.Size, FontStyle.Regular, GraphicsUnit.Pixel);
-            brush = new SolidBrush(Colors[scene.Palette]);
-            step = Math.Max(5, (int)Math.Ceiling(face.Size * .61));
-        }
-        protected override bool ShowWithoutActivation { get { return true; } }
-        public void Draw(Graphics g, Size size)
-        {
-            g.Clear(BackColor);
-            string glyphs = scene.Glyphs;
-            int cols = Math.Min(1200, size.Width / step + 1);
-            var row = new char[cols];
-            for (int y = 0; y < size.Height; y += scene.Size + 3)
-            {
-                double v = (y - size.Height * .5) * .013;
-                for (int i = 0; i < cols; i++)
-                {
-                    double u = (i * step - size.Width * .5) * .013;
-                    row[i] = glyphs[Brightness(scene.Mode, i, u, v, phase, glyphs.Length)];
-                }
-                g.DrawString(new string(row), face, brush, 0, y, layout);
-            }
-        }
-        protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics, ClientSize); }
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) { layout.Dispose(); if (face != null) face.Dispose(); if (brush != null) brush.Dispose(); }
-            base.Dispose(disposing);
-        }
-    }
     readonly string file = Path.Combine(Root, "wall.json");
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 8 };
     Dictionary<string, Scene> scenes = new Dictionary<string, Scene>();
@@ -152,10 +109,23 @@ partial class Tool : Orbit
     sealed class PreviewPanel : Panel
     {
         public PreviewPanel(){DoubleBuffered=ResizeRedraw=true;Dock=DockStyle.Fill;AccessibleName="Предпросмотр сцены";}
+        protected override void OnPaintBackground(PaintEventArgs e) {}
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if(Width<4 || Height<4)return;
+            using(var path=MediaStyle.Round(ClientRectangle,18))
+            {
+                var previous=Region;
+                Region=new Region(path);
+                if(previous!=null)previous.Dispose();
+            }
+        }
     }
+    static readonly string[] ColorNames={"Коралл","Бирюза","Янтарь","Сирень","Лайм","Лазурь","Снег","Роза"};
     readonly MediaChoice display=new MediaChoice("Монитор",270),
         mode=new MediaChoice("Сцена",282,Modes),
-        palette=new MediaChoice("Палитра",282,"Коралл","Бирюза","Янтарь","Сирень","Лайм","Лазурь","Снег","Роза");
+        palette=new MediaChoice("Палитра",282,ColorNames);
     readonly TextBox font=new TextBox{Width=260,MaxLength=60,AccessibleName="Шрифт"},
         symbols=new TextBox{Width=260,MaxLength=64,AccessibleName="Символы"};
     readonly MediaSlider density=new MediaSlider("Размер",10,48,16,280," px"),
@@ -167,12 +137,13 @@ partial class Tool : Orbit
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=46,AutoEllipsis=true,
         ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,4,0),TextAlign=ContentAlignment.MiddleLeft};
     readonly Panel local=new Panel{Dock=DockStyle.Fill};
-    readonly MediaButton quick=new MediaButton("Лёгкие · 20",152),original=new MediaButton("AsciiLive · 99",165);
+    readonly MediaButton quick=new MediaButton("Сцена",103),original=new MediaButton("AsciiLive · 99",165);
     readonly ToolTip hint=new ToolTip();
     readonly bool native=Environment.OSVersion.Platform==PlatformID.Win32NT;
     string[] monitors=new string[0];
     Screen[] screens=new Screen[0];
-    string Monitor {get{return display.SelectedIndex<0?"":monitors[display.SelectedIndex];}}
+    string Monitor {get{return display.SelectedIndex<0 || monitors.Length==0?"":monitors[Math.Min(monitors.Length-1,display.SelectedIndex)];}}
+    bool AllScreens {get{return monitors.Length>1 && display.SelectedIndex==monitors.Length;}}
     Canvas sample;
     Scene draft;
     IntPtr shell, worker,below;
@@ -186,57 +157,53 @@ partial class Tool : Orbit
         Text="sTools · ASCII-обои";
         Size=new Size(918,688);MinimumSize=new Size(702,465);
         var tabs=MediaStyle.Row();
-        tabs.Controls.AddRange(new Control[]{quick,original});
+        tabs.Controls.AddRange(new Control[]{quick,galleryTab,queueTab,original});
         quick.Click+=delegate{ShowPage(false);};
         original.Click+=delegate{ShowPage(true);};
         var top=MediaStyle.Row();
-        top.Controls.AddRange(new Control[]{display,pause});
+        top.Controls.AddRange(new Control[]{display,previous,nextMode,pause});
         var tools=new MediaPage{Dock=DockStyle.Right,Width=320,Padding=new Padding(7,0,0,0)};
         var fields=tools.Body.Controls;
         fields.AddRange(new Control[]{
             MediaStyle.Label("Сцена",280,21),mode,MediaStyle.Label("Цвет символов",280,21),palette,
             MediaStyle.Label("Шрифт",280,21),new MediaInput(font),MediaStyle.Label("Символы",280,21),new MediaInput(symbols),
-            density,speed,fps,battery
+            density,speed,fps,battery,clock,covered,
+            MediaStyle.Label("Свой цвет · #RRGGBB",280,21),new MediaInput(tint)
         });
         var commands=MediaStyle.Row();
         commands.Dock=DockStyle.Bottom;
         commands.Padding=new Padding(1,7,0,0);
         commands.Controls.AddRange(new Control[]{
-            new MediaButton("Применить",141,()=>Try(()=>Apply(false)),true),
-            new MediaButton("Убрать с экрана",166,()=>Try(()=>Apply(true))),
-            new MediaButton("Импорт JSON",134,()=>Try(Import)),
-            new MediaButton("Экспорт JSON",137,()=>Try(Export))
+            new MediaButton("Применить",130,()=>Try(()=>Apply(false)),true),
+            new MediaButton("Убрать с экрана",153,()=>Try(()=>Apply(true))),
+            new MediaButton("Импорт",103,()=>Try(Import)),
+            new MediaButton("Экспорт",103,()=>Try(Export)),
+            new MediaButton("Снимок PNG",130,()=>Try(Snapshot))
         });
         var view=new Panel{Dock=DockStyle.Fill,Padding=new Padding(4,8,7,5)};
         view.Controls.Add(preview);
-        local.Controls.AddRange(new Control[]{view,tools,top,commands});
+        editor.Controls.AddRange(new Control[]{view,tools});
+        local.Controls.AddRange(new Control[]{editor,gallery,queuePanel,top,commands});
         Controls.AddRange(new Control[]{local,catalog,state,tabs});
+        ConfigureLibrary();
         ConfigureCatalog();
         ShowPage(false);
         preview.Paint+=(s,e)=>{
-            if(sample==null || preview.Width<8 || preview.Height<8)return;
-            var g=e.Graphics;
-            using(var shape=MediaStyle.Round(new Rectangle(0,0,preview.Width-1,preview.Height-1),18))
-            {
-                var old=g.Save();g.SetClip(shape);
-                sample.Draw(g,preview.ClientSize);
-                g.Restore(old);
-            }
+            if(sample==null || preview.Width<8 || preview.Height<8){e.Graphics.Clear(MediaStyle.Field);return;}
+            sample.Draw(e.Graphics,preview.ClientSize);
         };
-        display.SelectedIndexChanged+=delegate{if(!updating)Populate(Current(Monitor));};
-        mode.SelectedIndexChanged+=Changed;palette.SelectedIndexChanged+=Changed;
+        display.SelectedIndexChanged+=delegate{if(!updating)Populate(Current(AllScreens?monitors[0]:Monitor));};
+        mode.SelectedIndexChanged+=delegate{if(!updating)PickMode(mode.SelectedIndex);};
+        palette.SelectedIndexChanged+=ChangeColor;palette.SelectionRepeated+=ChangeColor;
         font.TextChanged+=Changed;symbols.TextChanged+=Changed;
         density.ValueChanged+=Changed;speed.ValueChanged+=Changed;fps.ValueChanged+=Changed;
         battery.CheckedChanged+=Changed;
-        pause.CheckedChanged+=delegate{Report(pause.Checked?"Все лёгкие сцены приостановлены.":"Воспроизведение возобновлено.");};
+        pause.CheckedChanged+=delegate{SuspendRotation();Report(pause.Checked?"Все лёгкие сцены приостановлены.":"Воспроизведение возобновлено.");};
         hint.SetToolTip(battery,"Пауза при работе от аккумулятора применяется к выбранному монитору.");
     }
     void ShowPage(bool ascii)
     {
-        external=ascii;
-        catalog.Visible=ascii;
-        local.Visible=!ascii;
-        quick.Highlighted=!ascii;original.Highlighted=ascii;
+        ShowLocal(ascii?3:0);
         Report(child!=null?"Работает AsciiLive. Для возврата к лёгким обоям остановите галерею.":
                ascii?"Галерея автора запускается по вашему выбору.":"Предпросмотр · выберите монитор и нажмите «Применить».");
     }
@@ -304,6 +271,7 @@ partial class Tool : Orbit
         speed.Value=value.Speed;
         fps.Value=value.Fps;
         battery.Checked=value.Battery;
+        LoadSchedule(value);
         updating=false;
         Changed(null,EventArgs.Empty);
     }
@@ -311,6 +279,7 @@ partial class Tool : Orbit
     {
         var scene=new Scene{Mode=mode.SelectedIndex,Palette=palette.SelectedIndex,FontName=font.Text,
             Glyphs=symbols.Text,Size=density.Value,Speed=speed.Value,Fps=fps.Value,Battery=battery.Checked};
+        CaptureSchedule(scene);
         scene.Validate();
         return scene;
     }
@@ -322,7 +291,9 @@ partial class Tool : Orbit
             var canvas=new Canvas(next);
             if(sample!=null){canvas.phase=sample.phase;sample.Dispose();}
             sample=canvas;draft=next;preview.Invalidate();
-            Report("Предпросмотр · для сохранения нажмите «Применить».");
+            palette.Text=next.Tint<0?ColorNames[next.Palette]:"Свой цвет · #"+next.Tint.ToString("X6");
+            RefreshTiles();
+            Report(PreviewStatus(next));
         });
     }
     void Import()
@@ -344,14 +315,24 @@ partial class Tool : Orbit
     {
         if(Monitor.Length==0)throw new InvalidOperationException("Сначала выберите монитор.");
         var next=new Dictionary<string,Scene>(scenes);
-        var current=disable?Current(Monitor):Draft();
-        next[Monitor]=json.Deserialize<Scene>(json.Serialize(current));
-        next[Monitor].Disabled=disable;
+        var current=disable?null:Draft();
+        foreach(var id in AllScreens?monitors:new[]{Monitor})
+        {
+            next[id]=json.Deserialize<Scene>(json.Serialize(disable?Current(id):current));
+            next[id].Disabled=disable;
+        }
         string tmp=file+"."+Guid.NewGuid().ToString("N")+".new";
         try
         {
-            File.WriteAllText(tmp,json.Serialize(next));
-            if(File.Exists(file))File.Replace(tmp,file,null);
+            var bytes=System.Text.Encoding.UTF8.GetBytes(json.Serialize(next));
+            if(bytes.Length>65536)throw new IOException("Суммарный размер сцен превышает 64 КиБ.");
+            File.WriteAllBytes(tmp,bytes);
+            if(File.Exists(file))
+            {
+                if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)
+                    throw new IOException("Проверьте путь к настройкам обоев.");
+                File.Replace(tmp,file,null);
+            }
             else File.Move(tmp,file);
         }
         finally{if(File.Exists(tmp))File.Delete(tmp);}
@@ -378,12 +359,14 @@ partial class Tool : Orbit
         var names=screens.Select(s=>s.DeviceName).ToArray();
         bool reload=!monitors.SequenceEqual(names);
         string old=Monitor;
+        bool all=AllScreens;
         monitors=names;
         updating=true;
-        display.Set(screens.Select((s,i)=>(s.Primary?"Основной":"Монитор "+(i+1))+" · "+s.Bounds.Width+" × "+s.Bounds.Height),
-            Math.Max(0,Array.IndexOf(names,old)));
+        var labels=screens.Select((s,i)=>(s.Primary?"Основной":"Монитор "+(i+1))+" · "+s.Bounds.Width+" × "+s.Bounds.Height).ToList();
+        if(names.Length>1)labels.Add("Все мониторы · "+names.Length);
+        display.Set(labels,all && names.Length>1?names.Length:Math.Max(0,Array.IndexOf(names,old)));
         updating=false;
-        if(reload)Populate(Current(Monitor));
+        if(reload && (sample==null || !all && old!=Monitor))Populate(Current(AllScreens?monitors[0]:Monitor));
     }
     bool Attach(Canvas canvas,Screen screen)
     {
@@ -433,22 +416,41 @@ partial class Tool : Orbit
         {
             var scene=Current(screen.DeviceName);
             if(scene.Disabled)continue;
-            var canvas=new Canvas(scene);
-            if(!Attach(canvas,screen))
+            Canvas canvas=null;
+            try
             {
-                canvas.Dispose();Release();
-                Report("Нет доступа к слою обоев Explorer. Повтор через 5 секунд.");return;
+                canvas=new Canvas(scene);
+                if(!Attach(canvas,screen))
+                {
+                    Release();Report("Нет доступа к слою обоев Explorer. Повтор через 5 секунд.");return;
+                }
+                layers.Add(screen.DeviceName,canvas);
+                canvas=null;
             }
-            layers.Add(screen.DeviceName,canvas);
+            catch{Release();throw;}
+            finally{if(canvas!=null)canvas.Dispose();}
         }
     }
-    static void Advance(Canvas canvas,Scene scene,DateTime now,Control target)
+    void SuspendRotation()
     {
-        if(now<canvas.due)return;
-        double delta=Math.Min(.25,(now-canvas.due).TotalSeconds+1.0/scene.Fps);
-        canvas.phase+=delta*scene.Speed*.004;
-        canvas.due=now.AddSeconds(1.0/scene.Fps);
-        target.Invalidate();
+        if(sample!=null)sample.Player.Suspend();
+        foreach(var layer in layers.Values)layer.Player.Suspend();
+    }
+    int Advance(Canvas canvas,Scene scene,long milliseconds,DateTime local,Control target)
+    {
+        if(milliseconds>=canvas.due)
+        {
+            int next=canvas.Player.Tick(milliseconds,local);
+            if(canvas==sample && next!=sample.Mode)Report("Предпросмотр · "+Modes[next]);
+            canvas.Mode=next;
+            double period=1000.0/scene.Fps;
+            double delta=canvas.LastFrame<0?0:Math.Min(250,milliseconds-canvas.LastFrame);
+            canvas.phase+=delta*scene.Speed*.000004;
+            canvas.LastFrame=milliseconds;
+            canvas.due=(milliseconds-canvas.due>period?milliseconds:canvas.due)+period;
+            target.Invalidate();
+        }
+        return Math.Max(12,(int)(canvas.due-milliseconds));
     }
     void Tick()
     {
@@ -462,12 +464,14 @@ partial class Tool : Orbit
             }
             ticker.Interval=450;return;
         }
-        if(locked){ticker.Interval=500;return;}
+        if(locked){SuspendRotation();ticker.Interval=500;return;}
         if(loading==null && (reset || native && now>=retry && AnyApplied &&
            (!IsWindow(worker) || !IsWindow(shell) || layers.Values.Any(c=>c.IsDisposed || GetParent(c.Handle)!=worker))))
             Try(Rebuild);
-        bool show=Visible && !external && sample!=null && WindowState!=FormWindowState.Minimized;
-        if(pause.Checked || !show && layers.Count==0){ticker.Interval=350;return;}
+        bool visible=Visible && !external && WindowState!=FormWindowState.Minimized;
+        bool show=visible && tab==0 && sample!=null;
+        if(pause.Checked || (!visible || tab>=2) && layers.Count==0)
+        {SuspendRotation();ticker.Interval=350;return;}
         if(native && now>=nextPower)
         {
             nextPower=now.AddMilliseconds(450);
@@ -476,19 +480,31 @@ partial class Tool : Orbit
             full=fg!=shell && fg!=worker && GetWindowRect(fg,out r)?Rectangle.FromLTRB(r.l,r.t,r.r,r.b):Rectangle.Empty;
         }
         int interval=300;
+        long milliseconds=elapsed.ElapsedMilliseconds;
+        DateTime localTime=now.ToLocalTime();
+        if(visible && tab==1 && !(draft!=null && draft.Battery && offline))
+        {
+            foreach(SceneTile tile in galleryBody.Body.Controls)
+            {
+                if(!tile.Play)continue;
+                tile.Time=elapsed.Elapsed.TotalSeconds;
+                tile.Invalidate();
+            }
+            interval=100;
+        }
         if(show && !(draft.Battery && offline))
         {
-            Advance(sample,draft,now,preview);
-            interval=Math.Min(interval,Math.Max(12,(int)(sample.due-now).TotalMilliseconds));
+            interval=Math.Min(interval,Advance(sample,draft,milliseconds,localTime,preview));
         }
+        else if(sample!=null)sample.Player.Suspend();
         foreach(var screen in screens)
         {
             Canvas layer;
-            if(!layers.TryGetValue(screen.DeviceName,out layer) || layer.IsDisposed || full.Contains(screen.Bounds))continue;
+            if(!layers.TryGetValue(screen.DeviceName,out layer) || layer.IsDisposed)continue;
             var scene=Current(screen.DeviceName);
-            if(scene.Battery && offline)continue;
-            Advance(layer,scene,now,layer);
-            interval=Math.Min(interval,Math.Max(12,(int)(layer.due-now).TotalMilliseconds));
+            if(scene.Battery && offline || Occluded(scene,screen.Bounds,screen.WorkingArea,full))
+            {layer.Player.Suspend();continue;}
+            interval=Math.Min(interval,Advance(layer,scene,milliseconds,localTime,layer));
         }
         ticker.Interval=interval;
     }

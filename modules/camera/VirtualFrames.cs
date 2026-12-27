@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,7 +7,7 @@ using System.Diagnostics;
 
 // Output is always the final composited image, never the raw DirectShow
 // frame. A stale, hidden, mismatched or partly converted frame is black.
-sealed class VirtualFrames : IDisposable
+sealed partial class VirtualFrames : IDisposable
 {
     static readonly int[] Heights={720,1080,1440,2160};
     readonly int maxIndex;
@@ -17,7 +16,7 @@ sealed class VirtualFrames : IDisposable
     readonly Stopwatch clock=Stopwatch.StartNew();
     long lastRequested=-5000,stamp=-5000;
     int revision=-1,epoch;
-    bool closed,privateFrame=true,requested;
+    bool closed,privateFrame=true,requested,fresh;
     internal bool NeedsFrame
     {
         get{lock(gate)return !closed && !privateFrame && requested && clock.ElapsedMilliseconds-lastRequested<=600;}
@@ -25,6 +24,7 @@ sealed class VirtualFrames : IDisposable
     byte[] front,back;
     internal int Length {get{lock(gate)return bytes;}}
     internal int Height {get{lock(gate)return h;}}
+    internal bool Hidden {get{lock(gate)return closed || privateFrame;}}
     internal static uint Format(int height,bool fast)
     {
         int index=Array.IndexOf(Heights,height);
@@ -85,7 +85,7 @@ sealed class VirtualFrames : IDisposable
         if(back!=null)Array.Clear(back,0,back.Length);
         front=back=null;
         stamp=lastRequested=-5000;
-        requested=false;
+        requested=fresh=false;
     }
     internal void Detach()
     {
@@ -132,11 +132,17 @@ sealed class VirtualFrames : IDisposable
                 Array.Clear(destination,0,destination.Length);
                 return;
             }
-            back=front;front=destination;stamp=clock.ElapsedMilliseconds;
+            back=front;front=destination;fresh=true;stamp=clock.ElapsedMilliseconds;
         }
     }
     internal bool Pull(byte[] output)
     {
+        bool first;
+        return Pull(output,out first);
+    }
+    internal bool Pull(byte[] output,out bool first)
+    {
+        first=false;
         lock(gate)
         {
             if(output.Length!=bytes)throw new ArgumentException();
@@ -144,6 +150,8 @@ sealed class VirtualFrames : IDisposable
             if(!closed && !privateFrame && front!=null && lastRequested-stamp<=250)
             {
                 Buffer.BlockCopy(front,0,output,0,bytes);
+                first=fresh;
+                fresh=false;
                 return true;
             }
         }
@@ -154,49 +162,26 @@ sealed class VirtualFrames : IDisposable
     {
         if(width<2 || height<2 || width>3840 || height>2160 || ((width|height)&1)!=0 ||
            nv==null || nv.Length!=width*height*3/2)throw new ArgumentOutOfRangeException();
-        if(source.Width==width && source.Height==height){Encode(source,nv);return;}
-        using(var resized=new Bitmap(width,height,PixelFormat.Format32bppArgb))
+        var rect=MediaView.Fit(source.Size,new Rectangle(0,0,width,height));
+        if(rect.Width>source.Width || rect.Height>source.Height)
         {
-            using(var g=Graphics.FromImage(resized))
-            {
-                g.Clear(Color.Black);
-                g.InterpolationMode=InterpolationMode.Bilinear;
-                g.DrawImage(source,MediaView.Fit(source.Size,new Rectangle(0,0,width,height)));
-            }
-            Encode(resized,nv);
+            using(var larger=Bilinear.Scale(source,rect.Size))Encode(larger,nv,width,height,rect);
+            return;
         }
+        Encode(source,nv,width,height,rect);
     }
-    static unsafe void Encode(Bitmap frame,byte[] output)
+    static unsafe void Encode(Bitmap frame,byte[] output,int width,int height,Rectangle rect)
     {
         var data=Pixels.Lock(frame,ImageLockMode.ReadOnly);
         try
         {
-            int width=data.Width,height=data.Height;
-            if((width|height)%2!=0 || output.Length!=width*height*3/2)throw new ArgumentOutOfRangeException();
-            // BT.601 limited range. Each UV element is the mean of its 2x2
-            // cell. Transparent pixels are composited onto black.
-            Parallel.For(0,height/2,Pixels.Options,pair=>{
-                byte* row=(byte*)data.Scan0+pair*2*data.Stride;
-                int y=pair*2*width,uv=height*width+pair*width;
-                for(int x=0;x<width;x+=2)
-                {
-                    int red=0,green=0,blue=0;
-                    for(int i=0;i<2;i++)
-                    {
-                        byte* p=row+i*data.Stride+x*4;
-                        int dst=y+x+i*width;
-                        for(int j=0;j<2;j++,p+=4)
-                        {
-                            int b=p[0],g=p[1],r=p[2],a=p[3];
-                            if(a!=255){b=(b*a+127)/255;g=(g*a+127)/255;r=(r*a+127)/255;}
-                            output[dst+j]=(byte)(((66*r+129*g+25*b+128)>>8)+16);
-                            red+=r;green+=g;blue+=b;
-                        }
-                    }
-                    output[uv+x]=(byte)(((-38*red-74*green+112*blue+512)>>10)+128);
-                    output[uv+x+1]=(byte)(((112*red-94*green-18*blue+512)>>10)+128);
-                }
-            });
+            int jobs=Math.Min(Pixels.Options.MaxDegreeOfParallelism,Math.Max(1,height/64));
+            fixed(byte* first=output)
+            {
+                var start=(IntPtr)first;
+                Parallel.For(0,jobs,Pixels.Options,i=>Rows(data,(byte*)start,width,height,rect,
+                    i*(height/2)/jobs,(i+1)*(height/2)/jobs));
+            }
         }
         finally{frame.UnlockBits(data);}
     }

@@ -11,7 +11,7 @@ using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Reflection;
 using Media = System.Windows.Media;
-class Tool : Orbit
+partial class Tool : Orbit
 {
     [DllImport("user32.dll")]
     static extern int GetClassName(IntPtr h, StringBuilder name, int len);
@@ -165,6 +165,20 @@ class Tool : Orbit
             size.Height=Math.Min(availableHeight,Math.Max(64,(int)Math.Round(content.Height*ratio)));
         }
         Bounds=new Rectangle(area.Left+(area.Width-size.Width)/2,area.Top+(area.Height-size.Height)/2,size.Width,size.Height);
+        using(var path=WindowOutline(0)) Region=new Region(path);
+    }
+    void FitText(string content)
+    {
+        int line=text.Font.Height;
+        int pad=Math.Max(14,line+3);
+        Padding=new Padding(pad);
+        if(content.Length>8192) {Fit(Size.Empty);return;}
+        var flags=TextFormatFlags.NoPrefix|TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl|TextFormatFlags.ExpandTabs;
+        int max=Math.Min(920-2*pad,Math.Max(420,line*42));
+        var measure=TextRenderer.MeasureText(content,text.Font,new Size(max,Int32.MaxValue),flags);
+        int width=Math.Min(max,Math.Max(line*22,measure.Width+line));
+        int height=Math.Max(line*4,measure.Height+line);
+        Fit(new Size(width+pad*2,Math.Min(650,height+pad*2)));
     }
     void Pick()
     {
@@ -318,7 +332,7 @@ class Tool : Orbit
         origin=Environment.OSVersion.Platform==PlatformID.Win32NT ? GetForegroundWindow() : IntPtr.Zero;
         Fit(new Size(600,180));
         ShowMessage((EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
-            "В Проводнике выделите файл и нажмите " + HotkeyLabel(Keys.Space) + ".")+
+            "Выделите файл или папку в Проводнике и нажмите " + HotkeyLabel(Keys.Space) + ".")+
             "\r\n\r\nCtrl + O    Выбрать файл       Esc    Закрыть");
         Reveal();
     }
@@ -330,7 +344,7 @@ class Tool : Orbit
         if (!start || picking || ContainsFocus || CurrentModifiers()!=EffectiveModifiers(Keys.Space))
             return;
         IntPtr h = GetForegroundWindow();
-        if (ClassOf(h) != "CabinetWClass")
+        if (!ExplorerView.Supported(ClassOf(h)))
             return;
         var info = new GUI { size = Marshal.SizeOf(typeof(GUI)) };
         if (!GetGUIThreadInfo(0, ref info) || info.caret != IntPtr.Zero ||
@@ -354,22 +368,13 @@ class Tool : Orbit
             if (focused == null || (focused.Current.ControlType != ControlType.ListItem &&
                 focused.Current.ControlType != ControlType.DataItem) || focused.Current.IsPassword)
                 return;
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-            string path = null;
-            dynamic document = null;
-            foreach (dynamic w in shell.Windows())
-            {
-                if ((long)w.HWND != h.ToInt64())
-                    continue;
-                dynamic selection = w.Document.SelectedItems();
-                if (selection.Count != 1)
-                    continue;
-                if (path != null)
-                    return;
-                document = w.Document;
-                path = selection.Item(0).Path;
-            }
-            if (path == null || GetForegroundWindow() != h || !Local(path) || !File.Exists(path))
+            dynamic document = ExplorerView.Focused(h);
+            if (document == null) return;
+            dynamic selection = document.SelectedItems();
+            if (selection.Count != 1) return;
+            string path = selection.Item(0).Path;
+            if (String.IsNullOrEmpty(path) || GetForegroundWindow() != h || !Local(path) ||
+                (!File.Exists(path) && !Directory.Exists(path)))
                 return;
             if (Visible && files.Length > 0 && files[index] == path) { Hide(); return; }
             explorer = document;
@@ -382,7 +387,9 @@ class Tool : Orbit
                      {
                          try
                          {
-                             var names = Directory.EnumerateFiles(Path.GetDirectoryName(path))
+                             var parent = Path.GetDirectoryName(path);
+                             if (String.IsNullOrEmpty(parent)) return;
+                             var names = Directory.EnumerateFileSystemEntries(parent)
                                              .Where(n => (File.GetAttributes(n) & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
                                              .Take(3000)
                                              .OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase)
@@ -406,6 +413,7 @@ class Tool : Orbit
                      });
         }
         catch (IOException e) { Text = e.Message; }
+        catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException e) { Text = e.Message; }
         catch (UnauthorizedAccessException e) { Text = e.Message; }
         catch (InvalidOperationException) { return; }
         catch (ElementNotAvailableException)
@@ -435,7 +443,7 @@ class Tool : Orbit
             var start = new ProcessStartInfo(Application.ExecutablePath,
                 (Environment.GetCommandLineArgs().ElementAtOrDefault(1) ?? "0") + " --decode " + Process.GetCurrentProcess().Id + " " + number + " \"" + path + "\"") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true };
-            media = IsMedia(Path.GetExtension(path).ToLowerInvariant());
+            media = !Directory.Exists(path) && IsMedia(Path.GetExtension(path).ToLowerInvariant());
             decoder = child = Process.Start(start);
             bool first = true;
             using (var input = new BinaryReader(child.StandardOutput.BaseStream))
@@ -475,8 +483,7 @@ class Tool : Orbit
                         }
                         else
                         {
-                            Fit(Size.Empty);
-                            Padding=new Padding(Math.Max(12,Font.Height));
+                            FitText((string)data);
                             hint.Visible=picture.Visible=false;
                             text.Text=(string)data;
                             text.Visible=true;
@@ -596,7 +603,8 @@ class Tool : Orbit
                 {
                     if (!Local(path)) throw new IOException("Требуется локальный файл.");
                     string ext = Path.GetExtension(path).ToLowerInvariant();
-                    if (ext == ".pdf") Pdf(output, path, int.Parse(args[3]));
+                    if (Directory.Exists(path)) Message(output,DirectorySummary(path));
+                    else if (ext == ".pdf") Pdf(output, path, int.Parse(args[3]));
                     else if (IsMedia(ext))
                         Play(output, path, ext);
                     else
@@ -750,9 +758,36 @@ class Tool : Orbit
     }
     static object Read(string p)
     {
+        if (Directory.Exists(p)) return DirectorySummary(p);
         var file = new FileInfo(p);
         switch (file.Extension.ToLowerInvariant())
         {
+        case ".zip":
+            return ZipSummary(file);
+        case ".docx":
+        case ".odt":
+        case ".rtf":
+        case ".pptx":
+        case ".xlsx":
+            return OfficeText(file);
+        case ".tsv":
+        case ".h":
+        case ".c":
+        case ".hpp":
+        case ".jsx":
+        case ".mjs":
+        case ".tsx":
+        case ".ts":
+        case ".vue":
+        case ".kt":
+        case ".go":
+        case ".java":
+        case ".sh":
+        case ".ps1":
+        case ".bat":
+        case ".sql":
+        case ".srt":
+        case ".vtt":
         case ".cs":
         case ".yaml":
         case ".yml":
@@ -771,11 +806,16 @@ class Tool : Orbit
         case ".py":
         case ".ini":
         case ".js":
-            using (var reader = new StreamReader(p))
-            {
-                var buf = new char[131072];
-                return new string(buf, 0, reader.ReadBlock(buf, 0, buf.Length));
-            }
+            return ReadPlain(p);
+        case ".heic":
+        case ".heif":
+        case ".avif":
+        case ".jxr":
+            try { return WindowsPicture(file); }
+            catch (NotSupportedException) { return "Для этого формата нужен кодек Windows. Можно открыть файл в конвертере sTools."; }
+        case ".ico":
+            if(file.Length>8*1024*1024)throw new IOException("Значок больше 8 МиБ.");
+            using (var icon=new Icon(p,256,256))return icon.ToBitmap();
         case ".webp":
             if (file.Length > 32 * 1024 * 1024) throw new IOException("WebP больше 32 МБ");
             return DecodeWebP(File.ReadAllBytes(p));
@@ -792,6 +832,7 @@ class Tool : Orbit
             {
                 if ((long)original.Width * original.Height > 32000000)
                     throw new IOException("Слишком большое разрешение");
+                FixOrientation(original);
                 return new Bitmap(original);
             }
         default:

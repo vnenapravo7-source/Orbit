@@ -31,7 +31,10 @@ fn file_limit(file: &str) -> usize {
         _ => 65536,
     }
 }
-const FILES: [&str; 10] = [
+const HOME_LISTS: [&str; 2] = ["home-favorites.txt", "home-hidden.txt"];
+const FILES: [&str; 12] = [
+    HOME_LISTS[0],
+    HOME_LISTS[1],
     presets::CAMERA,
     presets::COOLING,
     "camera.json",
@@ -263,6 +266,9 @@ fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
     })
 }
 fn allowed_fields(file: &str) -> &'static [&'static str] {
+    if HOME_LISTS.contains(&file) {
+        return &["ids"];
+    }
     match file {
         // Never restore permission to start capture, record audio, pass frames
         // to another app, or trigger actions by gesture. No file or device IDs.
@@ -315,7 +321,7 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
         "sphynx-settings.json" => &[
             "X", "Y", "Width", "Alpha", "Paused", "Through", "Keyboard", "Model", "Motion",
         ],
-        "clicker-settings.json" => &["Rate", "Limit", "Seconds", "Hold", "LockFocus"],
+        "clicker-settings.json" => &["Rate", "Limit", "Seconds", "Hold", "LockFocus", "DoubleClick"],
         "cooling-settings.json" => &[
             "Low",
             "Middle",
@@ -327,6 +333,8 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
         ],
         "wall.json" => &[
             "Mode", "Palette", "Size", "Speed", "Fps", "Battery", "Disabled",
+            "Playlist","Interval","Shuffle","DayNight","Clock","Covered","NightMode",
+            "DayStart","NightStart","Tint",
         ],
         "desktop.txt" => &["top", "auto"],
         _ => &[],
@@ -354,6 +362,14 @@ fn valid_curve(v: &Value) -> bool {
 fn valid_field(file: &str, key: &str, v: &Value) -> bool {
     if !allowed_fields(file).contains(&key) {
         return false;
+    }
+    if HOME_LISTS.contains(&file) {
+        return v.as_array().is_some_and(|ids| {
+            ids.len() <= (file_limit(file) + 2) / 66
+                && ids.iter().all(|id| id.as_str().is_some_and(|s|
+                    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                ))
+        });
     }
     let range = match key {
         "Rate" if file == "camera.json" => 0..=1,
@@ -399,7 +415,18 @@ fn valid_field(file: &str, key: &str, v: &Value) -> bool {
         "Motion" | "Animal" => 0..=2,
         "Toy" => 0..=5,
         "Fur" => i32::MIN as i64..=0,
-        "Mode" => 0..=19,
+        "Mode" | "NightMode" => 0..=19,
+        "DayStart" | "NightStart" => 0..=1439,
+        "Tint" => -1..=0xffffff,
+        "Interval" => return matches!(v.as_i64(),Some(0|5|15|30|60|180|720|1440)),
+        "Playlist" => {
+            return v.as_array().is_some_and(|order| {
+                let mut unique=HashSet::new();
+                order.len()<=20 && order.iter().all(|scene| {
+                    scene.as_u64().is_some_and(|id| id<20 && unique.insert(id))
+                })
+            })
+        }
         "Palette" => 0..=7,
         "Size" => 10..=48,
         "Speed" => 10..=300,
@@ -425,6 +452,12 @@ fn check_cooling(values: &Fields) -> Res<()> {
     )
 }
 fn fields(file: &str, data: &[u8]) -> Res<Fields> {
+    if HOME_LISTS.contains(&file) {
+        let text = std::str::from_utf8(data)?.trim_start_matches('\u{feff}');
+        let ids = text.lines().filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_ascii_uppercase())).collect();
+        return Ok(Fields::from([("ids".into(), Value::Array(ids))]));
+    }
     if data.is_empty() {
         return Ok(Fields::new());
     }
@@ -442,6 +475,13 @@ fn fields(file: &str, data: &[u8]) -> Res<Fields> {
     Ok(serde_json::from_str(text)?)
 }
 fn combine(file: &str, old: &[u8], updates: &Fields) -> Res<Vec<u8>> {
+    if HOME_LISTS.contains(&file) {
+        let ids = updates.get("ids").ok_or(INVALID)?;
+        require(updates.len() == 1 && valid_field(file, "ids", ids))?;
+        let lines = ids.as_array().ok_or(INVALID)?.iter().map(|id| id.as_str().ok_or(INVALID))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(lines.join("\r\n").to_ascii_uppercase().into_bytes());
+    }
     if matches!(file, presets::CAMERA | presets::COOLING) {
         return presets::merge(file, old, updates);
     }
@@ -876,6 +916,33 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn home_lists_only_export_local_display_preferences() -> Res<()> {
+        let dir = setup()?;
+        let root=&dir.0;
+        let db=open(root)?;
+        let ids=format!("{}\r\n{}", "A".repeat(64), "0".repeat(64));
+        fs::write(root.join(HOME_LISTS[0]), format!("\u{feff}{ids}\r\n"))?;
+        fs::write(root.join(HOME_LISTS[1]), "")?;
+        fs::write(root.join("home-token.dat"), "private")?;
+        fs::write(root.join("layout-meetings.json"), "private")?;
+        db.execute_batch("INSERT INTO settings VALUES ('background-updates',1),('last-update-check',500)")?;
+        let snapshot=Snapshot::capture(root,&db)?;
+        assert!(!snapshot.settings.contains_key("background-updates"));
+        assert!(!snapshot.settings.contains_key("last-update-check"));
+        assert!(!serde_json::to_string(&snapshot)?.contains("private"));
+        let key=save(root)?;
+        fs::write(root.join(HOME_LISTS[0]), "")?;
+        fs::write(root.join(HOME_LISTS[1]), &ids)?;
+        load(root,&key)?;
+        assert_eq!(fs::read_to_string(root.join(HOME_LISTS[0]))?,ids);
+        assert!(fs::read(root.join(HOME_LISTS[1]))?.is_empty());
+        for invalid in [Value::String("token".into()), serde_json::json!(["unknown"]),
+                         serde_json::json!(["Z".repeat(64)]),serde_json::json!(vec!["A".repeat(64);994])] {
+            assert!(!valid_field(HOME_LISTS[0],"ids",&invalid));
+        }
+        Ok(())
+    }
+    #[test]
     fn quality_and_studio_choices_roundtrip_without_local_capture_permissions() -> Res<()> {
         let dir = setup()?;
         let root = &dir.0;
@@ -1023,7 +1090,9 @@ mod tests {
         fs::write(
             &path,
             serde_json::to_vec(
-                &serde_json::json!({key: {"Mode":19,"Palette":7,"Disabled":true,"Glyphs":"private"}}),
+                &serde_json::json!({key: {"Mode":19,"Palette":7,"Disabled":true,"Glyphs":"private",
+                    "Playlist":[5,0,19],"Interval":180,"DayStart":510,"NightStart":1170,
+                    "NightMode":9,"Tint":16777215,"Shuffle":true,"Covered":false,"Clock":true,"DayNight":true}}),
             )?,
         )?;
         let snapshot = save(root)?;
@@ -1037,6 +1106,23 @@ mod tests {
         assert_eq!(result[key]["Palette"], 7);
         assert_eq!(result[key]["Glyphs"], "local");
         assert_eq!(result[key]["Disabled"], true);
+        assert_eq!(result[key]["Playlist"],serde_json::json!([5,0,19]));
+        assert_eq!(result[key]["Tint"],16777215);
+        assert_eq!(result[key]["Interval"],180);
+        assert_eq!(result[key]["NightStart"],1170);
+        assert_eq!(result[key]["Clock"],true);
+        assert_eq!(result[key]["Covered"],false);
+        for (field, invalid) in [
+            ("Playlist",serde_json::json!([0,5,0])),
+            ("Playlist",serde_json::json!([20])),
+            ("Playlist",serde_json::json!(["0"])),
+            ("Interval",serde_json::json!(61)),
+            ("NightStart",serde_json::json!(1440)),
+            ("Tint",serde_json::json!(16777216)),
+            ("Clock",serde_json::json!(1)),
+        ] {
+            assert!(!valid_field("wall.json",field,&invalid));
+        }
         Ok(())
     }
     #[test]

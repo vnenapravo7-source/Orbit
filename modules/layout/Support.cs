@@ -123,7 +123,7 @@ partial class Tool
     bool busy;
     void Tools()
     {
-        Tab("Windows",142);
+        Tab("Windows",108);
         var code=Entry("Код ошибки",214,80);
         var run=Choose("Пояснить",142,()=>answer.Text=Explain(code.Text),true);
         code.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;run.PerformClick();}};

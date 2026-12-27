@@ -56,6 +56,9 @@ async function run() {
         const read=id=>panel.locator('#'+id).inputValue();
         const command=(name,arg=null)=>page.evaluate(([op,value])=>onPage({origin:location.origin,path:location.pathname},op,value),[name,arg]);
         await panel.locator('#actions:enabled').waitFor({timeout:3000});
+        await panel.locator('[data-page=security].warning').waitFor({timeout:3000});
+        assert.match(await panel.locator('#alerts').textContent(),/списании/);
+        assert.equal(await read('text'),'');
         assert.equal(await panel.evaluate(()=>swap('Ghbdtn? rfr ltkf&')),'Привет, как дела?');
         assert.equal(await panel.evaluate(()=>swap('Привет, как дела?')),'Ghbdtn? rfr ltkf&');
         assert.equal(await panel.evaluate(()=>meetingDate('Завтра в 15:10',new Date(2028,1,28,10))),'2028-02-29T15:10');
@@ -80,6 +83,36 @@ async function run() {
         await click('#save'); await panel.fill('#text','test'); await click('#restore');
         assert.equal(await read('text'),'привет');
         await click('#forget'); await click('#restore'); assert.match(await status(),/Нет сохран/);
+        config.offer=true;
+        await page.locator('#message').selectText();
+        await panel.reload();
+        await panel.waitForFunction(()=>document.querySelector('#text').value==='привет',null,{timeout:3000});
+        await panel.selectOption('#language','de');
+        await panel.waitForFunction(()=>sessionStorage.getItem('session.lang@https://forms.example')==='"de"');
+        await panel.reload();
+        await panel.waitForFunction(()=>document.querySelector('#text').value==='привет');
+        assert.equal(await read('language'),'de');
+        await panel.evaluate(()=>{
+            window.Translator={availability:async()=>'downloadable',create:async({monitor,sourceLanguage,targetLanguage})=>{
+                const events=new EventTarget();
+                monitor(events);
+                events.dispatchEvent(Object.assign(new Event('downloadprogress'),{loaded:0.35}));
+                window.progress=document.getElementById('status').textContent;
+                return {translate:async input=>sourceLanguage+'-'+targetLanguage+' '+input,destroy(){window.cleaned=true;}};
+            }};
+        });
+        await click('#foreign');
+        assert.equal(await read('text'),'ru-de привет');
+        assert.equal(await page.inputValue('#message'),'привет');
+        assert(await panel.evaluate(()=>window.cleaned && window.progress.includes('35%')));
+        await click('#undo');
+        await page.locator('#password').focus();
+        await page.locator('#password').selectText();
+        await panel.reload();
+        await panel.locator('[data-page=security].warning').waitFor({timeout:3000});
+        assert.equal(await read('text'),'');
+        await page.locator('#message').selectText();
+        await click('#read');
         await tab('security'); await click('#audit');
         const info=await panel.locator('#alerts').textContent();
         for(const term of ['350','другом сайте','невидимых','согласий','пробный период','списании']) assert(info.includes(term),info);
@@ -107,13 +140,21 @@ async function run() {
         }
         config.forms=false;
         await tab('forms');await click('#fill');assert.match(await status(),/отключена/);
+        config.audit=false;
+        config.offer=false;
+        await panel.reload();
+        await panel.locator('#actions:enabled').waitFor();
+        await tab('security');
+        assert(!await panel.locator('#audit').isVisible());
+        assert(await panel.locator('#method').isVisible());
+        assert.equal(await read('text'),'');
         config.mode=0;
         await panel.reload(); await panel.locator('#actions:disabled').waitFor({state:'attached'});
         assert(!await panel.locator('#read').isVisible());
         await page.evaluate(()=>history.pushState(null,'','/other'));
         assert((await page.evaluate(()=>onPage({origin:location.origin,path:'/create'},'read'))).error);
         assert.deepEqual(errors,[]);
-        console.log('OK · isolated Chromium · 4 panels × 2 themes, session, privacy, form recovery, audit, calendar and layout');
+        console.log('OK · isolated Chromium · 4 panels × 2 themes, opt-in selection, session language, mock Translator, privacy, form recovery, audit, calendar and layout');
     } finally {await browser.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

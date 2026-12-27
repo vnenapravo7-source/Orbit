@@ -11,7 +11,9 @@ export component ChargeWindow inherits Window {
     in property<bool> night;
     in property<float> factor:1;
     in property<[Meter]> meters;
-    preferred-width:max(1,root.meters.length) * 67px * factor;
+    in property<int> last-start;
+    private property<length> pager:root.last-start>0 ? 19 * root.u : 0px;
+    preferred-width:(max(1,root.meters.length) * 67px + (root.last-start>0 ? 19px : 0px)) * factor;
     preferred-height:26px * factor;
     private property<length> u:root.height / 26;
     private property<color> ink:night ? #f3f5f6 : #232428;
@@ -30,7 +32,7 @@ export component ChargeWindow inherits Window {
         }
         for m[i] in root.meters:Rectangle {
             x:i * self.width;
-            width:parent.width / max(1,root.meters.length);
+            width:(parent.width - root.pager) / max(1,root.meters.length);
             height:parent.height;
             accessible-role:text;
             accessible-label:m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
@@ -54,6 +56,8 @@ export component ChargeWindow inherits Window {
             }
         }
         TouchArea {
+            x:0;
+            width:parent.width - root.pager;
             mouse-cursor:grab;
             pointer-event(event)=>{
                 if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.drag(0);}
@@ -66,6 +70,26 @@ export component ChargeWindow inherits Window {
             scroll-event(event)=>{
                 if event.delta-y!=0px {root.cycle(event.delta-y>0px ? -1 : 1);return accept;}
                 return reject;
+            }
+        }
+        if root.last-start>0:Rectangle {
+            width:root.pager;x:parent.width - self.width;
+            accessible-role:button;
+            accessible-label:"Следующее устройство";
+            accessible-action-default=>{root.cycle(1);}
+            Rectangle{x:0;width:1px;height:root.u * 14;background:root.outline.with-alpha(0.3);}
+            Text {
+                text:"›";font-size:17 * root.u;
+                color:next.has-hover ? #ed6937 : root.ink;
+                horizontal-alignment:center;vertical-alignment:center;
+            }
+            next:=TouchArea {
+                mouse-cursor:pointer;
+                clicked=>{root.cycle(1);}
+                scroll-event(event)=>{
+                    if event.delta-y!=0px {root.cycle(event.delta-y>0px ? -1 : 1);return accept;}
+                    return reject;
+                }
             }
         }
     }

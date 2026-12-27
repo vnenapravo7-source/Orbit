@@ -199,9 +199,53 @@ static unsafe class ResizeTests
             }
         Check(buffer.SequenceEqual(original),"padded input write");
     }
+    static void Preview()
+    {
+        var size=new Size(96,72);
+        var box=new Rectangle(16,12,64,48);
+        using(var render=new PreviewRaster())
+        using(var image=new Bitmap(192,144))
+        using(var reference=new Bitmap(64,48))
+        {
+            using(var g=Graphics.FromImage(image))
+            {
+                g.Clear(Color.FromArgb(0,255,255,255));
+                for(int x=0;x<192;x+=3)g.FillRectangle(Brushes.Blue,x,0,1,144);
+            }
+            using(var g=Graphics.FromImage(reference))g.Clear(Color.Red);
+            var sample=render.Render(size,box,Color.Lime,image,reference,32);
+            Check(sample.GetPixel(0,0).ToArgb()==Color.Lime.ToArgb(),"preview corner");
+            Check(sample.GetPixel(16,36).ToArgb()==Color.Red.ToArgb() &&
+                sample.GetPixel(47,36).ToArgb()==Color.Red.ToArgb(),"original on left");
+            var blue=sample.GetPixel(48,36);
+            Check(blue.R==0 && blue.G==0 && Math.Abs(blue.B-85)<=1 && blue.A==255,"anti-aliasing and alpha");
+            Check(sample.GetPixel(80,34).ToArgb()==Color.Black.ToArgb(),"right bar");
+            using(var g=Graphics.FromImage(image))
+            {
+                g.Clear(Color.FromArgb(127,0,255,0));
+                g.FillRectangle(Brushes.Blue,96,0,96,144);
+            }
+            var next=render.Render(size,box,Color.Gray,image,null,32);
+            Check(Object.ReferenceEquals(sample,next) && next.GetPixel(20,25).G==127 &&
+                next.GetPixel(20,25).R==0,"reuse and clear old comparison");
+            foreach(int z in new[]{2,4})
+            {
+                var zoom=render.Render(size,box,Color.Gray,image,null,0,z,0,0);
+                Check(zoom.GetPixel(79,24).G==127,"pan left "+z);
+                zoom=render.Render(size,box,Color.Gray,image,null,0,z,1,1);
+                Check(zoom.GetPixel(16,53).B==255,"pan right "+z);
+            }
+            var smaller=new Size(64,48);
+            var fit=render.Render(smaller,new Rectangle(Point.Empty,smaller),Color.Gray,reference,null,0);
+            Check(fit.Size==smaller && fit.GetPixel(22,22).ToArgb()==Color.Red.ToArgb(),"window resize");
+            Check(image.GetPixel(48,18).A==127 && image.Width==192,"preview must never change shot pixels");
+            try{render.Render(size,new Rectangle(-1,0,5,4),Color.Black,image,null,0);Check(false,"invalid clip");}
+            catch(ArgumentOutOfRangeException){}
+        }
+    }
     [STAThread] static void Main(string[] args)
     {
-        Accuracy();
+        Accuracy();Preview();
         if(args.Contains("--bench"))
         {
             Bench(1280,720,2560,1440,0);

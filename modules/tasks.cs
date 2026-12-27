@@ -25,6 +25,7 @@ class Tool : MonitorWorkspace
     readonly Chart graph = new Chart { Dock = DockStyle.Bottom, Height = 58 };
     readonly Queue<float> samples = new Queue<float>();
     readonly Dictionary<int, List<string>> ports = new Dictionary<int, List<string>>();
+    readonly Dictionary<int, int> omitted = new Dictionary<int, int>();
     Dictionary<int, Row> rows = new Dictionary<int, Row>();
     DateTime last = DateTime.UtcNow;
     int sort = 1;
@@ -32,6 +33,11 @@ class Tool : MonitorWorkspace
     DateTime gpuRetry, gpuStarted;
     bool ascending,lookingForFile;
     Dictionary<int,long> owners;
+    readonly Label ownerHint = new Label { Dock=DockStyle.Top, Height=31, AutoEllipsis=true, UseMnemonic=false,
+        TextAlign=ContentAlignment.MiddleLeft,Visible=false };
+    string selectedFile;
+    int ownerVersion,ownPid,ownSession;
+    MediaButton files,closeWindow;
     bool paused;
     Task pending;
     int tickVersion;
@@ -60,7 +66,7 @@ class Tool : MonitorWorkspace
                 memory>0?memory.ToString("N0"):"—",Group?"—":id.ToString(),threads>0?threads.ToString():"—",
                 TotalIo<0?"—":TotalIo>0 && TotalIo<.01?"<0,01":TotalIo.ToString("F2"),endpoints};
         }
-        internal string name, endpoints;
+        internal string name, endpoints, networkNote;
         internal double elapsed, cpu = -1, gpu = -1;
         internal long start, memory;
         internal object Key(int col)
@@ -252,6 +258,7 @@ class Tool : MonitorWorkspace
     }
     protected override void StartModule()
     {
+        using(var current=Process.GetCurrentProcess()) { ownPid=current.Id; ownSession=current.SessionId; }
         restrictions=new LaunchRules(Root);
         Hotkey(Keys.T,Open);
         Text="sTools · Процессы    ·    "+HotkeyLabel(Keys.T);
@@ -267,13 +274,13 @@ class Tool : MonitorWorkspace
             var row=view.SelectedItem;
             details.Enabled=row!=null;
             details.Text=row!=null && row.Group?(row.expanded?"Свернуть":"Раскрыть"):"Сведения";
-            foreach(var b in selectedActions)b.Enabled=row!=null && !row.Group;
+            foreach(var b in selectedActions)b.Enabled=Actionable(row,b==closeWindow,ownPid);
         };
         view.DoubleClick+=delegate { try { Details(); } catch(Exception e) { Warn(e.Message); } };
         KeyPreview=true;
         KeyDown+=(s,e)=> {
             if(e.Control && e.KeyCode==Keys.F) { filter.Focus(); filter.SelectAll(); e.SuppressKeyPress=true; }
-            if(e.KeyCode==Keys.F5) { RefreshRows(); e.SuppressKeyPress=true; }
+            if(e.KeyCode==Keys.F5) { if(selectedFile!=null)FindOwners(selectedFile); else RefreshRows(); e.SuppressKeyPress=true; }
         };
         var top=MediaStyle.Row();
         layout.SelectedIndexChanged+=delegate { view.ToStart();Render(); };
@@ -286,13 +293,17 @@ class Tool : MonitorWorkspace
             if(!paused) RefreshRows();
         };
         scope.SelectedIndexChanged+=delegate { view.ToStart(); Render(); };
+        files=Command("Кто открыл файл?",182,delegate {
+            if(selectedFile!=null)FindOwners(selectedFile); else FindFile();
+        });
+        closeWindow=SelectedAction("Закрыть окно",152,CloseWindow);
         top.Controls.AddRange(new Control[]{search,scope,layout,pause,
-            Command("Сброс",87,delegate { owners=null; scope.SelectedIndex=0; filter.Clear(); view.ToStart(); Render(); }),
+            Command("Сброс",87,delegate { SetOwners(null,null,""); scope.SelectedIndex=0; filter.Clear(); view.ToStart(); Render(); }),
             Command("CSV",70,delegate { view.Export(this,"processes"); }),Connect("tasks"),
             details,SelectedAction("Папка",86,ShowFolder),
-            SelectedAction("История",98,History),Command("Кто открыл файл?",182,FindFile),
+            SelectedAction("История",98,History),files,
             Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
-            Command("Ограничения",148,ManageRules),SelectedAction("Закрыть окно",152,CloseWindow)});
+            Command("Ограничения",148,ManageRules),closeWindow});
         AllowDrop=true;
         DragEnter+=(s,e)=>{e.Effect=DropFile(e.Data)==null?DragDropEffects.None:DragDropEffects.Copy;};
         DragDrop+=(s,e)=>{string file=DropFile(e.Data);if(file!=null)FindOwners(file);};
@@ -313,6 +324,8 @@ class Tool : MonitorWorkspace
         Controls.Add(view);
         Controls.Add(graph);
         Controls.Add(status);
+        ownerHint.ForeColor=MediaStyle.Sub;
+        Controls.Add(ownerHint);
         Controls.Add(top);
         filter.TextChanged+=delegate { view.ToStart(); Render(); };
         Every(2000,delegate { if(Visible && !paused && (!ContainsFocus || (ModifierKeys&Keys.Control)==0))RefreshRows(); });
@@ -321,12 +334,28 @@ class Tool : MonitorWorkspace
     }
     protected override void ReceiveProcess(int pid,long started)
     {
-        owners=new Dictionary<int,long>{{pid,started}};
+        SetOwners(new Dictionary<int,long>{{pid,started}},null,"PID "+pid+"   ·   выбран один запуск. «Сброс» покажет все процессы.");
         scope.SelectedIndex=0;
         filter.Clear();
         view.ToStart();
         Render();
         Open();
+    }
+    void SetOwners(Dictionary<int,long> targets,string file,string hint)
+    {
+        ownerVersion++;
+        owners=targets;
+        selectedFile=file;
+        ownerHint.Text=hint;
+        ownerHint.Visible=targets!=null;
+        files.Text=file==null?"Кто открыл файл?":"Проверить ещё";
+    }
+    static string OwnerTitle(string path,DateTime sampled)
+    {
+        var name=new System.Globalization.StringInfo(Path.GetFileName(path));
+        int length=name.LengthInTextElements;
+        string title=length<=24?name.String:name.SubstringByTextElements(0,14)+"…"+name.SubstringByTextElements(length-9);
+        return "Снимок "+sampled.ToString("HH:mm:ss")+"   ·   "+title+"   ·   F5 обновить   ·   «Сброс» для всех";
     }
     protected override void Open()
     {
@@ -405,7 +434,9 @@ class Tool : MonitorWorkspace
         {
             summary.Text=version+"\r\nЦП  "+Sample.Format(row.cpu,0)+"    ·    GPU  "+Sample.Format(row.gpu,1)+
                 "    ·    ОЗУ  "+Sample.Format(row.memory>0?row.memory:-1,2)+"    ·    Потоки  "+(row.threads>0?row.threads.ToString():"—");
-            string addresses=String.IsNullOrWhiteSpace(row.endpoints)?"Нет доступных соединений.":row.endpoints.Replace(", ","\r\n");
+            string addresses=String.IsNullOrWhiteSpace(row.endpoints)?"":row.endpoints.Replace(", ","\r\n");
+            if(!String.IsNullOrWhiteSpace(row.networkNote))addresses=row.networkNote.Trim()+"\r\n"+addresses;
+            if(addresses.Length==0)addresses="Нет доступных соединений.";
             if(ports.Text!=addresses)ports.Text=addresses;
             chart=row.samples==null?new Sample[0]:row.samples.ToArray();
             DrawReading();
@@ -532,19 +563,25 @@ class Tool : MonitorWorkspace
     }
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool IsProcessCritical(IntPtr handle, out bool critical);
+    static readonly HashSet<string> systemWindows=new HashSet<string>(new[] {
+        "explorer", "winlogon", "csrss", "dwm", "lsass", "services", "smss", "wininit", "sihost",
+        "shellExperienceHost", "startMenuExperienceHost" },StringComparer.OrdinalIgnoreCase);
+    static bool Actionable(Row row,bool close,int ownPid)
+    {
+        if(row==null || row.Group || row.start<=0 || row.id<=0)return false;
+        return !close || row.window && row.id>4 && row.id!=ownPid && !systemWindows.Contains(row.name);
+    }
     void CloseWindow()
     {
         var row = Selected();
-        if (row == null || row.start == 0 || row.id <= 4 || row.id == Process.GetCurrentProcess().Id ||
-            new[] { "explorer", "winlogon", "csrss", "dwm", "lsass", "services", "smss", "wininit", "sihost",
-                    "shellExperienceHost", "startMenuExperienceHost" }.Contains(row.name, StringComparer.OrdinalIgnoreCase))
+        if (!Actionable(row,true,ownPid))
         { Warn("Выберите обычное приложение с доступным временем запуска."); return; }
         if(!Ask("Закрыть окно","Отправить запрос на закрытие "+row.name+" (PID "+row.id+
             ")? Приложение сможет предложить сохранить изменения. Принудительное завершение отключено.","Запросить закрытие")) return;
         using (var p = Process.GetProcessById(row.id))
         {
             bool critical;
-            if (p.StartTime.ToFileTimeUtc() != row.start || p.SessionId != Process.GetCurrentProcess().SessionId ||
+            if (p.StartTime.ToFileTimeUtc() != row.start || p.SessionId != ownSession ||
                 !IsProcessCritical(p.Handle, out critical) || critical || p.HasExited)
                 throw new InvalidOperationException("Безопасность закрытия не подтверждена.");
             if (!p.CloseMainWindow()) Warn("Нет доступного окна. Принудительное завершение отключено.");
@@ -561,12 +598,12 @@ class Tool : MonitorWorkspace
         DateTime now = DateTime.UtcNow;
         double delta=(now-last).TotalSeconds;
         var current = new Dictionary<int, Row>();
-        string warning = "";
         ports.Clear();
-        try { foreach (int family in new[] { 2, 23 }) { ReadPorts(family, true); ReadPorts(family, false); } }
-        catch (Win32Exception e) { warning = "   Сеть · " + e.Message; }
+        omitted.Clear();
+        string warning=PortTables(ReadPorts);
         var parents=Parents();
         var visible=WindowOwners();
+        long sampledAt=now.ToFileTimeUtc();
         foreach (var p in Process.GetProcesses())
             using (p)
             {
@@ -574,12 +611,21 @@ class Tool : MonitorWorkspace
                 {
                     if (p.Id == 0) continue;
                     var row=new Row { id=p.Id,name=p.ProcessName,window=visible.Contains(p.Id),
-                        endpoints=ports.ContainsKey(p.Id)?String.Join(", ",ports[p.Id]):"" };
+                        endpoints=PortText(p.Id),networkNote=warning };
                     current[p.Id]=row;
                     parents.TryGetValue(p.Id,out row.parent);
                     Row prior;
                     rows.TryGetValue(row.id,out prior);
                     if(!ReadUsage(row,prior))row.elapsed=-1;
+                    if(row.start>sampledAt)
+                    {
+                        // This PID was created after the networking/window
+                        // snapshots. Do not copy its predecessor's data.
+                        row.endpoints="";
+                        row.networkNote="Адреса появятся после следующего замера.";
+                        row.parent=0;
+                        row.window=false;
+                    }
                     row.memory=p.WorkingSet64>>20;
                     row.threads=p.Threads.Count;
                 }
@@ -694,7 +740,8 @@ class Tool : MonitorWorkspace
         var ordered = ascending ? rows.Values.OrderBy(r => r.Key(sort)) : rows.Values.OrderByDescending(r => r.Key(sort));
         var filtered=ordered.Where(r=>Include(scope.SelectedIndex,r) && (owners == null || owners.ContainsKey(r.id) && owners[r.id]==r.start) &&
             (r.name + " " + r.id + " " + r.endpoints).IndexOf(filter.Text, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
-        string empty=owners!=null?"Процесс завершён или файл закрыт. Нажмите «Сброс».":"Ничего не найдено.";
+        string empty=selectedFile!=null?"В выборке нет доступных процессов. F5 проверит файл ещё раз.":
+            owners!=null?"Выбранный процесс сейчас недоступен. Нажмите «Сброс».":"Ничего не найдено.";
         if(layout.SelectedIndex==2)
         {
             expanded.IntersectWith(rows.Values.Select(row=>row.key));
@@ -750,32 +797,76 @@ class Tool : MonitorWorkspace
         var address = new byte[length];
         Buffer.BlockCopy(data, offset, address, 0, length);
         int port = offset + (ipv6 ? 20 : 4);
-        return (ipv6 ? "[" + new IPAddress(address) + "]" : new IPAddress(address).ToString()) + ":" +
+        return (ipv6 ? "[" + new IPAddress(address,BitConverter.ToUInt32(data,offset+16)) + "]" : new IPAddress(address).ToString()) + ":" +
                (data[port] * 256 + data[port + 1]);
+    }
+    static string PortTables(Action<int,bool> query)
+    {
+        var failed=new List<string>();
+        foreach (int family in new[]{2,23})
+        foreach(bool tcp in new[]{true,false})
+        {
+            try { query(family,tcp); }
+            catch(Win32Exception e)
+            {
+                failed.Add((tcp?"TCP":"UDP")+(family==2?"/IPv4":"/IPv6")+" ("+e.NativeErrorCode+")");
+            }
+        }
+        return failed.Count==0?"":"   ·   Нет данных "+String.Join(", ",failed);
+    }
+    void AddPort(int pid,string text)
+    {
+        if(pid<=0)return;
+        List<string> byProcess;
+        if(!ports.TryGetValue(pid,out byProcess))ports[pid]=byProcess=new List<string>();
+        if(byProcess.Count<512)byProcess.Add(text);
+        else
+        {
+            int count;
+            omitted.TryGetValue(pid,out count);
+            omitted[pid]=count+1;
+        }
+    }
+    string PortText(int pid)
+    {
+        List<string> values;
+        if(!ports.TryGetValue(pid,out values))return "";
+        int extra;
+        return String.Join(", ",values)+(omitted.TryGetValue(pid,out extra)?", ещё "+extra:"");
+    }
+    static void ParsePorts(byte[] buffer,int size,bool tcp,bool v6,Action<int,string> add)
+    {
+        int stride=tcp ? (v6 ? 56 : 24) : (v6 ? 28 : 12);
+        if(buffer==null || size<4 || size>buffer.Length)throw new Win32Exception(13);
+        int count=BitConverter.ToInt32(buffer,0);
+        if(count<0 || count>(size-4)/stride)throw new Win32Exception(13);
+        for(int i=0,offset=4;i<count;i++,offset+=stride)
+        {
+            int pid=BitConverter.ToInt32(buffer,offset+stride-4);
+            int local=offset+(tcp&&!v6?4:0);
+            string value=(tcp?"TCP ":"UDP ")+Endpoint(buffer,local,v6);
+            if(tcp && BitConverter.ToInt32(buffer,offset+(v6?48:0))!=2)
+                value+=" → "+Endpoint(buffer,local+(v6?24:8),v6);
+            add(pid,value);
+        }
     }
     void ReadPorts(int family, bool tcp)
     {
         int size = 0;
         byte[] buffer = null;
         bool v6 = family == 23;
-        int stride = tcp ? (v6 ? 56 : 24) : (v6 ? 28 : 12);
         for (int attempt = 0; attempt < 4; attempt++)
         {
             int code = tcp ? GetExtendedTcpTable(buffer, ref size, false, family, 5, 0)
                            : GetExtendedUdpTable(buffer, ref size, false, family, 1, 0);
-            if (code == 122) { buffer = new byte[size]; continue; }
-            if (code != 0) throw new Win32Exception(code);
-            int count = BitConverter.ToInt32(buffer, 0);
-            for (int i = 0, offset = 4; i < count; i++, offset += stride)
+            if(code==122)
             {
-                int pid = BitConverter.ToInt32(buffer, offset + stride - 4);
-                int local = offset + (tcp && !v6 ? 4 : 0);
-                string value = (tcp ? "TCP " : "UDP ") + Endpoint(buffer, local, v6);
-                if (tcp && BitConverter.ToInt32(buffer, offset + (v6 ? 48 : 0)) != 2)
-                    value += " → " + Endpoint(buffer, local + (v6 ? 24 : 8), v6);
-                if (!ports.ContainsKey(pid)) ports[pid] = new List<string>();
-                ports[pid].Add(value);
+                if(size<4 || size>16*1024*1024)throw new Win32Exception(122);
+                buffer=new byte[size];
+                continue;
             }
+            if (code != 0) throw new Win32Exception(code);
+            ParsePorts(buffer,size,tcp,v6,AddPort);
             return;
         }
         throw new Win32Exception(122);
@@ -812,6 +903,7 @@ class Tool : MonitorWorkspace
                 code = RmGetList(session, out needed, ref count, holders, out reasons);
                 if (code == 0) return holders == null ? new Holder[0] : holders.Take((int)count).ToArray();
                 if (code != 234) break;
+                if(needed==0 || needed>32768)throw new Win32Exception(122);
                 count = needed;
                 holders = new Holder[count];
             }
@@ -836,28 +928,33 @@ class Tool : MonitorWorkspace
     {
         if(lookingForFile)return;
         lookingForFile=true;
+        files.Enabled=false;
+        int request=++ownerVersion;
         try
         {
-            if(path.StartsWith(@"\\",StringComparison.Ordinal) || !Path.IsPathRooted(path) ||
-                new DriveInfo(Path.GetPathRoot(path)).DriveType==DriveType.Network || !File.Exists(path))
-                throw new IOException("Выберите один локальный файл.");
-            var holders=await Task.Run(()=>Holders(path));
-            if(closing || IsDisposed)return;
+            var holders=await Task.Run(delegate {
+                if(path.StartsWith(@"\\",StringComparison.Ordinal) || !Path.IsPathRooted(path) ||
+                    new DriveInfo(Path.GetPathRoot(path)).DriveType==DriveType.Network || !File.Exists(path))
+                    throw new IOException("Выберите один локальный файл.");
+                return Holders(path);
+            });
+            if(closing || IsDisposed || request!=ownerVersion)return;
+            var sampled=DateTime.Now;
             await UpdateRows();
-            if(closing || IsDisposed)return;
-            owners=new Dictionary<int,long>();
+            if(closing || IsDisposed || request!=ownerVersion)return;
+            var targets=new Dictionary<int,long>();
             foreach(var h in holders)
             {
                 long start=((long)h.start.dwHighDateTime<<32)|(uint)h.start.dwLowDateTime;
-                if(rows.ContainsKey(h.pid) && rows[h.pid].start==start && start>0)owners[h.pid]=start;
+                if(rows.ContainsKey(h.pid) && rows[h.pid].start==start && start>0)targets[h.pid]=start;
             }
+            SetOwners(targets,path,OwnerTitle(path,sampled));
             scope.SelectedIndex=0;
             filter.Clear();
             view.ToStart();
             Render();
-            if(owners.Count==0)Warn("Restart Manager не обнаружил доступных процессов.");
         }
-        catch(Exception e) { if(!closing && !IsDisposed)Warn(e.Message); }
-        finally { lookingForFile=false; }
+        catch(Exception e) { if(!closing && !IsDisposed && request==ownerVersion)Warn(e.Message); }
+        finally { lookingForFile=false; if(!closing && !IsDisposed)files.Enabled=true; }
     }
 }

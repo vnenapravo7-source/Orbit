@@ -104,7 +104,8 @@ sealed unsafe class NativeInference : IDisposable
                 {
                     dml=Open(Path.Combine(Environment.SystemDirectory,"DirectML.dll"));
                     Check(Slot<ValueFn>(17)(opt)); // DisableMemPattern
-                    Check(Method<SetIntFn>(GetProcAddress(lib,"OrtSessionOptionsAppendExecutionProvider_DML"))(opt,0));
+                    using(var adapter=new CameraAdapter())
+                        Check(Method<SetIntFn>(GetProcAddress(lib,"OrtSessionOptionsAppendExecutionProvider_DML"))(opt,adapter.Index));
                 }
                 using(var f=model.Verified(folder))
                     Check(Slot<SessionFn>(7)(env,f.Name,opt,out session));

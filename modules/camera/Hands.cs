@@ -131,6 +131,19 @@ sealed class GestureStream
             var allowed=hidden?enabled&(HandActions.Palm|HandActions.Fist|HandActions.Shush):enabled;
             var fired=latch.Observe(pose,hand,detected,allowed,stamp);
             var what=fired!=Pose.None?fired:latch.Current;
+            if(what==Pose.None && detected && !hand.WeakProposal && hand.Confidence>.78f &&
+                !GestureLatch.Raised(pose,hand.Upright) && hand.Upright>=-1)
+            {
+                bool open=pose==Pose.Palm && (allowed&(HandActions.Palm|HandActions.Wave))!=0;
+                bool sign=(pose==Pose.Victory && (allowed&HandActions.Victory)!=0) ||
+                    (pose==Pose.Horns && (allowed&HandActions.Horns)!=0);
+                if(open || sign)
+                {
+                    Show(open && (allowed&HandActions.Palm)==0?Pose.Wave:pose,0,hand.Confidence,false,now,
+                        "Поверните кисть пальцами вверх");
+                    return;
+                }
+            }
             string text="";
             switch(what)
             {

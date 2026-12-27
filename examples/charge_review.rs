@@ -53,6 +53,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Item("test:pad".into(), "Геймпад".into(), 70, false),
     ];
     charge::names(&db, &mut list);
+    // A missed poll may keep one labelled reading, but it must never
+    // trigger a battery alert or survive a confirmed empty scan.
+    let stale = charge::recover(Err("timeout".into()), Some(&list))?;
+    assert_eq!(stale.len(), list.len());
+    assert!(stale.iter().all(|d| d.2 == -1 && !d.3));
+    assert!(charge::recover(Ok(Vec::new()), Some(&stale))?.is_empty());
     let widget = charge::Widget::new(&db, || {})?;
     widget.update(&db, &list);
     assert!(widget.toggle(&db)?);

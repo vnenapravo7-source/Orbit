@@ -154,10 +154,50 @@ sealed class StudioOverlay : Form
         }
     }
 
-    readonly ToolTip hint=new ToolTip();
+    sealed class Statistics : Label
+    {
+        const TextFormatFlags DrawFlags=TextFormatFlags.NoPadding|TextFormatFlags.WordBreak|
+            TextFormatFlags.NoPrefix|TextFormatFlags.TextBoxControl;
+        public Statistics()
+        {
+            AutoSize=false;Visible=false;UseMnemonic=false;Cursor=Cursors.Hand;
+            AccessibleName="Показатели экрана и камеры";ForeColor=MediaStyle.Sub;
+            DoubleBuffered=true;
+        }
+        // GDI+ Label and GDI TextRenderer wrap differently under some Windows
+        // layouts. Use one line breaker to size and paint the protected area.
+        internal int HeightFor(int width)
+        {
+            int height=0;
+            foreach(string line in Text.Split('\n'))
+                height+=Measure(line.TrimEnd('\r'),width);
+            return height;
+        }
+        int Measure(string line,int width)
+        {
+            return Math.Max(Font.Height,TextRenderer.MeasureText(line,Font,new Size(Math.Max(1,width),8192),DrawFlags).Height)+2;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int y=0;
+            foreach(string part in Text.Split('\n'))
+            {
+                string line=part.TrimEnd('\r');
+                int height=Measure(line,Width);
+                TextRenderer.DrawText(e.Graphics,line,Font,new Rectangle(0,y,Width,height),ForeColor,DrawFlags);
+                y+=height;
+            }
+        }
+    }
+
     readonly Key mic,speaker,pause,stop;
     readonly Label clock=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
-    readonly Label speed=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
+    readonly Label speed=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.Hand,
+        AccessibleName="Показатели записи",AccessibleRole=AccessibleRole.PushButton,UseMnemonic=false};
+    readonly Statistics facts=new Statistics();
+    string label="Запуск…";
+    bool expanded;
+    Key hovered;
     readonly int nominal;
     uint windowDpi=96;
     public readonly MediaView Camera;
@@ -182,23 +222,35 @@ sealed class StudioOverlay : Form
         speed.Bounds=new Rectangle(x,29,75,18);speed.ForeColor=MediaStyle.Sub;
         speed.Font=new Font("Segoe UI",11,GraphicsUnit.Pixel);
         clock.Text="00:00:00";speed.Text="Запуск…";
-        clock.MouseDown+=Drag;speed.MouseDown+=Drag;MouseDown+=Drag;
-        Controls.AddRange(new Control[]{clock,speed});
+        clock.MouseDown+=Drag;MouseDown+=Drag;
+        speed.Click+=delegate{ShowDetails(!expanded);};
+        speed.Paint+=delegate(object src,PaintEventArgs paint){
+            if(hovered!=null)return;
+            int r=Math.Max(2,speed.Height/6),center=speed.Width-2*r,y=speed.Height/2;
+            int dy=expanded?-r:r;
+            using(var pen=new Pen(speed.ForeColor,Math.Max(1.2f,speed.Height/14f)))
+            {
+                paint.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                paint.Graphics.DrawLines(pen,new[]{new Point(center-r,y-dy/2),new Point(center,y+dy/2),new Point(center+r,y-dy/2)});
+            }
+        };
+        facts.Click+=delegate{ShowDetails(false);};
+        Controls.AddRange(new Control[]{clock,speed,facts});
         x+=75;
         if (audio)
         {
             mic=new Key(0,"Выключить микрофон",mute){Location=new Point(x,12)};
             Controls.Add(mic);
-            hint.SetToolTip(mic,mic.AccessibleName);x+=38;
+            Hover(mic);x+=38;
         }
         if(windows!=null)
         {
             speaker=new Key(3,"Заглушить звук Windows в записи",windows){Location=new Point(x,12)};
-            Controls.Add(speaker);hint.SetToolTip(speaker,speaker.AccessibleName);x+=38;
+            Controls.Add(speaker);Hover(speaker);x+=38;
         }
         pause=new Key(1,"Пауза",toggle){Location=new Point(x,12)};
         stop=new Key(2,"Остановить запись",end){Location=new Point(x+38,12)};
-        hint.SetToolTip(pause,pause.AccessibleName);hint.SetToolTip(stop,stop.AccessibleName);
+        Hover(pause);Hover(stop);
         Controls.AddRange(new Control[]{pause,stop});
         nominal=x+82;
         ClientSize=new Size(nominal,58);
@@ -207,9 +259,38 @@ sealed class StudioOverlay : Form
         Resize+=delegate{Round();};
         Round();
     }
+    // ToolTip creates its own native window. Render hints and statistics in
+    // the same protected HWND as the overlay so no popup enters the video.
+    void Hover(Key button)
+    {
+        button.MouseEnter+=delegate{hovered=button;SpeedLabel();};
+        button.MouseLeave+=delegate{hovered=null;SpeedLabel();};
+    }
+    void SpeedLabel()
+    {
+        string value=hovered==null ? label : hovered==mic ? "Микрофон" : hovered==speaker ? "Звук ПК" :
+            hovered==stop ? "Стоп" : pause.Active ? "Продолжить" : "Пауза";
+        if(speed.Text!=value)speed.Text=value;
+    }
+    internal void ShowDetails(bool value)
+    {
+        expanded=value;
+        var working=Screen.FromControl(this).WorkingArea;
+        int width=(int)((value?Math.Max(512,nominal):nominal)*windowDpi/96);
+        if(value)width=Math.Min(working.Width,width);
+        int baseHeight=(int)(58*windowDpi/96),margin=(int)(12*windowDpi/96);
+        int room=Math.Max(1,width-2*margin);
+        int height=value?Math.Min(working.Height,baseHeight+Math.Max(2*Font.Height,facts.HeightFor(room))+margin):baseHeight;
+        facts.Visible=value;
+        ClientSize=new Size(width,height);
+        if(value)facts.Bounds=new Rectangle(margin,baseHeight,room,height-baseHeight-margin);
+        Location=Fit(working,Size,Location);
+        speed.Invalidate();
+        Round();
+    }
     void Round()
     {
-        MediaStyle.ShapeWindow(this,Math.Max(12,Height/3));
+        MediaStyle.ShapeWindow(this,Math.Max(12,(int)(19*windowDpi/96)));
     }
     void ResizeDpi(uint dpi)
     {
@@ -219,6 +300,7 @@ sealed class StudioOverlay : Form
         Scale(new SizeF(s,s));
         Font=new Font("Segoe UI",13*dpi/96f,GraphicsUnit.Pixel);
         speed.Font=new Font("Segoe UI",11*dpi/96f,GraphicsUnit.Pixel);
+        if(expanded)ShowDetails(true);
         Round();
     }
     internal static Point Fit(Rectangle working,Size size,Point anchor)
@@ -257,38 +339,36 @@ sealed class StudioOverlay : Form
         ReleaseCapture();
         SendMessage(form.Handle,0x112,(IntPtr)0xF012,IntPtr.Zero);
     }
-    public void SetStats(string elapsed,string frames,bool paused,bool muted,string details,bool silent=false)
+    public void SetStats(string elapsed,string frames,bool paused,bool muted,string details,bool silent=false,bool busy=false)
     {
         if (elapsed!=clock.Text) clock.Text=elapsed;
-        string label=paused?"Пауза":frames;
-        if (speed.Text!=label) speed.Text=label;
-        if(hint.GetToolTip(speed)!=details) hint.SetToolTip(speed,details);
+        label=paused?"Пауза":frames;
+        speed.ForeColor=busy || expanded ? MediaStyle.Accent : MediaStyle.Sub;
+        if(facts.Text!=details)
+        {
+            facts.Text=details;
+            speed.AccessibleDescription=details;
+            if(expanded)ShowDetails(true);
+        }
         if(pause.Active!=paused)
         {
             pause.Active=paused;
             pause.AccessibleName=paused?"Продолжить":"Пауза";
-            hint.SetToolTip(pause,pause.AccessibleName);
             pause.Invalidate();
         }
         if(speaker!=null && speaker.Active!=silent)
         {
             speaker.Active=silent;
             speaker.AccessibleName=silent?"Вернуть звук Windows в запись":"Заглушить звук Windows в записи";
-            hint.SetToolTip(speaker,speaker.AccessibleName);
             speaker.Invalidate();
         }
         if(mic!=null && mic.Active!=muted)
         {
             mic.Active=muted;
             mic.AccessibleName=muted?"Включить микрофон":"Выключить микрофон";
-            hint.SetToolTip(mic,mic.AccessibleName);
             mic.Invalidate();
         }
-    }
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) hint.Dispose();
-        base.Dispose(disposing);
+        SpeedLabel();
     }
 }
 

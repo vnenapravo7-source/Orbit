@@ -7,7 +7,7 @@ using System.Text;
 
 enum ContentKind { Image, Video, Audio, Document, Pdf }
 
-sealed class ConvertSource
+sealed partial class ConvertSource
 {
     internal readonly FileInfo File;
     internal readonly ContentKind Kind;
@@ -21,15 +21,16 @@ sealed class ConvertSource
         Audio=audio;
         long maximum=kind==ContentKind.Video || kind==ContentKind.Audio ? 8L*1024*1024*1024 :
             kind==ContentKind.Image ? 48L*1024*1024 : kind==ContentKind.Pdf ? 128L*1024*1024 :
-            format=="DOCX" || format=="ODT" ? 32L*1024*1024 : 4L*1024*1024;
+            format=="DOCX" || format=="ODT" || format=="XLSX" || format=="PPTX" ? 32L*1024*1024 : 4L*1024*1024;
         if(file.Length>maximum) throw new IOException("Файл больше "+(maximum/1048576)+" МиБ.");
     }
 
     static readonly string[] photos={"PNG","JPG","HEIC","WEBP","AVIF","PDF","ICO","TIFF","GIF","BMP","TGA","PPM","PGM"};
-    static readonly string[] movies={"MP4","WEBM","MKV","MOV","AVI","WMV","GIF"};
-    static readonly string[] sound={"MP3","M4A","WAV","FLAC","OGG"};
+    static readonly string[] movies={"MP4","WEBM","MKV","MOV","AVI","WMV","TS","GIF"};
+    static readonly string[] sound={"MP3","M4A","WAV","FLAC","OGG","OPUS","AAC"};
     static readonly string[] documents={"TXT","DOCX","ODT","RTF","HTML","PDF","MD"};
     static readonly string[] pages={"PNG","JPG","TIFF"};
+    internal static bool AudioTarget(string name) { return sound.Contains(name); }
 
     IEnumerable<string> Outputs()
     {
@@ -40,8 +41,7 @@ sealed class ConvertSource
             case ContentKind.Audio: return sound;
             case ContentKind.Pdf: return pages;
             default:
-                if(Format=="CSV") return documents.Concat(new[]{"TSV"});
-                if(Format=="TSV") return documents.Concat(new[]{"CSV"});
+                if(Format=="CSV" || Format=="TSV" || Format=="XLSX") return documents.Concat(new[]{"CSV","TSV","XLSX"});
                 return documents;
         }
     }
@@ -80,43 +80,6 @@ sealed class ConvertSource
         for(int i=0;i<value.Length;i++) if(data[i]!=value[i]) return false;
         return true;
     }
-    // Read bounded ISO BMFF headers only. A video can be many GiB and its
-    // moov box may follow the entire media payload.
-    static bool HasAudio(Stream stream)
-    {
-        using(var reader=new BinaryReader(stream,Encoding.ASCII,true))
-        {
-            stream.Position=0;
-            for(int i=0;i<128 && stream.Position<=stream.Length-8;i++)
-            {
-                long start=stream.Position;
-                var box=reader.ReadBytes(8);
-                long length=0;
-                for(int j=0;j<4;j++) length=(length<<8)|box[j];
-                if(length==1)
-                {
-                    if(stream.Position>stream.Length-8) return false;
-                    length=0;
-                    foreach(byte b in reader.ReadBytes(8)) length=(length<<8)|b;
-                }
-                if(length<stream.Position-start || length>stream.Length-start) break;
-                if(Tag(box,4,4)=="moov")
-                {
-                    int size=(int)Math.Min(start+length-stream.Position,2*1024*1024);
-                    string body=Encoding.ASCII.GetString(reader.ReadBytes(size));
-                    int p=0;
-                    while((p=body.IndexOf("hdlr",p,StringComparison.Ordinal))>=0)
-                    {
-                        if(p+16<=body.Length && body.Substring(p+12,4)=="soun") return true;
-                        p+=4;
-                    }
-                    break;
-                }
-                stream.Position=start+length;
-            }
-        }
-        return false;
-    }
     static ConvertSource Read(string path)
     {
         if(String.IsNullOrWhiteSpace(path)) throw new InvalidDataException("Пустой путь к файлу.");
@@ -146,8 +109,7 @@ sealed class ConvertSource
             {
                 if(kind=="WEBP") return new ConvertSource(file,ContentKind.Image,"WEBP");
                 if(kind=="WAVE") return new ConvertSource(file,ContentKind.Audio,"WAV");
-                if(kind=="AVI ") return new ConvertSource(file,ContentKind.Video,"AVI",
-                    Encoding.ASCII.GetString(data).Contains("auds"));
+                if(kind=="AVI ") return Media(file,Avi(data,12,data.Length,0),"AVI","AVI");
             }
             if(Tag(data,4,4)=="ftyp" && data.Length>=16)
             {
@@ -158,22 +120,40 @@ sealed class ConvertSource
                 if(brands.Any(x=>x=="avif" || x=="avis")) return new ConvertSource(file,ContentKind.Image,"AVIF");
                 if(brands.Any(x=>x=="heic" || x=="heix" || x=="hevc" || x=="hevx" || x=="mif1"))
                     return new ConvertSource(file,ContentKind.Image,"HEIC");
-                if(kind=="M4A " || kind=="M4B " || ext=="M4A") return new ConvertSource(file,ContentKind.Audio,"M4A");
-                return new ConvertSource(file,ContentKind.Video,kind=="qt  "?"MOV":kind.StartsWith("M4V")?"M4V":"MP4",HasAudio(input));
+                Tracks tracks=Iso(input);
+                if(tracks==Tracks.None && (kind=="M4A " || kind=="M4B "))tracks=Tracks.Audio;
+                if(kind.StartsWith("3gp") || kind.StartsWith("3g2"))
+                {
+                    string mobile=kind.StartsWith("3gp")?"3GP":"3G2";
+                    return Media(file,tracks,mobile,mobile);
+                }
+                return Media(file,tracks,kind=="qt  "?"MOV":kind.StartsWith("M4V")?"M4V":"MP4","M4A");
             }
-            if(Starts(data,0x1a,0x45,0xdf,0xa3))
+            // QuickTime predates the mandatory ISO file type box.
+            if(kind!="" && new[]{"moov","mdat","wide","free"}.Contains(Tag(data,4,4)))
             {
-                string header=Encoding.GetEncoding(28591).GetString(data);
-                return new ConvertSource(file,ContentKind.Video,header.Contains("webm")?"WEBM":"MKV",
-                    header.Contains("\u0083\u0081\u0002"));
+                Tracks tracks=Iso(input);
+                if(tracks!=Tracks.None)return Media(file,tracks,"MOV","MOV");
             }
-            if(Starts(data,0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11))
-                return new ConvertSource(file,ContentKind.Video,"WMV",Encoding.GetEncoding(28591).GetString(data)
-                    .Contains("\u0040\u009e\u0069\u00f8\u004d\u005b\u00cf\u0011"));
-            if(start=="fLaC") return new ConvertSource(file,ContentKind.Audio,"FLAC");
-            if(start=="OggS") return new ConvertSource(file,ContentKind.Audio,"OGG");
-            if(Tag(data,0,3)=="ID3" || (data.Length>=3 && data[0]==255 && (data[1]&0xe6)==0xe2))
-                return new ConvertSource(file,ContentKind.Audio,"MP3");
+            if(Starts(data,0x1a,0x45,0xdf,0xa3))return Matroska(file,input);
+            if(Starts(data,0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11)) return Media(file,Asf(input),"WMV","WMA");
+            if(Starts(data,70,76,86,1) && data.Length>=13 && (data[4]&5)!=0)
+            {
+                Tracks tracks=(data[4]&1)!=0?Tracks.Video:Tracks.None;
+                if((data[4]&4)!=0)tracks|=Tracks.Audio;
+                return Media(file,tracks,"FLV","FLV");
+            }
+            string soundType=AudioHeader(reader,data);
+            if(soundType!=null)return new ConvertSource(file,ContentKind.Audio,soundType);
+            if(start=="OggS")return Ogg(file,data);
+            Tracks transport=Transport(data);
+            if(transport!=Tracks.None)return Media(file,transport,"TS","TS");
+            if(Starts(data,0,0,1,0xba))
+            {
+                bool dvd;
+                Tracks tracks=ProgramStream(data,out dvd);
+                if(tracks!=Tracks.None)return Media(file,tracks,dvd?"VOB":"MPG","MPG");
+            }
             if(Tag(data,0,5)=="%PDF-") return new ConvertSource(file,ContentKind.Pdf,"PDF");
             if(Starts(data,80,75,3,4))
             {
@@ -182,8 +162,12 @@ sealed class ConvertSource
                 using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))
                 {
                     if(zip.Entries.Count>4096) throw new InvalidDataException("Слишком много вложений.");
-                    if(zip.GetEntry("word/document.xml")!=null && zip.GetEntry("[Content_Types].xml")!=null)
-                        return new ConvertSource(file,ContentKind.Document,"DOCX");
+                    if(zip.GetEntry("[Content_Types].xml")!=null)
+                    {
+                        if(zip.GetEntry("word/document.xml")!=null)return new ConvertSource(file,ContentKind.Document,"DOCX");
+                        if(zip.GetEntry("xl/workbook.xml")!=null)return new ConvertSource(file,ContentKind.Document,"XLSX");
+                        if(zip.GetEntry("ppt/presentation.xml")!=null)return new ConvertSource(file,ContentKind.Document,"PPTX");
+                    }
                     var mime=zip.GetEntry("mimetype");
                     if(mime!=null && mime.Length<128 && zip.GetEntry("content.xml")!=null)
                         using(var sr=new BinaryReader(mime.Open()))

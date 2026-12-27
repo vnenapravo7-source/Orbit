@@ -107,6 +107,7 @@ class Tool : Orbit
     DateTime release;
     Conversion current;
     Activity activity;
+    Timer dragTimer;
     System.Threading.Thread worker;
 
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
@@ -116,7 +117,7 @@ class Tool : Orbit
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT) return false;
         var name=new StringBuilder(80);
         GetClassName(GetForegroundWindow(),name,name.Capacity);
-        return new[]{"CabinetWClass","Progman","WorkerW"}.Contains(name.ToString());
+        return ExplorerView.Supported(name.ToString());
     }
     static string[] ExplorerSelection()
     {
@@ -124,20 +125,16 @@ class Tool : Orbit
         IntPtr foreground=GetForegroundWindow();
         try
         {
-            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+            dynamic document=ExplorerView.Focused(foreground);
+            if(document==null)return null;
             var paths=new List<string>();
-            foreach(dynamic window in shell.Windows())
+            dynamic items=document.SelectedItems();
+            if(items.Count<1 || items.Count>100) return null;
+            for(int i=0;i<items.Count;i++)
             {
-                if((long)window.HWND!=foreground.ToInt64()) continue;
-                dynamic items=window.Document.SelectedItems();
-                if(items.Count==0) continue;
-                if(items.Count>100 || paths.Count!=0) return null;
-                for(int i=0;i<items.Count;i++)
-                {
-                    dynamic item=items.Item(i);
-                    if((bool)item.IsFolder) return null;
-                    paths.Add((string)item.Path);
-                }
+                dynamic item=items.Item(i);
+                if((bool)item.IsFolder) return null;
+                paths.Add((string)item.Path);
             }
             return GetForegroundWindow()==foreground && paths.Count>0 ? paths.ToArray() : null;
         }
@@ -179,11 +176,12 @@ class Tool : Orbit
             BeginInvoke((Action)delegate { Choose(value); });
         };
         Hotkey(Keys.C,Open);
-        Every(50,WatchDrag);
+        dragTimer=Every(50,WatchDrag);
     }
     protected override void StopModule()
     {
         stopping=true;
+        if(dragTimer!=null){dragTimer.Dispose();dragTimer=null;}
         if(current!=null) current.Cancel();
         if(worker!=null && worker.IsAlive) worker.Join(3500);
         if(receipt!=null) receipt.Close();
@@ -257,8 +255,8 @@ class Tool : Orbit
             using(var picker=new OpenFileDialog {
                 Title="Выберите файлы для конвертации",Multiselect=true,CheckFileExists=true,RestoreDirectory=true,
                 Filter="Все файлы|*.*|Изображения|*.png;*.jpg;*.jpeg;*.heic;*.heif;*.avif;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.webp;*.tga;*.ppm;*.pgm"+
-                    "|Видео и аудио|*.mp4;*.mov;*.avi;*.mkv;*.wmv;*.m4v;*.webm;*.mp3;*.m4a;*.wav;*.flac;*.ogg"+
-                    "|Документы|*.docx;*.odt;*.txt;*.md;*.csv;*.tsv;*.rtf;*.html;*.htm;*.pdf;*.log;*.json;*.xml" })
+                    "|Видео и аудио|*.mp4;*.mov;*.avi;*.mkv;*.wmv;*.m4v;*.webm;*.ts;*.m2ts;*.flv;*.ogv;*.3gp;*.3g2;*.mpg;*.mpeg;*.vob;*.mp3;*.mp2;*.m4a;*.m4b;*.mka;*.wma;*.wav;*.flac;*.ogg;*.opus;*.aac"+
+                    "|Документы|*.docx;*.xlsx;*.pptx;*.odt;*.txt;*.md;*.csv;*.tsv;*.rtf;*.html;*.htm;*.pdf;*.log;*.json;*.xml" })
             {
                 if(picker.ShowDialog(this)!=DialogResult.OK) return;
                 SetSources(picker.FileNames);
@@ -360,11 +358,18 @@ class Tool : Orbit
             TextRenderer.DrawText(g,file,Font,title,quiet,middle|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
             title.Y+=line;
             string target=highlighted<0?"":" → "+formats[highlighted];
-            TextRenderer.DrawText(g,SourceName()+target,bold,title,Ink,middle|TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g,SourceName()+target,bold,title,Ink,middle|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
             title.Y+=line;
             string action=highlighted<0 ? "Выберите формат" : sources[0].Kind==ContentKind.Pdf ? "Все страницы" :
+                sources.Any(item=>item.Format=="XLSX") ? "1-й видимый лист" :
+                sources.Any(item=>item.Format=="PPTX") ? "Текст слайдов" :
+                formats[highlighted]=="XLSX" ? "Ячейки как текст" :
+                formats[highlighted]=="CSV" ? "Через запятую" :
+                formats[highlighted]=="TSV" ? "Табуляция" :
+                sources[0].Kind==ContentKind.Video && ConvertSource.AudioTarget(formats[highlighted]) ? "Извлечь звук" :
+                sources[0].Kind==ContentKind.Video && formats[highlighted]=="GIF" ? "Без звука" :
                 sources[0].Kind==ContentKind.Document ? "Только текст" : "Преобразовать";
-            TextRenderer.DrawText(g,action,Font,title,quiet,middle|TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g,action,Font,title,quiet,middle|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
         }
     }
 

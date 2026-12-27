@@ -9,7 +9,7 @@ pub struct Manager {
     pub status: Report,
     pub control: Option<Sender<String>>,
     pub generation: u64,
-    pub limit_changed: bool,
+    pub dsp_changed: bool,
 }
 
 pub fn load(db: &Connection) -> Result<Plan, String> {
@@ -47,6 +47,46 @@ pub fn save(db: &Connection, plan: &Plan) -> Status {
     .map_err(err)?;
     Ok(())
 }
+fn read_profiles(db: &Connection, settings: &mut Settings, pending: Option<(&str, &str)>) -> Status {
+    if !settings.plan.virtual_devices {
+        return Ok(());
+    }
+    let mut query = db.prepare("SELECT device,data FROM profiles").map_err(err)?;
+    let pairs = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    for pair in pairs {
+        let (k, v) = pair.map_err(err)?;
+        if k == "global" || k.starts_with("in:") || k.starts_with("out:") {
+            settings.profiles.insert(k, serde_json::from_str(&v).map_err(err)?);
+        }
+    }
+    if let Some((id,raw)) = pending {
+        settings.profiles.insert(id.to_owned(), serde_json::from_str(raw).map_err(err)?);
+    }
+    Ok(())
+}
+#[test]
+fn live_eq_precedes_saved_profiles_but_never_selects_a_saved_preset() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE profiles(device TEXT PRIMARY KEY,data TEXT)").unwrap();
+    for (key,gain) in [("global",1),("user:global",2),("in:mic",3),("out:usb",4)] {
+        let p=Profile{preamp:gain,..Default::default()};
+        db.execute("INSERT INTO profiles VALUES(?,?)",[key,&serde_json::to_string(&p).unwrap()]).unwrap();
+    }
+    let pending=serde_json::to_string(&Profile {preamp:-8,..Default::default()}).unwrap();
+    let mut settings=Settings::default();
+    read_profiles(&db,&mut settings,Some(("global",&pending))).unwrap();
+    assert!(settings.profiles.is_empty());
+    settings.plan.virtual_devices=true;
+    read_profiles(&db,&mut settings,Some(("global",&pending))).unwrap();
+    assert_eq!(settings.profiles.len(),3);
+    assert_eq!(settings.profiles["global"].preamp,-8);
+    assert_eq!(settings.profiles["in:mic"].preamp,3);
+    assert_eq!(settings.profiles["out:usb"].preamp,4);
+    read_profiles(&db,&mut settings,None).unwrap();
+    assert_eq!(settings.profiles["global"].preamp,1);
+}
 impl State {
     pub fn route_settings(&self) -> Result<Settings, String> {
         let mut settings = Settings {
@@ -57,28 +97,12 @@ impl State {
                 .then(|| self.pref("limit", 50).clamp(5, 100) as u8),
             ..Default::default()
         };
-        if settings.plan.virtual_devices {
-            let mut query = self
-                .db
-                .0
-                .prepare("SELECT device,data FROM profiles")
-                .map_err(err)?;
-            let pairs = query
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(err)?;
-            for pair in pairs {
-                let (k, v) = pair.map_err(err)?;
-                if k == "global" || k.starts_with("in:") || k.starts_with("out:") {
-                    settings
-                        .profiles
-                        .insert(k, serde_json::from_str(&v).map_err(err)?);
-                }
-            }
-        }
+        let pending=self.last_profile.as_ref().map(|(key,json,_)| (key.as_str(),json.as_str()));
+        read_profiles(&self.db.0,&mut settings,pending)?;
         Ok(settings)
     }
     pub fn stop_routing(&mut self, ui: &Hub) {
-        self.router.limit_changed = false;
+        self.router.dsp_changed = false;
         self.router.control = None;
         self.router.generation = self.router.generation.wrapping_add(1);
         self.router.status = Report::default();

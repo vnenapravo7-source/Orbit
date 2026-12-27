@@ -101,10 +101,34 @@ fn hid_node(path: &str) -> Option<u32> {
         .then_some(dev)
 }
 pub(super) fn hid_identity(path: &str) -> Identity {
-    Identity {
-        container: hid_node(path).and_then(id),
+    let Some(node) = hid_node(path) else {
+        return Identity::default();
+    };
+    let mut identity = Identity {
+        container: id(node),
         address: None,
+    };
+    // Bluetooth HID collections sometimes have a service-specific container
+    // but their *own* parent identifies the same remote device as GATT.
+    // Stop immediately at USB, a local radio or an unrelated enumerator.
+    let mut current = node;
+    for _ in 0..4 {
+        let Some(next) = parent(current) else { break };
+        let Some(key) = instance(next) else { break };
+        if !matches!(
+            key.split('\\').next(),
+            Some("BTHENUM" | "BTHLE" | "BTHLEDEVICE" | "BTHHFENUM")
+        ) {
+            break;
+        }
+        identity.container = identity.container.or_else(|| id(next));
+        if let Some(remote) = address(&key) {
+            identity.address = Some(remote);
+            break;
+        }
+        current = next;
     }
+    identity
 }
 pub(super) fn kick_parent(path: &str) -> bool {
     let Some(mut dev) = hid_node(path) else {

@@ -231,9 +231,31 @@ static class MediaCamera
             Marshal.ThrowExceptionForHR(MFShutdown());
         }
     }
+    static void AdapterSelection()
+    {
+        var first=new CameraAdapter.Description{Luid=3,Name="GPU"};
+        var best=new CameraAdapter.Description{Luid=0x100000003,Name="GPU"};
+        var remote=new CameraAdapter.Description{Luid=best.Luid,Flags=1};
+        var warp=new CameraAdapter.Description{Luid=best.Luid,Flags=2};
+        var adapters=new[]{first,warp,remote,best};
+        Check(CameraAdapter.Find(best,adapters)==3,"DML ordinal uses full LUID and includes skipped slots");
+        Check(CameraAdapter.Find(first,adapters)==0,"default local device");
+        Check(CameraAdapter.Find(remote,adapters)<0 && CameraAdapter.Find(warp,adapters)<0,"skip virtual adapters");
+        Check(CameraAdapter.Find(best,new[]{first,remote,warp})<0,"unplugged GPU");
+        if(IntPtr.Size==8)
+            Check(Marshal.SizeOf(typeof(CameraAdapter.Description))==312 &&
+                Marshal.OffsetOf(typeof(CameraAdapter.Description),"Luid").ToInt32()==296,"DXGI_ADAPTER_DESC1 x64 ABI");
+    }
     // Opt-in check on a D3D11 host. Synthetic pixels only, no camera or microphone.
     static void NativeGpu(string directory)
     {
+        using(var adapter=new CameraAdapter())
+        {
+            Console.WriteLine("DXGI adapter #{0} · {1}",adapter.Index,adapter.Name);
+            Check(adapter.Index>=0 && adapter.Index<64,"DML adapter index");
+            adapter.Dispose();
+            Check(adapter.Handle==IntPtr.Zero,"release requested adapter reference");
+        }
         var input=new float[2*192*192];
         for(int i=0;i<192*192;i++)if(i%192>=96)input[i+192*192]=1;
         var mask=new PersonMask(input,0,null);
@@ -655,7 +677,7 @@ static class MediaCamera
         try
         {
             if(args.Contains("--downloads")){CheckDownloads(path);return;}
-            Geometry();Gestures();Filters(path);VirtualOutput();
+            Geometry();Gestures();Filters(path);VirtualOutput();AdapterSelection();
             CameraControlChecks();CameraSharing();Quality(null);
             if(args.Contains("--timing"))Timing();
             if(Environment.OSVersion.Platform==PlatformID.Win32NT)NativeAttributes();

@@ -113,7 +113,7 @@ partial class Tool : Orbit
     Dictionary<string, Bitmap> layers = new Dictionary<string, Bitmap>();
     Point origin;
     int tick, bodyHeight, language;
-    bool blink, left, right, mouse, loading, dragging;
+    bool blink, left, right, mouse, loading, dragging, placed;
     int direction = 1;
     bool KeyboardVisible { get { return options.Keyboard && original != null && options.Motion == 0; } }
     volatile bool stopping;
@@ -171,8 +171,7 @@ partial class Tool : Orbit
     void Clamp()
     {
         var r = Screen.FromRectangle(Bounds).WorkingArea;
-        Location = new Point(Math.Max(r.Left, Math.Min(r.Right - Width, Left)),
-                             Math.Max(r.Top, Math.Min(r.Bottom - Height, Top)));
+        Bounds = SphynxPlacement.Fit(r, Bounds, Size, false);
     }
     void Apply()
     {
@@ -188,8 +187,10 @@ partial class Tool : Orbit
         options.Width = Math.Max(160, Math.Min(Math.Min(r.Width, (int)(r.Height / (ratio + keyboard))),
                                               Math.Min(800, options.Width)));
         bodyHeight = (int)(options.Width * ratio);
-        ClientSize = new Size(options.Width, bodyHeight + (int)(options.Width * keyboard));
-        Clamp();
+        var size = new Size(options.Width, bodyHeight + (int)(options.Width * keyboard));
+        var previous = placed ? Bounds : new Rectangle(options.X, options.Y, 0, 0);
+        Bounds = SphynxPlacement.Fit(r, previous, size, placed && !dragging);
+        placed = original != null;
         Present();
     }
     async void Install(string previous)
@@ -248,8 +249,6 @@ partial class Tool : Orbit
     static Bitmap DecodeLayer(string uri)
     {
         byte[] bytes = Inline(uri);
-        if (uri.StartsWith("data:image/webp;", StringComparison.OrdinalIgnoreCase))
-            return DecodeWebP(bytes);
         using (var stream = new MemoryStream(bytes))
         using (var image = Image.FromStream(stream, false, true))
         {
@@ -329,17 +328,8 @@ partial class Tool : Orbit
         try
         {
             await Task.Run(() => {
-                long pixels = 0;
                 if(nextModel!=null)return;
-                foreach (var kv in source)
-                {
-                    if (stopping) throw new OperationCanceledException();
-                    var frame = DecodeLayer((string)((Map)kv.Value)["dataUrl"]);
-                    next.Add(kv.Key, frame);
-                    pixels += (long)frame.Width * frame.Height;
-                    if (frame.Width > 2048 || frame.Height > 2048 || pixels > 24000000)
-                        throw new IOException("Слишком большие слои");
-                }
+                ReadLayers(source,next);
                 if (nextModel==null && !next.ContainsKey("base")) throw new IOException("Нет слоя base");
             });
             if (stopping || IsDisposed) throw new OperationCanceledException();

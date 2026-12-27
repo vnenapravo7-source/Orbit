@@ -16,25 +16,55 @@ partial class Tool
     {
         public string Kind,Id,Name,House,Room,Location;
         public Row Data;
+        public Target[] Related=new Target[0];
+        public bool Incomplete;
         public bool Scenario { get {return Kind=="scenarios";} }
         public bool Group { get {return Kind=="groups";} }
+        public bool Offline { get { return Field(Data,"state")=="offline" || Field(Data,"status")=="offline" ||
+            Field(Data,"error_code").Length>0 || Group && Related.Any(t=>t.Offline); } }
+        public bool CanChange { get { return !Scenario && !Offline && !Incomplete && (!Group || Members.Length>0 && Members.Length<=500); } }
         public bool Sensor { get {return Rows(Data,"properties").Any();} }
         public bool Camera { get {return Field(Data,"type").StartsWith("devices.types.camera",StringComparison.Ordinal);} }
         public string Key {get{return Kind+"/"+Id;}}
         public string Title {get{return Location.Length==0?Name:Location+" · "+Name;}}
         public string[] Members;
+        public bool InLocation(string home,string room)
+        {
+            if((home.Length==0 || House==home) && (room.Length==0 || Room==room))return true;
+            if(!Scenario && !Group)return false;
+            if(House.Length>0 && home.Length!=0 && House!=home)return false;
+            if(Scenario && Related.Length==0)return true;
+            return Related.Any(t=>t.InLocation(home,room));
+        }
+        public bool Matches(string text)
+        {
+            return new[]{Title,Status}.Concat(Properties(Data)).Concat(Related.Select(t=>t.Title))
+                .Any(line=>line.IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0);
+        }
         public string Status
         {
             get
             {
                 if(Scenario) return Available(Data)?"Готов к запуску":"Сценарий отключён";
+                if(Incomplete)return "Неполный состав группы";
+                if(Offline)return Group?"Часть устройств недоступна":"Нет связи";
                 var cap=Switch(Data);
                 var state=State(cap);
-                string sensor=Properties(Data).FirstOrDefault();
+                string sensor=String.Join(" · ",Properties(Data).Take(state==null?2:1));
+                if(state==null && sensor.Contains("°") && sensor.Contains(" %"))
+                    sensor=sensor.Replace("Температура · ","").Replace("Влажность · ","");
                 if (state!=null) return (state.Value?"Включено":"Выключено")+
-                    (sensor==null?"":" · "+sensor);
-                if (sensor!=null) return sensor;
-                if (cap!=null) return "Состояние неизвестно";
+                    (sensor.Length==0?"":" · "+sensor);
+                if (sensor.Length!=0) return sensor;
+                if (cap!=null)
+                {
+                    if(Group)
+                    {
+                        int count=Related.Count(t=>State(Switch(t.Data))==true);
+                        if(count>0)return "Включено "+count+" из "+Related.Length;
+                    }
+                    return "Состояние неизвестно";
+                }
                 string type=Field(Data,"type");
                 return Camera?"Камера":Group?"Устройств в группе · "+Members.Length:
                     type.Contains(".light")?"Освещение":type.Contains(".thermostat")?"Климат":
@@ -81,21 +111,46 @@ partial class Tool
                 if(kind=="scenarios") names.Add("Сценарий");
                 var target=new Target{Kind=kind,Id=id,Room=room,House=home,Name=LabelOf(value,"Без имени"),
                     Location=String.Join(" · ",names),Data=value,Members=Ids(value,"devices").Distinct().ToArray()};
-                // user/info can return groups with only member IDs. Only infer
-                // the basic power switch when EVERY member advertises it.
-                if(target.Group && target.Members.Length>0 && target.Members.Length<=500 &&
-                   !Rows(value,"capabilities").Any() && target.Members.All(member=>
-                   Items.ContainsKey("devices/"+member) && Switch(Items["devices/"+member].Data)!=null))
+                if(target.Scenario)
                 {
-                    bool?[] states=target.Members.Select(member=>State(Switch(Items["devices/"+member].Data))).Distinct().ToArray();
-                    var capability=new Row{{"type",Power}};
-                    if(states.Length==1 && states[0].HasValue)
-                        capability["state"]=new Row{{"instance","on"},{"value",states[0].Value}};
+                    var ids=Rows(value,"steps").SelectMany(s=>Ids(Nested(s,"parameters"),"items")).Distinct();
+                    target.Related=ids.Select(key=>Find(key)).Where(t=>t!=null).Take(500).ToArray();
+                }
+                if(target.Group)
+                {
+                    var raw=Value(value,"devices") as System.Collections.ICollection;
+                    target.Related=target.Members.Take(500).Select(key=>Find(key,true)).Where(t=>t!=null).ToArray();
+                    target.Incomplete=raw==null || raw.Count!=target.Related.Length || raw.Count>500 ||
+                        target.Related.Any(d=>home.Length>0 && d.House.Length>0 && d.House!=home);
                     target.Data=new Row(value);
-                    target.Data["capabilities"]=new[]{capability};
+                    var caps=Rows(value,"capabilities").Where(c=>Field(c,"type")!=Power).ToList();
+                    if(target.CanChange && target.Related.All(d=>Switch(d.Data)!=null))
+                    {
+                        bool?[] states=target.Related.Select(member=>State(Switch(member.Data))).Distinct().ToArray();
+                        var capability=new Row{{"type",Power}};
+                        if(states.Length==1 && states[0].HasValue)
+                            capability["state"]=new Row{{"instance","on"},{"value",states[0].Value}};
+                        caps.Add(capability);
+                    }
+                    target.Data["capabilities"]=caps;
+                }
+                if(!Houses.ContainsKey(home) && target.Related.Length>0)
+                {
+                    string single=target.Related[0].House;
+                    if(Houses.ContainsKey(single) && target.Related.All(t=>t.House==single))
+                    {
+                        target.House=single;
+                        target.Location=Houses[single]+" · "+target.Location;
+                    }
                 }
                 Items[target.Key]=target;
             }
+        }
+        Target Find(string id,bool deviceOnly=false)
+        {
+            Target found;
+            if(Items.TryGetValue("devices/"+id,out found))return found;
+            return !deviceOnly && Items.TryGetValue("groups/"+id,out found)?found:null;
         }
     }
     static string LabelOf(Row value,string fallback)
@@ -158,15 +213,29 @@ partial class Tool
     }
     static bool Confirmed(Row data,Command command)
     {
-        if(!Done(data,command.Id,command.Type,command.Instance,command.Members!=null))return false;
-        if(command.Members==null)return true;
-        var responses=new HashSet<string>(Rows(data,"devices").Select(d=>Field(d,"id")));
-        return responses.SetEquals(command.Members);
+        if(command.Id==null)return Field(data,"status")=="ok";
+        var wanted=command.Members??new[]{command.Id};
+        var replies=Rows(data,"devices").ToArray();
+        if(replies.Length!=wanted.Length || !new HashSet<string>(replies.Select(d=>Field(d,"id"))).SetEquals(wanted))
+            return false;
+        return command.Changes.All(change=>Done(data,command.Id,change.Type,change.Instance,command.Members!=null)) &&
+            replies.All(reply=>Rows(reply,"capabilities").All(cap=>
+                Field(Nested(Nested(cap,"state"),"action_result"),"status")=="DONE"));
+    }
+    sealed class Change
+    {
+        internal readonly string Type,Instance;
+        internal readonly object Value;
+        internal Change(string type,string instance,object value)
+        {
+            Type=type;Instance=instance;Value=value;
+        }
     }
     sealed class Command
     {
-        public string Path,Body,Id,Type,Instance;
+        public string Path,Body,Id;
         public string[] Members;
+        public Change[] Changes;
         public static Command Scenario(string id)
         {
             if(!IdValid(id)) throw new ArgumentException("Неверный ID сценария.");
@@ -174,13 +243,28 @@ partial class Tool
         }
         public static Command Action(Target item,string type,string instance,object value)
         {
-            if (!IdValid(item.Id)) throw new ArgumentException("Неверный ID устройства.");
-            var action=new[]{new {type=type,state=new {instance=instance,value=value}}};
+            return Bundle(item,new[]{new Change(type,instance,value)});
+        }
+        public static Command Bundle(Target item,IEnumerable<Change> settings)
+        {
+            if (!IdValid(item.Id) || !item.CanChange)throw new ArgumentException("Устройство недоступно.");
+            var changes=settings.ToArray();
+            if(changes.Length==0 || changes.Length>32 || changes.Count(s=>s.Type==ColorType)>1 ||
+               changes.GroupBy(s=>s.Type+"/"+s.Instance).Any(g=>g.Count()!=1))
+                throw new InvalidDataException("Проверьте выбранные параметры.");
+            var advertised=SettingsFor(item);
+            foreach(var change in changes)
+            {
+                if(change.Type==Power && change.Instance=="on" && change.Value is bool && Switch(item.Data)!=null)continue;
+                var match=advertised.FirstOrDefault(x=>x.Type==change.Type && x.Instance==change.Instance);
+                if(match==null || !match.Valid(change.Value))throw new InvalidDataException("Параметр недоступен.");
+            }
+            var action=changes.Select(c=>new {type=c.Type,state=new {instance=c.Instance,value=c.Value}}).ToArray();
             var ids=item.Group?item.Members:new[]{item.Id};
             if(ids.Length==0 || ids.Length>500 || ids.Any(id=>!IdValid(id)))
                 throw new InvalidDataException("Проверьте состав группы.");
             var body=new {devices=ids.Select(id=>new {id=id,actions=action}).ToArray()};
-            return new Command{Id=item.Id,Type=type,Instance=instance,Members=item.Group?ids:null,
+            return new Command{Id=item.Id,Changes=changes,Members=item.Group?ids:null,
                 Path="devices/actions",Body=new JavaScriptSerializer().Serialize(body)};
         }
     }
@@ -193,7 +277,12 @@ partial class Tool
         {"opened","Открыто"},{"closed","Закрыто"},{"detected","Обнаружено"},{"not_detected","Не обнаружено"},
         {"leak","Протечка"},{"dry_event","Сухо"},{"empty","Пусто"},{"full","Полный"},
         {"charged","Заряжено"},{"discharged","Разряжено"},{"pressed","Нажатие"},{"double_pressed","Двойное нажатие"},
-        {"blue","Синий"},{"white","Белый"},{"red","Красный"},{"green","Зелёный"}};
+        {"blue","Синий"},{"white","Белый"},{"red","Красный"},{"green","Зелёный"},
+        {"two","Второй"},{"one","Первый"},{"three","Третий"},{"four","Четвёртый"},{"five","Пятый"},
+        {"very_high","Очень высокая"},{"very_low","Очень низкая"},{"silent","Бесшумный"},
+        {"day","День"},{"night","Ночь"},{"rainbow","Радуга"},{"candle","Свеча"},{"sunrise","Рассвет"},
+        {"sunset","Закат"},{"ocean","Океан"},{"party","Вечеринка"},{"reading","Чтение"},
+        {"alarm","Тревога"},{"normal_event","Норма"},{"long_press","Удержание"}};
     static readonly Dictionary<string,string> Names=new Dictionary<string,string>{
         {"temperature","Температура"},{"humidity","Влажность"},{"illumination","Освещённость"},
         {"battery_level","Заряд"},{"water_level","Вода"},{"co2_level","CO₂"},{"pm2.5_density","PM2.5"},
@@ -229,7 +318,10 @@ partial class Tool
             if(code.Length==0) continue;
             var raw=Value(state,"value");
             string text=raw==null?"—":raw is bool?((bool)raw?"Да":"Нет"):
-                raw is string?Translate(Values,(string)raw):Number(state,"value",0).ToString("0.##");
+                raw is string?Translate(Values,(string)raw):Number(state,"value",decimal.MinValue)==decimal.MinValue?
+                "—":Number(state,"value",0).ToString("0.##");
+            var option=Rows(spec,"events").FirstOrDefault(e=>Value(e,"value")!=null && Object.Equals(Value(e,"value"),raw));
+            if(option!=null)text=LabelOf(option,text);
             yield return Translate(Names,code)+" · "+text+(unit.Length>0?" "+Translate(Units,unit):"");
         }
     }
@@ -247,6 +339,70 @@ partial class Tool
         public string[] Choices,Labels;
         public Row State;
         public override string ToString(){return Name;}
+        public string Key {get{return Type+"/"+Instance;}}
+        // Only offer values every group member can receive. A range is a
+        // discrete grid anchored at Min, not a continuous interval.
+        public bool Intersect(Adjustment other)
+        {
+            if(other==null || other.Key!=Key)return false;
+            object a=Value(State,"value"),b=Value(other.State,"value");
+            if(Instance=="hsv"?new[]{"h","s","v"}.Any(k=>!Object.Equals(Value(a as Row,k),Value(b as Row,k))):
+               !Object.Equals(a,b))State=null;
+            if(Choices!=null)
+            {
+                var ids=Enumerable.Range(0,Choices.Length).Where(i=>other.Choices.Contains(Choices[i])).ToArray();
+                Choices=ids.Select(i=>Choices[i]).ToArray();
+                Labels=ids.Select(i=>Labels[i]).ToArray();
+                return ids.Length>0;
+            }
+            if(Step==0)return true;
+            if(Unit!=other.Unit || other.Step<=0)return false;
+            if(HasSameGrid(other))return true;
+            decimal first=Min+Math.Max(0,Decimal.Ceiling((other.Min-Min)/Step))*Step;
+            decimal high=Math.Min(Max,other.Max);
+            while(first<=high && (first-other.Min)%other.Step!=0)first+=Step;
+            if(first>=high)return false;
+            decimal next=first+Step;
+            while(next<=high && (next-other.Min)%other.Step!=0)next+=Step;
+            // A one-value overlap isn't a useful slider.
+            if(next>high)return false;
+            Min=first;Step=next-first;Max=Min+Decimal.Floor((high-Min)/Step)*Step;
+            return true;
+        }
+        bool HasSameGrid(Adjustment other)
+        {
+            return Min==other.Min && Max==other.Max && Step==other.Step;
+        }
+        public bool Valid(object raw)
+        {
+            if(Type==ToggleType)return raw is bool;
+            if(Choices!=null)return raw is string && Choices.Contains((string)raw);
+            if(Instance=="rgb")return raw is int && (int)raw>=0 && (int)raw<=0xffffff;
+            if(Instance=="hsv")
+            {
+                var hsv=raw as Row;
+                return hsv!=null && hsv.Count==3 && new[]{"h","s","v"}.All(k=>
+                    Value(hsv,k) is int && (int)Value(hsv,k)>=0 && (int)Value(hsv,k)<=(k=="h"?359:100));
+            }
+            if(Step<=0 || !(raw is decimal || raw is int))return false;
+            decimal number=Convert.ToDecimal(raw,CultureInfo.InvariantCulture);
+            return number>=Min && number<=Max && (number-Min)%Step==0;
+        }
+    }
+    static Adjustment[] SettingsFor(Target target)
+    {
+        if(!target.CanChange)return new Adjustment[0];
+        var members=target.Group?target.Related:new[]{target};
+        List<Adjustment> common=null;
+        foreach(var member in members)
+        {
+            var items=AvailableSettings(member.Data).GroupBy(c=>c.Key)
+                .Where(g=>g.Count()==1).Select(g=>g.First()).ToList();
+            if(common==null)common=items;
+            else common.RemoveAll(item=>!item.Intersect(items.FirstOrDefault(c=>c.Key==item.Key)));
+            if(common.Count==0)break;
+        }
+        return common==null?new Adjustment[0]:common.ToArray();
     }
     static IEnumerable<Adjustment> AvailableSettings(Row row)
     {

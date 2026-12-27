@@ -47,6 +47,8 @@ enum Event {
 struct State {
     router: routing::Manager,
     update: Option<maintenance::Update>,
+    checking: Option<maintenance::Request>,
+    last_check: i32,
     tray_ok: bool,
     fly: BrightPanel,
     shades: shade::Shades,
@@ -159,6 +161,15 @@ fn low_batteries(low: &mut HashSet<String>, items: &[Item]) -> Vec<String> {
     alerts
 }
 impl State {
+    fn check_updates(&mut self, ui: &Hub, background: bool) -> Status {
+        if self.update.is_some() || self.checking.is_some() {
+            return Ok(());
+        }
+        self.checking = Some(maintenance::Request::start(self.tx.clone(), background)?);
+        self.last_check = maintenance::minutes();
+        ui.set_checking(true);
+        Ok(())
+    }
     fn pref(&self, key: &str, default: i32) -> i32 {
         self.db
             .0
@@ -498,20 +509,36 @@ impl State {
                     slint::quit_event_loop().map_err(err)?;
                 }
             }
+            "background-updates" => {
+                let enabled = !ui.get_background_updates();
+                self.save(action, i32::from(enabled))?;
+                ui.set_background_updates(enabled);
+                if enabled {
+                    self.check_updates(ui, true)?;
+                    ui.set_status("Установка и перезапуск только по вашей команде.".into());
+                } else {
+                    if let Some(job) = self.checking.as_ref().filter(|job| job.background) {
+                        job.cancel();
+                    }
+                    ui.set_status("Фоновая загрузка выключена.".into());
+                }
+            }
             "update" => {
                 if self.update.is_some() {
                     self.flush_profile()?;
                     if ui.get_downloading() {
                         return Err("Дождитесь установки модулей.".into());
                     }
-                    self.update.as_ref().unwrap().replace()?;
+                    if let Err(e) = self.update.as_ref().unwrap().replace() {
+                        // The file may have been cleared or damaged since the check.
+                        // Let the next click verify a fresh manifest instead of looping.
+                        self.update = None;
+                        ui.set_new_version("".into());
+                        return Err(e);
+                    }
                     slint::quit_event_loop().map_err(err)?
-                } else if !ui.get_checking() {
-                    ui.set_checking(true);
-                    let tx = self.tx.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Event::Update(maintenance::check()));
-                    });
+                } else {
+                    self.check_updates(ui, false)?;
                 }
             }
             "frame" => match value {
@@ -723,7 +750,7 @@ impl State {
                         .and_then(|c| c.stdin.as_mut())
                         .ok_or("Автогромкость остановлена")?;
                     writeln!(stdin, "{value}").map_err(err)?;
-                    self.router.limit_changed = self.router.plan.virtual_devices;
+                    self.router.dsp_changed = self.router.plan.virtual_devices;
                 }
             }
             "panel" => self.panel(ui)?,
@@ -859,9 +886,18 @@ impl State {
     }
     fn tick(&mut self, ui: &Hub) {
         self.reap_stops(ui);
-        // A drag can generate dozens of requests in a single frame. Send
-        // the latest shared ceiling once per UI tick without opening devices.
-        if std::mem::take(&mut self.router.limit_changed) {
+        if (self.tick == 120 || self.tick > 0 && self.tick.is_multiple_of(600))
+            && ui.get_background_updates()
+            && maintenance::due(self.last_check, maintenance::minutes())
+            && !ui.get_downloading()
+            && !platform::old_version()
+        {
+            if let Err(e) = self.check_updates(ui, true) {
+                ui.set_status(e.into());
+            }
+        }
+        // Coalesce EQ/ceiling drags without reopening the audio devices.
+        if std::mem::take(&mut self.router.dsp_changed) {
             if let Err(e) = self.refresh_routes() {
                 ui.set_status(e.into());
             }
@@ -958,16 +994,35 @@ impl State {
                 }
                 Event::Update(result) => {
                     ui.set_checking(false);
+                    let Some(job) = self.checking.take() else { continue };
+                    if job.cancelled() {
+                        if ui.get_background_updates() {
+                            if let Err(e) = self.check_updates(ui, true) {
+                                ui.set_status(e.into());
+                            }
+                        }
+                        continue;
+                    }
+                    let report = !job.background || ui.get_page() == "settings";
                     match result {
                         Ok(Some(u)) => {
                             ui.set_new_version(u.tag.clone().into());
                             self.update = Some(u);
-                            ui.set_status(
-                                "Обновление готово. После установки sTools перезапустится.".into(),
-                            )
+                            if report {
+                                ui.set_status(
+                                    "Обновление готово. После установки sTools перезапустится.".into(),
+                                )
+                            }
                         }
-                        Ok(None) => ui.set_status("Установлена последняя версия".into()),
-                        Err(e) => ui.set_status(e.into()),
+                        Ok(None) => {
+                            if let Err(e) = self.save("last-update-check", self.last_check) {
+                                ui.set_status(e.into());
+                            } else if report {
+                                ui.set_status("Установлена последняя версия".into());
+                            }
+                        }
+                        Err(e) if report => ui.set_status(e.into()),
+                        Err(e) => eprintln!("Фоновая проверка sTools. {e}"),
                     }
                 }
                 Event::Read(id, cancel, scan, res) => {
@@ -992,6 +1047,8 @@ impl State {
                         match &res {
                             Err(e) if self.cache.contains_key("brightness") => {
                                 self.fly.set_message(e.as_str().into());
+                                self.panel_warning(true);
+                                self.update_panel_pending(&pending);
                                 if ui.get_page() == "brightness" {
                                     ui.set_status(e.as_str().into());
                                 }
@@ -1006,7 +1063,12 @@ impl State {
                             _ => {}
                         }
                     }
-                    let res = if id == "brightness" && !matches!(&res,Ok(v) if !v.is_empty()) {
+                    let res = if id == "battery" && res.is_err() {
+                        display_error = res.as_ref().err().map(|e| {
+                            format!("{e} Показаны последние значения до следующего опроса.")
+                        });
+                        charge::recover(res, self.cache.get("battery").map(Vec::as_slice))
+                    } else if id == "brightness" && !matches!(&res,Ok(v) if !v.is_empty()) {
                         let fallback = displays::inventory(ui);
                         if !fallback.is_empty() {
                             display_error = res
@@ -1110,7 +1172,7 @@ impl State {
                     };
                     if id == "brightness" {
                         self.fly.set_message(msg.as_str().into());
-                        self.update_panel();
+                        self.update_panel_pending(&pending);
                     }
                     if ui.get_page() == id.as_str() {
                         ui.set_status(msg.into())
@@ -1171,7 +1233,7 @@ impl State {
                 if id == "audio" {
                     ui.set_guarded(false);
                     let _ = self.save("auto", 0);
-                    self.router.limit_changed = true;
+                    self.router.dsp_changed = true;
                 } else {
                     let _ = self.db.set(&id, false);
                 }
@@ -1200,6 +1262,9 @@ impl State {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--decode-webp") {
         return webp::decode();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--decode-webp-layers") {
+        return webp::layers();
     }
     if std::env::args_os()
         .nth(1)
@@ -1281,6 +1346,8 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut s = State {
         router: routing::Manager::default(),
         update: None,
+        checking: None,
+        last_check: 0,
         tray_ok: false,
         fly,
         shades: shade::Shades::default(),
@@ -1304,6 +1371,8 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
         last_profile: None,
     };
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_background_updates(s.pref("background-updates", 0) != 0);
+    s.last_check = s.pref("last-update-check", 0);
     ui.set_top_tabs(s.pref("top-tabs", 0) != 0);
     let previous_mode = std::fs::read_to_string(packages::root().join("Smooth/mode.txt"))
         .is_ok_and(|s| s.trim() == "full");
@@ -1390,6 +1459,7 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         ui.run()
     };
+    state.borrow_mut().checking.take();
     for token in state.borrow_mut().polling.drain().map(|(_, cancel)| cancel) {
         token.store(true, Ordering::Release);
     }

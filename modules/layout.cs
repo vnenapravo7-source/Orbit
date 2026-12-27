@@ -22,6 +22,7 @@ partial class Tool : Orbit
         public bool model { get; set; }
         public bool explain { get; set; }
         public bool draft { get; set; }
+        public bool offer { get; set; }
     }
     readonly string browserFolder = Path.Combine(Root, "Browser");
     readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = 32768 };
@@ -135,14 +136,14 @@ partial class Tool : Orbit
     }
     void Overview()
     {
-        Tab("Действия",148);
+        Tab("Действия",116);
         Row(Title("Работает в фоне"));
         Row(Description("Поставьте курсор после слова или выделите фразу в редакторе. Закрытие этого окна оставляет команды доступными.",48));
         Row(Choose(HotkeyLabel(Keys.L),178,()=>Info("В текстовом поле выделите ghbdtn и нажмите "+HotkeyLabel(Keys.L)+" для замены на «привет».")),
             MediaStyle.Label("Исправить раскладку между русской и английской",424));
         Row(Choose(HotkeyLabel(Keys.R),178,()=>Info("Если текст не выделен, шаблон вставится в позицию курсора.")),
             MediaStyle.Label("Открыть меню рядом с текстом",424));
-        Row(Description("В меню доступны регистр, удаление лишних пробелов, расшифровка ошибки и вставка шаблона. Клавиши настраиваются в sTools.",51));
+        Row(Description("В меню доступны регистр, пробелы, пояснения и шаблоны. Если выделить приглашение с датой и временем, можно добавить напоминание.",51));
         var hints=new MediaCheck("Подсказывать раскладку у курсора",460,File.Exists(hintPath) && File.ReadAllText(hintPath)=="1");
         SetHints(hints.Checked);
         hints.CheckedChanged+=delegate {
@@ -150,12 +151,12 @@ partial class Tool : Orbit
             catch(Exception e){Info(e.Message);}
         };
         Row(hints);
-        Row(Description("Локальная подсказка для частых слов в обычных полях Windows. Замена только по клавише. История ввода не ведётся.",45));
+        Row(Description("В обычных полях Windows нажмите подсказку или горячую клавишу, даже сразу после пробела. История ввода не ведётся.",45));
         Row(Choose("Шаблоны",142,()=>Switch(1)),Choose("Доступ к сайтам",176,()=>Switch(2)),Choose("Помощь в Windows",185,()=>Switch(3)));
     }
     void Templates()
     {
-        Tab("Шаблоны",150);
+        Tab("Шаблоны",122);
         Row(Title("Быстрые ответы"));
         if(File.Exists(templatePath))
         {
@@ -225,7 +226,7 @@ partial class Tool : Orbit
     Policy permissions=new Policy();
     void Browser()
     {
-        Tab("Браузер",140);
+        Tab("Браузер",108);
         if(File.Exists(PolicyFile))
         {
             try {permissions=serializer.Deserialize<Policy>(File.ReadAllText(PolicyFile))??permissions;}
@@ -242,16 +243,17 @@ partial class Tool : Orbit
         var spell=new MediaCheck("Проверка орфографии",300,permissions.spelling);
         var draft=new MediaCheck("Черновики до закрытия браузера",300,permissions.draft);
         var explain=new MediaCheck("Просьбы, тон и отзывы",300,permissions.explain);
+        var offer=new MediaCheck("Подхватывать выделение при открытии расширения",Line,permissions.offer);
         var model=new MediaCheck("Использовать модель браузера для краткого пересказа отзывов",Line,permissions.model);
         Row(Title("Расширение для Chrome и Edge"));
         Row(mode,domains);
         Row(Description("Работает по нажатию на значок или Alt + Shift + Y на странице HTTPS. В режиме выбранных сайтов введите домены через запятую.",46));
-        Row(audit,forms); Row(translate,spell); Row(draft,explain); Row(model);
+        Row(audit,forms); Row(translate,spell); Row(draft,explain); Row(offer); Row(model);
         Row(Description("Перевод и пересказ могут потребовать загрузки моделей браузера по запросу. sTools не получает пароли и банковские данные.",45));
         var save=Choose("Подготовить расширение",237,delegate {
             var next=new Policy {mode=mode.SelectedIndex,sites=mode.SelectedIndex==2?Sites(sites.Text):new string[0],
                 audit=audit.Checked,forms=forms.Checked,translate=translate.Checked,spelling=spell.Checked,
-                draft=draft.Checked,explain=explain.Checked,model=explain.Checked&&model.Checked};
+                draft=draft.Checked,explain=explain.Checked,offer=offer.Checked,model=explain.Checked&&model.Checked};
             if(next.mode==2 && next.sites.Length==0) throw new FormatException("Введите хотя бы один домен HTTPS.");
             if(next.mode!=0)
             {
@@ -266,7 +268,7 @@ partial class Tool : Orbit
         },true);
         Action refresh=delegate{
             domains.Visible=mode.SelectedIndex==2;
-            audit.Enabled=forms.Enabled=translate.Enabled=spell.Enabled=draft.Enabled=explain.Enabled=mode.SelectedIndex!=0;
+            audit.Enabled=forms.Enabled=translate.Enabled=spell.Enabled=draft.Enabled=explain.Enabled=offer.Enabled=mode.SelectedIndex!=0;
             model.Enabled=mode.SelectedIndex!=0 && explain.Checked;
             save.Text=mode.SelectedIndex==0?"Отключить доступ":"Подготовить расширение";
         };
@@ -282,7 +284,7 @@ partial class Tool : Orbit
         Controls.Add(surface);Controls.Add(status);Controls.Add(strip);
         Hotkey(Keys.L,()=>Command(Keys.L));
         Hotkey(Keys.R,()=>Command(Keys.R));
-        Overview();Templates();Browser();Tools();Switch(0);
+        Overview();Templates();Browser();Tools();Meetings();Switch(0);
     }
     protected override void Open(){Reveal();}
 }

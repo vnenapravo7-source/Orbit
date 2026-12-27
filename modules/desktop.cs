@@ -25,22 +25,36 @@ class Tool : Orbit
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
-    static bool LocalProgram(string path)
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool PostThreadMessage(uint thread,uint message,IntPtr wp,IntPtr lp);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
+    internal static bool LocalProgram(string path)
     {
         return !String.IsNullOrEmpty(path) && path.Length>3 && Char.IsLetter(path[0]) &&
             path[1]==':' && path[2]=='\\' && path.IndexOf(':',2)<0 &&
             String.Equals(Path.GetExtension(path),".exe",StringComparison.OrdinalIgnoreCase);
     }
-    internal static void Preload(Portable p){p.Fetch(Release,4145664,Digest,ProgramFile);}
-    static void Configure()
+    internal static void Preload(Portable p)
     {
-        string config=Path.Combine(Home,"config.toml");
+        if(p.Cancelled)throw new OperationCanceledException();
+        Portable.DirectoryFor(Home);
+        p.Fetch(Release,4145664,Digest,ProgramFile);
+    }
+    internal static void Configure(string home)
+    {
+        string config=Path.Combine(home,"config.toml");
         if(File.Exists(config))return;
-        using(var output=File.Open(config,FileMode.CreateNew,FileAccess.Write))
-        using(var writer=new StreamWriter(output))
-            writer.WriteLine("[general]\nlanguage = \"ru\"\nupdates = false\nclips_key = false\n"+
-                "[feeds]\nclipboard = false\n[alerts]\ncodes = false\nshots = false\n"+
-                "[ai]\nt3 = false\nclaude = false\ncodex = false");
+        string temp=config+"."+Guid.NewGuid().ToString("N")+".new";
+        try
+        {
+            using(var output=File.Open(temp,FileMode.CreateNew,FileAccess.Write))
+            using(var writer=new StreamWriter(output))
+                writer.WriteLine("[general]\nlanguage = \"ru\"\nwelcomed = true\nupdates = false\nclips_key = false\n"+
+                    "[feeds]\nclipboard = false\n[alerts]\ncodes = false\nshots = false\n"+
+                    "[ai]\nt3 = false\nclaude = false\ncodex = false");
+            File.Move(temp,config);
+        }
+        finally{if(File.Exists(temp))File.Delete(temp);}
     }
     IntPtr OwnHost()
     {
@@ -57,19 +71,26 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        showPending=!SendCall(1);
+        if(!package.Cancelled)showPending=!SendCall(1);
+    }
+    static void CheckSingleInstance()
+    {
+        if(FindWindow("SmoothShellHost",null)!=IntPtr.Zero)
+            throw new IOException("Закройте другую копию Smooth перед включением панели.");
     }
     protected override async void StartModule()
     {
         try
         {
-            if(FindWindow("SmoothShellHost",null)!=IntPtr.Zero)
-                throw new IOException("Закройте другую копию Smooth перед включением панели.");
+            await Task.Yield();
+            if(package.Cancelled||IsDisposed)return;
+            CheckSingleInstance();
             if(!LocalProgram(ProgramFile))throw new IOException("Для панели нужен локальный профиль Windows.");
             Hotkey(Keys.Space,Open);
             await Task.Run(delegate {Preload(package);});
             if(package.Cancelled||IsDisposed)return;
-            Configure();
+            CheckSingleInstance();
+            Configure(Home);
             bool replace=Environment.GetEnvironmentVariable("STOOLS_SMOOTH_MODE")=="full";
             var start=new ProcessStartInfo(ProgramFile,replace ? "" : "--try"){
                 WorkingDirectory=Path.GetDirectoryName(ProgramFile),UseShellExecute=false};
@@ -82,6 +103,7 @@ class Tool : Orbit
             if(showPending)Open();
             watch=Every(500,delegate {
                 if(child.HasExited){Environment.ExitCode=child.ExitCode;Application.ExitThread();}
+                else if(showPending)Open();
             });
         }
         catch(Exception ex)
@@ -98,14 +120,33 @@ class Tool : Orbit
         if(child==null)return;
         try
         {
-            for(int i=0;i<20 && !child.HasExited && !SendCall(2);i++)
+            for(int i=0;i<15 && !child.HasExited && !SendCall(2);i++)
                 child.WaitForExit(40);
-            if(!child.WaitForExit(2700))
+            if(child.WaitForExit(350))return;
+            // Smooth's message loop handles WM_QUIT by saving its state,
+            // releasing hooks and returning the Windows taskbar.
+            IntPtr host=OwnHost();
+            uint id;
+            if(host!=IntPtr.Zero)
             {
-                if(OwnHost()==IntPtr.Zero)child.Kill();
-                else Console.Error.WriteLine("Smooth завершает восстановление панели Windows.");
+                uint thread=GetWindowThreadProcessId(host,out id);
+                if(thread!=0 && id==child.Id && !child.HasExited &&
+                    !PostThreadMessage(thread,0x0012,IntPtr.Zero,IntPtr.Zero))
+                    Console.Error.WriteLine("Панель · не удалось передать запрос завершения.");
+            }
+            if(!child.WaitForExit(2650) && !child.HasExited)
+            {
+                // Kill() returns 0xffffffff, which the upstream taskbar guard
+                // treats as a crash and may auto-restart. Exit 1 is deliberate.
+                Console.Error.WriteLine("Панель · процесс не отвечает на запрос завершения.");
+                if(!TerminateProcess(child.Handle,1))
+                {
+                    int error=Marshal.GetLastWin32Error();
+                    if(!child.HasExited)throw new System.ComponentModel.Win32Exception(error);
+                }
+                child.WaitForExit(400);
             }
         }
-        finally{child.Dispose();}
+        finally{child.Dispose();child=null;}
     }
 }

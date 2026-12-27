@@ -51,6 +51,10 @@ partial class Tool
     static int WordStart(string value,int caret)
     {
         int begin=caret;
+        // Keep the just-typed delimiter when correcting a word after Space.
+        // Do not jump across a line break or a tab to the previous input.
+        while(begin>0 && caret-begin<3 && value[begin-1]==' ') begin--;
+        if(begin==0 || Char.IsWhiteSpace(value[begin-1])) return caret;
         while(begin>0 && caret-begin<80 && !Char.IsWhiteSpace(value[begin-1])) begin--;
         return begin;
     }
@@ -124,7 +128,7 @@ partial class Tool
         {
             range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Word,-1);
             selected=range.GetText(81);
-            if(selected.Length>80 || selected.Any(Char.IsWhiteSpace)) return null;
+            if(selected.Length>80 || selected.TrimEnd(' ').Any(Char.IsWhiteSpace)) return null;
         }
         return new Target{window=window,handle=handle,element=new object[]{current,ranges[0]},text=selected,
             end=selected.Length,selection=original.Length,position=point};

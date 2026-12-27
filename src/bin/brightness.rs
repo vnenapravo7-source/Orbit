@@ -152,7 +152,7 @@ fn target<'a>(
     }
     let mut matching = active
         .iter()
-        .filter(|v| v.description.eq_ignore_ascii_case(description));
+        .filter(|v| friendly(&v.description).eq_ignore_ascii_case(friendly(description)));
     let one = matching.next()?;
     matching.next().is_none().then_some(one)
 }
@@ -508,6 +508,39 @@ mod tests {
     fn duplicate_serial_uses_device_path() {
         let all = [screen(1, "AB"), screen(2, "AB")];
         assert_ne!(all[0].key(&all), all[1].key(&all));
+        let all=[screen(1,"Ab"), screen(2,"aB")];
+        assert_eq!(all[0].key(&all),format!("ddc:{}",all[0].id));
+        assert_eq!(all[1].key(&all),format!("ddc:{}",all[1].id));
+    }
+
+    #[test]
+    fn ambiguous_gdi_clones_do_not_inherit_the_first_unmatched_record() {
+        let first = screen(1,"AB");
+        let mut second=screen(2,"CD");
+        second.source=first.source.clone();
+        let unknown=Screen{source:first.source.clone(),connector:"HDMI",internal:true,model:"Unmapped".into(),..Default::default()};
+        for pair in [vec![first.clone(),second.clone()],vec![second,first.clone()]] {
+            let all=merge(vec![unknown.clone()],pair);
+            assert_eq!(all.len(),2);
+            assert!(all.iter().all(|s| !s.internal && s.connector.is_empty() && s.model=="DELL U2723QE"));
+        }
+        let known=merge(vec![unknown],vec![first]);
+        assert_eq!(known.len(),1);
+        assert_eq!(known[0].connector,"HDMI");
+    }
+
+    #[test]
+    fn drivers_can_wrap_names_but_model_specific_parentheses_are_kept() {
+        let mut panel=screen(1,"AB");
+        panel.connector="HDMI";
+        for raw in ["Generic Monitor (G7c)", "Универсальный монитор PnP (G7c)"] {
+            panel.model=raw.into();
+            assert_eq!(panel.label(""),"G7c · HDMI · Экран 1");
+        }
+        panel.model="Generic Monitor (Unknown)".into();
+        assert_eq!(panel.label("Монитор"),"HDMI · Экран 1");
+        assert_eq!(panel.label("Generic Monitor (MO34WQC36)"),"MO34WQC36 · HDMI · Экран 1");
+        assert_eq!(friendly("G7c (HDR)"),"G7c (HDR)");
     }
 
     #[test]
@@ -657,6 +690,7 @@ mod tests {
         assert!(target(&twins, 0, 1, "Generic PnP Monitor").is_none());
         let pair = [monitor("A", "G7c"), monitor("B", "MO34WQC36")];
         assert_eq!(target(&pair, 0, 2, "MO34WQC36").unwrap().id, "B");
+        assert_eq!(target(&pair, 0, 2, "Generic Monitor (MO34WQC36)").unwrap().id, "B");
         assert!(target(&pair, 0, 2, "changed").is_none());
         let mut all = [screen(1, "A"), screen(2, "B")];
         all[1].source = all[0].source.clone();

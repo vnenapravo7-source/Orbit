@@ -1,0 +1,106 @@
+// Optional offline checks. Compile once per adapter with TIMER_TEST,
+// DESKTOP_TEST or PETS_TEST and the same Common/Portable/module sources.
+// Input: the pinned ZIP, smooth.exe or both Pets ZIPs' directory, respectively.
+// The Pets check also takes the repository's assets directory. Nothing runs.
+using System;
+using System.IO;
+using System.Reflection;
+
+sealed class OriginalTests : Orbit
+{
+    static void Check(bool success,string name)
+    {
+        if(!success)throw new Exception(name);
+        Console.WriteLine("OK "+name);
+    }
+    static string Setting(string name)
+    {
+        return (string)typeof(Tool).GetField(name,BindingFlags.NonPublic|BindingFlags.Static).GetValue(null);
+    }
+    static string Digest(string path)
+    {
+        using(var file=File.OpenRead(path))return Portable.Hash(file);
+    }
+    static void Stage(string input,string output,long length,string digest)
+    {
+        if(new FileInfo(input).Length!=length || Digest(input)!=Setting(digest))
+            throw new InvalidDataException("Expected the pinned input for "+digest);
+        Directory.CreateDirectory(Path.GetDirectoryName(output));
+        File.Copy(input,output);
+    }
+#if PETS_TEST
+    static int Manifest(string assets,string name,string path)
+    {
+        int n=0;
+        foreach(string line in File.ReadAllLines(Path.Combine(assets,"codex-pets-"+name+".sha256")))
+        {
+            string key=Portable.Members(line.Substring(66));
+            if(Digest(Path.Combine(path,key))!=line.Substring(0,64))throw new InvalidDataException(key);
+            n++;
+        }
+        return n;
+    }
+#endif
+    [STAThread] static void Main(string[] args)
+    {
+        string temporary=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            Root=temporary;
+            string home=Setting("Home");
+            if(!home.StartsWith(temporary+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Test needs its own module directory.");
+            using(var package=new Portable())
+            {
+#if TIMER_TEST
+                Stage(args[0],Path.Combine(home,"1.0.0.zip"),298223,"ZipDigest");
+                Tool.Preload(package);
+                Tool.Unpack(package,home);
+                Check(Digest(Path.Combine(home,"Timer.exe"))==Setting("ProgramDigest"),"Timer.exe");
+                string script=Path.Combine(home,"www","app.js");
+                string state=Path.Combine(home,"data.json");
+                string expected=Digest(script);
+                File.WriteAllText(state,"local");
+                using(var file=File.OpenWrite(script))file.WriteByte(0);
+                Check(Digest(script)!=expected,"corrupted script in temporary directory");
+                Tool.Unpack(package,home);
+                Check(Digest(script)==expected && File.ReadAllText(state)=="local","repair without losing tasks");
+#elif DESKTOP_TEST
+                Stage(args[0],Setting("ProgramFile"),4145664,"Digest");
+                Tool.Preload(package);
+                Tool.Configure(home);
+                string config=Path.Combine(home,"config.toml");
+                string text=File.ReadAllText(config);
+                Check(text.Contains("language = \"ru\"") && text.Contains("welcomed = true") &&
+                    text.Contains("updates = false") && text.Contains("clipboard = false"),"quiet Russian first run");
+                File.WriteAllText(config,"[general]\nwelcomed = false\n");
+                string before=Digest(config);
+                Tool.Configure(home);
+                Check(Digest(config)==before,"user profile retained");
+                Check(Tool.LocalProgram(@"C:\Тест\Панель\smooth.exe") &&
+                      !Tool.LocalProgram(@"\\server\share\smooth.exe") &&
+                      !Tool.LocalProgram(@"C:\path:file.exe"),"local executable only");
+#elif PETS_TEST
+                foreach(string part in new[]{"App","Themes"})
+                    Stage(Path.Combine(args[0],Setting(part)),Path.Combine(home,Setting(part)),
+                          part=="App"?62243681:59118123,part+"Hash");
+                Tool.Preload(package);
+                Tool.Unpack(package,home);
+                string pets=Path.Combine(home,"resources","pets");
+                Check(Digest(Path.Combine(home,"Codex Pets.exe"))==Setting("BinaryHash"),"Codex Pets.exe");
+                Check(Manifest(args[1],"app",home)==39 && Manifest(args[1],"themes",pets)==12,
+                    "all 51 files match both manifests");
+                Check(Directory.GetFiles(pets,"pet.json",SearchOption.AllDirectories).Length==11,"11 pet definitions");
+                string test=Path.Combine(pets,"lucy-black-plus","pet.json");
+                string expected=Digest(test);
+                File.WriteAllText(test,"invalid");
+                Tool.Unpack(package,home);
+                Check(Digest(test)==expected,"repair theme on second extraction");
+#else
+                throw new InvalidOperationException("Choose TIMER_TEST, DESKTOP_TEST or PETS_TEST.");
+#endif
+            }
+        }
+        finally{Directory.Delete(temporary,true);}
+    }
+}

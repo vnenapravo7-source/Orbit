@@ -53,11 +53,12 @@ sealed partial class Conversion
             }
         }
     }
-    void FFmpeg(string source,string target,string format,string input,string output,int seconds)
+    void FFmpeg(string source,string target,string format,string input,string output,int seconds,bool largeStill=false)
     {
         if(!Installed) throw new InvalidOperationException("Для этого формата требуется пакет FFmpeg.");
-        var start=new ProcessStartInfo(encoder,"-nostdin -hide_banner -loglevel error -n -max_alloc 160000000 "+
-            "-max_pixels 32000000 -protocol_whitelist file -f "+format+" -threads 2 "+input+" -i "+Quoted(source)+
+        string limits=largeStill?"-max_alloc 240000000 -max_pixels "+Heic.MaxPixels:"-max_alloc 160000000 -max_pixels 32000000";
+        var start=new ProcessStartInfo(encoder,"-nostdin -hide_banner -loglevel error -n "+limits+
+            " -protocol_whitelist file -f "+format+" -threads 2 "+input+" -i "+Quoted(source)+
             " -map_metadata -1 -map_chapters -1 -sn -dn "+output+" "+Quoted(target));
         // Never inherit a request to create a diagnostic log of local file names.
         start.EnvironmentVariables.Remove("FFREPORT");
@@ -77,10 +78,10 @@ sealed partial class Conversion
             var crop=item.Format=="HEIC" ? Heic.ExactCrop(source) : Size.Empty;
             string filter=crop.IsEmpty ? "" : "-vf format=rgb24,crop="+crop.Width+":"+crop.Height+":0:0:exact=1 ";
             FFmpeg(source,temp,"mov",crop.IsEmpty?"":"-apply_cropping none",
-                filter+"-frames:v 1 -pix_fmt rgba -update 1",120);
+                filter+"-frames:v 1 -pix_fmt rgba -update 1",120,item.Format=="HEIC");
             using(var image=Image.FromFile(temp))
             {
-                if((long)image.Width*image.Height>32000000) throw new IOException("Изображение больше 32 Мп.");
+                CheckImageSize(image.Size,item.Format=="HEIC");
                 return new Bitmap(image);
             }
         }
@@ -113,13 +114,13 @@ sealed partial class Conversion
                 FFmpeg(png,movie,"png_pipe","","-vf "+filters+
                     " -frames:v 1 -c:v libx265 -pix_fmt yuv420p -profile:v main -tag:v hvc1 -crf 18 "+
                     "-x265-params pools=none:frame-threads=1:log-level=error:info=0 "+
-                    "-colorspace bt709 -color_primaries bt709 -color_trc iec61966-2-1 -f mp4",180);
+                    "-colorspace bt709 -color_primaries bt709 -color_trc iec61966-2-1 -f mp4",180,true);
                 Heic.Package(movie,target,image.Width,image.Height);
             }
             else
                 FFmpeg(png,target,"png_pipe","","-frames:v 1 -threads 2 "+(ext=="AVIF" ?
                     "-c:v libaom-av1 -cpu-used 7 -crf 27 -still-picture 1 -pix_fmt yuv420p -f avif" :
-                    "-c:v libwebp -compression_level 3 -quality 90 -f webp"),180);
+                    "-c:v libwebp -compression_level 3 -quality 90 -f webp"),180,(long)image.Width*image.Height>32000000);
         }
         finally
         {
@@ -137,9 +138,13 @@ sealed partial class Conversion
         string format;
         switch(item.Format)
         {
-            case "MKV": case "WEBM": format="matroska"; break;
-            case "WMV": format="asf"; break;
-            case "AVI": case "MP3": case "WAV": case "FLAC": case "OGG":
+            case "MKV": case "MKA": case "WEBM": format="matroska"; break;
+            case "WMV": case "WMA": format="asf"; break;
+            case "TS": format="mpegts"; break;
+            case "MPG": case "VOB": format="mpeg"; break;
+            case "MP2": format="mp3"; break;
+            case "OPUS": case "OGV": format="ogg"; break;
+            case "AVI": case "MP3": case "WAV": case "FLAC": case "OGG": case "AAC": case "FLV":
                 format=item.Format.ToLowerInvariant(); break;
             default: format="mov"; break;
         }
@@ -154,12 +159,15 @@ sealed partial class Conversion
             case "WEBM": codec=video+"-c:v libvpx-vp9 -row-mt 1 -cpu-used 4 -crf 30 -b:v 0 -c:a libopus"; break;
             case "AVI": codec=video+"-c:v mpeg4 -q:v 3 -c:a libmp3lame -b:a 192k"; break;
             case "WMV": codec=video+"-c:v wmv2 -b:v 5M -c:a wmav2 -b:a 192k"; break;
+            case "TS": codec=video+"-c:v libx264 -preset fast -crf 20 -c:a aac -b:a 192k -f mpegts"; break;
             case "GIF": codec="-map 0:v:0 -an -vf \"fps=15,scale='min(960,iw)':-2:flags=lanczos\" -loop 0"; break;
             case "MP3": codec=audio+"-c:a libmp3lame -q:a 2"; break;
             case "M4A": codec=audio+"-c:a aac -b:a 192k"; break;
             case "WAV": codec=audio+"-c:a pcm_s16le"; break;
             case "FLAC": codec=audio+"-c:a flac"; break;
             case "OGG": codec=audio+"-c:a libvorbis -q:a 5"; break;
+            case "OPUS": codec=audio+"-c:a libopus -b:a 128k -f opus"; break;
+            case "AAC": codec=audio+"-c:a aac -b:a 192k -f adts"; break;
             default: throw new ArgumentException("Недоступный формат.");
         }
         FFmpeg(item.File.FullName,target,format,"",codec,3600);

@@ -96,11 +96,17 @@ sealed partial class Conversion
         if(n>1 && n<=8) image.RotateFlip(orientation[n-1]);
         image.RemovePropertyItem(0x112);
     }
+    internal static void CheckImageSize(Size size,bool heic)
+    {
+        int limit=heic?Heic.MaxPixels:32000000;
+        if(size.Width<1 || size.Height<1 || (long)size.Width*size.Height>limit)
+            throw new IOException("Нужно изображение до "+(limit/1000000)+" Мп.");
+    }
     void Photo(ConvertSource item,string path,string ext)
     {
         using(var image=Source(item))
         {
-            if((long)image.Width*image.Height>32000000) throw new IOException("Изображение больше 32 Мп.");
+            CheckImageSize(image.Size,item.Format=="HEIC" || ext=="HEIC");
             if(item.Format=="JPG" || item.Format=="TIFF") Orient(image);
             if(ext=="HEIC" || ext=="WEBP" || ext=="AVIF") { EncodePhoto(image,path,ext); return; }
             using(var output=File.Open(path,FileMode.CreateNew,FileAccess.Write))

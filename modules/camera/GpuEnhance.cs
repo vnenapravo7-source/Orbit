@@ -265,6 +265,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         }
         finally { Release(ref error);Release(ref code); }
     }
+    internal readonly string AdapterName;
     internal GpuEnhance()
     {
         if (Environment.OSVersion.Platform != PlatformID.Win32NT)
@@ -272,8 +273,21 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         try
         {
             int feature;
-            Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device,
-                                                          out feature, out context));
+            using(var adapter=new CameraAdapter())
+            {
+                bool selected=adapter.Handle!=IntPtr.Zero;
+                int hr=D3D11CreateDevice(adapter.Handle,selected?0:1,IntPtr.Zero,0,IntPtr.Zero,0,7,
+                    out device,out feature,out context);
+                if(selected && (hr<0 || feature<0xb000))
+                {
+                    Release(ref context);Release(ref device);
+                    selected=false;
+                    hr=D3D11CreateDevice(IntPtr.Zero,1,IntPtr.Zero,0,IntPtr.Zero,0,7,
+                        out device,out feature,out context);
+                }
+                Marshal.ThrowExceptionForHR(hr);
+                AdapterName=selected?adapter.Name:"";
+            }
             if (feature < 0xb000)
                 throw new NotSupportedException("Требуется Direct3D 11, уровень 11.0.");
             shader=Compile("Enhance");

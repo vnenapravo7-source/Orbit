@@ -139,7 +139,7 @@ partial class Tool
             if(failure!=null)throw new InvalidOperationException(failure);
             if(until!=null)Check(until(),"timeout waiting for "+label);
         }
-        internal async Task Run(string vImage,string palmImage)
+        internal async Task Run(string vImage,string palmImage,string sideImage)
         {
             bool real=vImage!=null;
             var old=Sample(null,Color.IndianRed);
@@ -190,6 +190,12 @@ partial class Tool
                     await Pump(v,930);
                     Check(commands==1 && !form.awaitingShot,"held sign does not repeat");
                     await Pump(old,950);
+                    if(sideImage!=null)
+                    {
+                        await Pump(Sample(sideImage,Color.Black),1850);
+                        Check(!form.hidden && commands==1,"sideways open hand must not toggle camera");
+                        await Pump(old,950);
+                    }
                     await Pump(palm,5500,()=>form.hidden,"palm to hide");
                 }
                 else form.Black();
@@ -250,16 +256,16 @@ partial class Tool
             }
         }
     }
-    internal Task RunShotProbe(string v,string palm){return new ShotProbe(this).Run(v,palm);}
+    internal Task RunShotProbe(string v,string palm,string side){return new ShotProbe(this).Run(v,palm,side);}
 }
 
 static class CameraShotTests
 {
     [STAThread] static int Main(string[] args)
     {
-        if(args.Length!=0 && (args.Length!=4 || args[0]!="--models"))return 2;
+        if(args.Length!=0 && ((args.Length!=4 && args.Length!=5) || args[0]!="--models"))return 2;
         string path=Path.Combine(Path.GetTempPath(),"sTools-shot-"+Guid.NewGuid().ToString("N"));
-        bool models=args.Length==4;
+        bool models=args.Length>=4;
         try
         {
             Tool.ShotRoot(path);
@@ -272,7 +278,7 @@ static class CameraShotTests
                 form.BeginInvoke((Action)(async delegate{
                     try
                     {
-                        await form.RunShotProbe(models?args[2]:null,models?args[3]:null);
+                        await form.RunShotProbe(models?args[2]:null,models?args[3]:null,args.Length==5?args[4]:null);
                         status=0;
                     }
                     catch(Exception ex){Console.Error.WriteLine(ex);}

@@ -113,6 +113,19 @@ sealed class GestureTests
 
     static void Actions()
     {
+        foreach(var mask in new[]{HandActions.Palm,HandActions.Wave,HandActions.Victory,HandActions.Horns})
+        {
+            var cue=new Feed(mask);
+            var hand=Hand();hand.Upright=0;
+            var pose=mask==HandActions.Victory?Pose.Victory:mask==HandActions.Horns?Pose.Horns:Pose.Palm;
+            for(int i=0;i<18;i++)cue.Track.Observe(pose,hand,true,80*i,80*i);
+            Check(cue.Queue.Count==0 && cue.Feedback.Exists(f=>!f.Fired && f.Progress==0 &&
+                f.Text.Contains("вверх")),"horizontal hand prompts without executing "+mask);
+            cue.Feedback.Clear();
+            cue.Track.Observe(Pose.None,hand,false,1900,1900);
+            cue.Track.Observe(Pose.Fist,hand,true,2000,2000);
+            Check(cue.Feedback.TrueForAll(f=>String.IsNullOrEmpty(f.Text)),"do not prompt for other actions");
+        }
         var feed=new Feed(HandActions.All);
         feed.Hold(Pose.Palm);
         feed.Take(Pose.Palm);

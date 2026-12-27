@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -137,8 +138,109 @@ static class VirtualCameraTests
             }
     }
 
+    // Thin stripes reveal point sampling and incorrect pixel centres. A
+    // downscale must integrate the whole footprint, including partial edges.
+    static void SmallerCalls()
+    {
+        foreach(int from in new[]{24,16,12,8})
+        foreach(int size in new[]{6,8,12,16}.Where(x=>x<from))
+        using(var tile=new Bitmap(from,from))
+        {
+            for(int y=0;y<from;y++)for(int x=0;x<from;x++)
+                tile.SetPixel(x,y,((x+2*y)%3)==0 ? Color.White : Color.FromArgb(0,255,0,0));
+            var nv=new byte[size*size*3/2];
+            VirtualFrames.ConvertFrame(tile,nv,size,size);
+            for(int y=0;y<size;y++)for(int x=0;x<size;x++)
+            {
+                int energy=0;
+                for(int yy=y*from;yy<(y+1)*from;yy++)
+                for(int xx=x*from;xx<(x+1)*from;xx++)
+                    if((xx/size+2*(yy/size))%3==0)energy+=255;
+                int expected=16+(220*((energy+from*from/2)/(from*from))+128)/256;
+                Check(Math.Abs(nv[y*size+x]-expected)<=1,"virtual call "+from+" to "+size+
+                    " at "+x+","+y+" expected "+expected+" got "+nv[y*size+x]);
+            }
+            Check(nv.Skip(size*size).All(v=>v==128),"invisible red must not tint video");
+        }
+    }
+    // Independent scalar reference, including transparent edges, cropped
+    // fractional weights, black bars and interleaved chroma.
+    static void ColourAccuracy(int fromW,int fromH,int w,int h)
+    {
+        var noise=new Random(fromW*107+fromH);
+        var expected=new byte[w*h*3/2];
+        using(var tile=new Bitmap(fromW,fromH))
+        {
+            for(int y=0;y<fromH;y++)for(int x=0;x<fromW;x++)
+                tile.SetPixel(x,y,Color.FromArgb(noise.Next(256),noise.Next(256),noise.Next(256),noise.Next(256)));
+            var frame=new byte[expected.Length];
+            VirtualFrames.ConvertFrame(tile,frame,w,h);
+            var box=MediaView.Fit(tile.Size,new Rectangle(0,0,w,h));
+            int area=fromW*fromH;
+            for(int y=0;y<h;y+=2)for(int x=0;x<w;x+=2)
+            {
+                int r=0,g=0,b=0;
+                for(int yy=y;yy<y+2;yy++)for(int xx=x;xx<x+2;xx++)
+                {
+                    int rr=0,gg=0,bb=0;
+                    if(box.Contains(xx,yy))
+                    {
+                        for(int j=0;j<fromH;j++)for(int i=0;i<fromW;i++)
+                        {
+                            var p=tile.GetPixel(((xx-box.X)*fromW+i)/box.Width,((yy-box.Y)*fromH+j)/box.Height);
+                            rr+=(p.A*p.R+127)/255;gg+=(p.A*p.G+127)/255;bb+=(p.A*p.B+127)/255;
+                        }
+                        rr=(rr+area/2)/area;gg=(gg+area/2)/area;bb=(bb+area/2)/area;
+                    }
+                    expected[yy*w+xx]=(byte)(16+(66*rr+129*gg+25*bb+128)/256);
+                    r+=rr;g+=gg;b+=bb;
+                }
+                int k=w*h+w*y/2+x;
+                expected[k]=(byte)(128+((-38*r-74*g+112*b+512)>>10));
+                expected[k+1]=(byte)(128+((112*r-94*g-18*b+512)>>10));
+            }
+            Check(frame.SequenceEqual(expected),"colour and alpha "+fromW+"x"+fromH+" to "+w+"x"+h);
+        }
+    }
+    static void Benchmark()
+    {
+        using(var frame=new Bitmap(3840,2160))
+        {
+            using(var g=Graphics.FromImage(frame))
+                for(int i=0;i<3840;i+=16)g.FillRectangle(i%32==0?Brushes.Blue:Brushes.Red,i,0,16,2160);
+            foreach(int h in new[]{720,1080,1440,2160})
+            {
+                int w=h*16/9;
+                var nv=new byte[w*h*3/2];
+                var ms=new List<double>();
+                for(int i=0;i<16;i++)
+                {
+                    var t=Stopwatch.StartNew();
+                    VirtualFrames.ConvertFrame(frame,nv,w,h);
+                    if(i>=3)ms.Add(t.Elapsed.TotalMilliseconds);
+                }
+                ms.Sort();
+                Console.WriteLine("2160p to {0}p NV12 median {1:F2} ms, max {2:F2} ms",h,ms[6],ms.Last());
+                Check(nv[0]==41 && nv[w-1]==82,"retain outer edges");
+            }
+        }
+    }
     static void Frames()
     {
+        var stats=new CameraDelivery();
+        int now=Int32.MaxValue-500;
+        stats.Reset(now);
+        for(int i=0;i<60;i++)stats.Written(i!=59,i<41);
+        Check(stats.Read(now+300)=="","warm-up window");
+        string line=stats.Read(unchecked(now+1000));
+        Check(line.Contains("Новые 41") && line.Contains("Повторы 18") && line.Contains("Чёрные 1"),
+            "delivered frames distinct from repeats and placeholders");
+        Check(Tool.OutputDescription(2160,30,1080,true,line).Contains("чёрный кадр") &&
+            !Tool.OutputDescription(2160,30,1080,true,line).Contains("Новые 41"),"hidden status");
+        Check(Tool.OutputDescription(1440,60,720,false,line).Contains("Запрос 720p"),"call mode");
+        Check(stats.Read(unchecked(now+2000)).Contains("Нет запросов"),"paused consumer");
+        stats.Reset(0);
+        Check(stats.Read(500)=="","renegotiation clears previous rate");
         var full=new Size(1920,1080);
         Check(VirtualFrames.ResolveHeight(0,720,full)==1080,"use actual physical size");
         Check(VirtualFrames.ResolveHeight(0,1080,new Size(1440,1080))==1080,"retain non-widescreen");
@@ -170,9 +272,13 @@ static class VirtualCameraTests
             using(var g=Graphics.FromImage(tile))g.Clear(Color.White);
             var frame=new byte[output.Length];
             output.Update(1,false);
-            Check(!output.Pull(frame),"initial black");
+            bool fresh;
+            Check(!output.Pull(frame,out fresh) && !fresh,"initial black");
             output.Offer(tile,1);
-            Check(output.Pull(frame) && frame[1280*360+640]>180,"synthetic image");
+            Check(output.Pull(frame,out fresh) && fresh && frame[1280*360+640]>180,"synthetic image");
+            Check(output.Pull(frame,out fresh) && !fresh,"cached copy doesn't count as new");
+            output.Offer(tile,1);
+            Check(output.Pull(frame,out fresh) && fresh,"new exposure counts even if the image is still");
             output.Detach();
             Check(!output.NeedsFrame && !output.Pull(frame) && frame[1280*360+640]==16,"reconnection cannot reuse pixels");
             output.Offer(tile,1);
@@ -263,7 +369,13 @@ static class VirtualCameraTests
     [MTAThread]
     static void Main(string[] args)
     {
-        Setup();Lifecycle();Frames();
+        if(args.Contains("--bench"))Benchmark();
+        Setup();Lifecycle();Frames();SmallerCalls();
+        foreach(int size in new[]{12,16,18,24,36,39})ColourAccuracy(size,size,12,12);
+        ColourAccuracy(21,13,16,14);
+        ColourAccuracy(23,31,20,16);
+        ColourAccuracy(24,18,16,10);
+        ColourAccuracy(4,8,6,8);
         if(Environment.OSVersion.Platform==PlatformID.Win32NT)
         {
             MediaEvents();

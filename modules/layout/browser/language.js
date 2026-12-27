@@ -52,12 +52,17 @@ function appointment(when,title) {
         'DTSTART:'+stamp(new Date(when)),'DURATION:PT30M','SUMMARY:'+subject,'BEGIN:VALARM',
         'TRIGGER:-PT10M','ACTION:DISPLAY','DESCRIPTION:Встреча','END:VALARM','END:VEVENT','END:VCALENDAR',''].join('\r\n');
 }
-async function translate(input,sourceLanguage,targetLanguage) {
+async function translate(input,sourceLanguage,targetLanguage,progress) {
     if (!globalThis.Translator) throw new Error('В этом браузере нет встроенного перевода. Обновите Chrome или Edge.');
     const opts={sourceLanguage,targetLanguage};
     if (await Translator.availability(opts)==='unavailable')
         throw new Error('Браузер не поддерживает эту языковую пару на устройстве.');
-    const translator=await Translator.create(opts);
+    const translator=await Translator.create({...opts,monitor(m) {
+        m.addEventListener('downloadprogress',event=>{
+            if(progress && Number.isFinite(event.loaded))
+                progress(Math.max(0,Math.min(100,Math.round(event.loaded*100))));
+        });
+    }});
     try { return await translator.translate(input); }
     finally { translator.destroy(); }
 }

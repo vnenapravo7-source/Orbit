@@ -42,9 +42,10 @@ internal sealed class Mark
             return Box.Width >= 2 && Box.Height >= 2;
         }
     }
+    internal static int LabelPixels(int weight) {return 13+3*weight;}
     internal Font LabelFont()
     {
-        return new Font("Segoe UI", 13 + 3 * Weight, FontStyle.Bold, GraphicsUnit.Pixel);
+        return new Font("Segoe UI", LabelPixels(Weight), FontStyle.Bold, GraphicsUnit.Pixel);
     }
     internal void Draw(Graphics g)
     {
@@ -310,21 +311,27 @@ internal sealed class ShotDocument : IDisposable
     }
     static void Smooth(int[] a, int start, int step, int count, int radius, int[] line)
     {
-        int r=0, g=0, b=0, left=0, right=0;
+        // A camera snapshot can contain a transparent background. Preserve
+        // the silhouette and never blend hidden RGB into the foreground.
+        int r=0, g=0, b=0, coverage=0, left=0, right=0;
         for (int i=0; i<count; i++)
         {
             while (right<count && right<=i+radius)
             {
                 int c=a[start+step*right++];
-                r+=(c>>16)&255; g+=(c>>8)&255; b+=c&255;
+                int alpha=(int)((uint)c>>24);
+                coverage+=alpha;
+                r+=((c>>16)&255)*alpha; g+=((c>>8)&255)*alpha; b+=(c&255)*alpha;
             }
             if (left<i-radius)
             {
                 int c=a[start+step*left++];
-                r-=(c>>16)&255; g-=(c>>8)&255; b-=c&255;
+                int alpha=(int)((uint)c>>24);
+                coverage-=alpha;
+                r-=((c>>16)&255)*alpha; g-=((c>>8)&255)*alpha; b-=(c&255)*alpha;
             }
-            int n=right-left;
-            line[i]=unchecked((int)0xff000000) | ((r/n)<<16) | ((g/n)<<8) | (b/n);
+            int opacity=a[start+step*i]&unchecked((int)0xff000000);
+            line[i]=opacity==0 || coverage==0?0:opacity | ((r/coverage)<<16) | ((g/coverage)<<8) | (b/coverage);
         }
         for (int i=0; i<count; i++) a[start+step*i]=line[i];
     }

@@ -8,6 +8,7 @@ using System.Windows.Forms;
 sealed class CameraPreview : MediaView
 {
     Bitmap before;
+    readonly PreviewRaster raster=new PreviewRaster();
     float split=.5f;
     float centerX=.5f,centerY=.5f;
     int magnification=1;
@@ -35,6 +36,7 @@ sealed class CameraPreview : MediaView
     }
     internal void Pair(Bitmap image,Bitmap reference)
     {
+        if(image==null)raster.Dispose();
         if(before!=null)before.Dispose();
         before=reference;
         Present(image);
@@ -117,39 +119,53 @@ sealed class CameraPreview : MediaView
     protected override void OnPaint(PaintEventArgs e)
     {
         var g=e.Graphics;
-        if(Black || Frame==null || before==null && magnification==1)base.OnPaint(e);
+        if(Black || Frame==null)base.OnPaint(e);
         else
         {
-            g.Clear(BackColor);
             var zone=Area;
-            if(zone.Width<3 || zone.Height<3)return;
+            if(zone.Width<3 || zone.Height<3){g.Clear(BackColor);return;}
             var state=g.Save();
-            using(var path=MediaStyle.Round(new Rectangle(0,0,Width-1,Height-1),12))
+            bool scaled=Width<=8192 && Height<=8192 && (long)Width*Height<=9000000;
+            if(scaled)
             {
-                g.SetClip(path);g.FillRectangle(Brushes.Black,ClientRectangle);
+                var target=raster.Render(ClientSize,zone,BackColor,Frame,before,(int)(zone.Width*split),
+                    magnification,centerX,centerY);
+                g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                g.CompositingMode=CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(target,0,0);
+                g.CompositingMode=CompositingMode.SourceOver;
+            }
+            else
+            {
+                g.Clear(BackColor);
+                using(var path=MediaStyle.Round(new Rectangle(0,0,Width-1,Height-1),12))g.SetClip(path);
+                g.FillRectangle(Brushes.Black,ClientRectangle);
                 g.InterpolationMode=magnification>1?InterpolationMode.NearestNeighbor:InterpolationMode.Bilinear;
                 g.PixelOffsetMode=PixelOffsetMode.Half;
                 DrawBitmap(g,Frame,zone);
-                if(before!=null)
+            }
+            if(before!=null)
+            {
+                int x=zone.X+(int)(zone.Width*split),y=zone.Top+zone.Height/2;
+                if(!scaled)
                 {
-                    int x=zone.X+(int)(zone.Width*split),y=zone.Top+zone.Height/2;
                     var section=g.Save();
                     var left=new Rectangle(zone.X,zone.Y,x-zone.X,zone.Height);
                     g.SetClip(left,CombineMode.Intersect);
                     g.FillRectangle(Brushes.Black,left);
                     DrawBitmap(g,before,zone);
                     g.Restore(section);
-                    using(var pen=new Pen(Color.White,2))g.DrawLine(pen,x,zone.Top,x,zone.Bottom);
-                    g.SmoothingMode=SmoothingMode.AntiAlias;
-                    g.FillEllipse(Brushes.White,x-14,y-14,28,28);
-                    using(var pen=new Pen(Color.FromArgb(29,31,34),2))
-                    {
-                        g.DrawLines(pen,new[]{new Point(x-3,y-4),new Point(x-7,y),new Point(x-3,y+4)});
-                        g.DrawLines(pen,new[]{new Point(x+3,y-4),new Point(x+7,y),new Point(x+3,y+4)});
-                    }
-                    if(x-zone.Left>72)DrawBadge(g,"До",zone.Left+8,zone.Top+8,54);
-                    if(zone.Right-x>98)DrawBadge(g,"После",zone.Right-90,zone.Top+8,82);
                 }
+                using(var pen=new Pen(Color.White,2))g.DrawLine(pen,x,zone.Top,x,zone.Bottom);
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                g.FillEllipse(Brushes.White,x-14,y-14,28,28);
+                using(var pen=new Pen(Color.FromArgb(29,31,34),2))
+                {
+                    g.DrawLines(pen,new[]{new Point(x-3,y-4),new Point(x-7,y),new Point(x-3,y+4)});
+                    g.DrawLines(pen,new[]{new Point(x+3,y-4),new Point(x+7,y),new Point(x+3,y+4)});
+                }
+                if(x-zone.Left>72)DrawBadge(g,"До",zone.Left+8,zone.Top+8,54);
+                if(zone.Right-x>98)DrawBadge(g,"После",zone.Right-90,zone.Top+8,82);
             }
             g.Restore(state);
         }
@@ -182,7 +198,7 @@ sealed class CameraPreview : MediaView
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing){fade.Dispose();ClearReference();}
+        if(disposing){raster.Dispose();fade.Dispose();ClearReference();}
         base.Dispose(disposing);
     }
 }
