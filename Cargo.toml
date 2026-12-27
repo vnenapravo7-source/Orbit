@@ -1,7 +1,8 @@
 [workspace]
+exclude=["vendor/i-slint-backend-winit"]
 [package]
 name="hub"
-version="0.4.2"
+version="0.5.0"
 edition="2021"
 [dependencies]
 aes-gcm={version="0.10.3",default-features=false,features=["aes","alloc"]}
@@ -9,20 +10,24 @@ base64="0.22"
 getrandom="0.4"
 flate2="1"
 image-webp="0.2.5"
+tiny-skia={version="0.11.4",default-features=false,features=["std"]}
 nnnoiseless={version="0.5.2",default-features=false}
 sha2="0.10"
 serde_json="1"
 serde={version="1",features=["derive"]}
-hidapi="2.6"
 slint={version="=1.13.1",default-features=false,features=["std","backend-winit","renderer-software","renderer-femtovg","compat-1-2","unstable-winit-030"]}
 rusqlite={version="0.37",features=["bundled"]}
 [target.'cfg(windows)'.dependencies]
 windows-core="0.61"
-windows={version="0.61",features=["Win32_Media_Audio_Endpoints","Win32_Media_KernelStreaming","Win32_Media_Multimedia","Win32_Devices_Bluetooth","Win32_System_Wmi","Win32_System_Rpc","Win32_System_Registry","Win32_System_Com","Win32_Graphics_Gdi","Win32_Devices_Display","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_System_LibraryLoader","Win32_UI_Input_KeyboardAndMouse","Win32_System_Threading","Win32_Security","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_UI_Shell_PropertiesSystem","Win32_Devices_FunctionDiscovery","Win32_Devices_Properties","Win32_Devices_DeviceAndDriverInstallation","Win32_System_DataExchange","Win32_System_Ole","Win32_System_Memory","Win32_Graphics_GdiPlus","Win32_UI_HiDpi"]}
+windows={version="0.61",features=["Win32_Media_Audio_Endpoints","Win32_Media_KernelStreaming","Win32_Media_Multimedia","Win32_Devices_Bluetooth","Win32_Devices_HumanInterfaceDevice","Win32_System_Wmi","Win32_System_Rpc","Win32_System_Registry","Win32_System_Com","Win32_Graphics_Gdi","Win32_Devices_Display","Devices_Display","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_System_LibraryLoader","Win32_UI_Input_KeyboardAndMouse","Win32_System_Threading","Win32_System_WinRT","Win32_System_IO","Win32_System_Pipes","Win32_Storage_FileSystem","Win32_Graphics_Dwm","Win32_UI_Controls","Win32_Security","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_UI_Shell_PropertiesSystem","Win32_Devices_FunctionDiscovery","Win32_Devices_Properties","Win32_Devices_DeviceAndDriverInstallation","Win32_System_DataExchange","Win32_System_Ole","Win32_System_Memory","Win32_Graphics_GdiPlus","Win32_UI_HiDpi"]}
 [profile.dev]
 debug=0
 [profile.release]
 opt-level="s"
 strip=true
+# Slint 1.13.1 divides by zero on devices returning a default refresh rate.
+# Keep the patch reproducible on both CI and clean Windows builds.
+[patch.crates-io]
+i-slint-backend-winit={path="vendor/i-slint-backend-winit"}
 [features]
 offline=[]

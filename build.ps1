@@ -5,7 +5,7 @@ try {
     $framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs = foreach ($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing',
-            'Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml',
+            'System.Xml','Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml',
             'System.IO.Compression','System.Speech','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
         $path = Join-Path $framework "$name.dll"
         if (!(Test-Path $path)) { $path = Join-Path $framework "WPF\$name.dll" }
@@ -24,9 +24,24 @@ try {
     cargo build --locked --target $target --target-dir target --release --bin audio --bin battery --bin brightness
     if ($LASTEXITCODE) { throw 'Native module build failed' }
     foreach ($id in $ids) { Copy-Item "$bin\$id.exe" dist\packages }
+    $cameraManifest = 'modules/camera/virtual/Cargo.toml'
+    cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
+    if ($LASTEXITCODE) { throw 'Virtual camera source build failed' }
+    $prevSource = $env:STOOLS_CAMERA_DLL
+    try {
+        $env:STOOLS_CAMERA_DLL = (Resolve-Path "$bin\stools_camera_source.dll").Path
+        $digest = (Get-FileHash -LiteralPath $env:STOOLS_CAMERA_DLL -Algorithm SHA256).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath "$bin\camera-source.sha256" -Encoding ASCII -Value $digest
+        cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --bin stools-camera-setup
+        if ($LASTEXITCODE) { throw 'Virtual camera installer build failed' }
+    } finally { $env:STOOLS_CAMERA_DLL = $prevSource }
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
+        if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert','camera')) { $sources += 'modules/shared/Portable.cs' }
+        if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
+        if ($id -in @('pets','timer','desktop')) { $sources += '/define:PRELOAD' }
+        if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
         if ($id -eq "cat") { foreach ($res in Get-ChildItem modules/sphynx/*.json) { $sources += "/resource:$($res.FullName),sTools.$($res.Name)" } }
         if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
         if ($id -eq 'layout') {
@@ -34,11 +49,36 @@ try {
                 $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
             }
         }
-        if ($id -eq 'camera' -or $id -eq 'studio') {
+        if (($id -in @('camera','studio','convert','cooling','cat','trace','home','voice','wall','layout')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
-        if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs") }
+        if ($id -in @('camera','studio')) { $sources += '/unsafe' }
+        if ($id -in @('home','voice','wall','tasks','history','cooling','trace','layout','cat')) { $sources += 'modules/camera/MediaUi.cs' }
+        if ($id -eq 'camera') { $sources += @('modules/convert/Package.cs',"/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
+        if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
+        if ($Test -and $id -in @('camera','studio')) {
+            $entry = if ($id -eq "camera") { 'MediaCamera' } else { 'MediaStudio' }
+            $testSources = $sources + @("/main:$entry", "tests/$entry.cs")
+            Build-ManagedModule exe "target/$entry.exe" $testSources
+            & "./target/$entry.exe"
+            if ($LASTEXITCODE) { throw "$entry tests failed" }
+        }
+        if ($Test -and $id -eq 'camera') {
+            foreach ($suite in @('Resolution','Portrait')) {
+                $testSources = $sources + @("/main:${suite}Tests", "tests/$suite.cs")
+                Build-ManagedModule exe "target/${suite}Tests.exe" $testSources
+                & "./target/${suite}Tests.exe"
+                if ($LASTEXITCODE) { throw "$suite tests failed" }
+            }
+        }
+        if ($Test -and $id -in @('home','voice','wall')) {
+            $entry = if ($id -eq "voice") { 'VoiceTest' } else { 'Tool' }
+            $testSources = $sources + @("/main:$entry", "/define:$($id.ToUpperInvariant())_TEST")
+            Build-ManagedModule exe "target/$($id)Tests.exe" $testSources
+            & "./target/$($id)Tests.exe"
+            if ($LASTEXITCODE) { throw "$id tests failed" }
+        }
         $ids += $id
     }
     New-Item -ItemType Directory -Force dist\compressed | Out-Null
@@ -69,16 +109,37 @@ try {
     if ($Test) {
         cargo test --locked --features offline --target $target --target-dir target --release
         if ($LASTEXITCODE) { throw 'Native checks failed' }
+        cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
+        if ($LASTEXITCODE) { throw 'Virtual camera tests failed' }
+        Build-ManagedModule exe 'target/SphynxTests.exe' @('tests/Sphynx.cs','modules/cat/Model.cs')
+        & ./target/SphynxTests.exe
+        if ($LASTEXITCODE) { throw 'Sphynx GLB tests failed' }
+        Build-ManagedModule exe 'target/MonitoringTests.exe' @('tests/Monitoring.cs')
+        & ./target/MonitoringTests.exe (Resolve-Path 'dist/packages').Path
+        if ($LASTEXITCODE) { throw 'Monitoring tests failed' }
+        $traceTests = @('/main:TraceTests','tests/Trace.cs','modules/Common.cs','modules/shared/Portable.cs','modules/camera/MediaUi.cs','modules/trace.cs')
+        $traceTests += @(Get-ChildItem 'modules/trace/*.cs' | ForEach-Object { $_.FullName })
+        Build-ManagedModule exe 'target/TraceTests.exe' $traceTests
+        & ./target/TraceTests.exe
+        if ($LASTEXITCODE) { throw 'Trace checks failed' }
+        $convertTests = @('/main:ConvertTests','tests/Convert.cs','modules/Common.cs','modules/shared/Portable.cs','modules/convert.cs')
+        $convertTests += @(Get-ChildItem 'modules/convert/*.cs' | ForEach-Object { $_.FullName })
+        Build-ManagedModule exe 'target/ConvertTests.exe' $convertTests
+        & ./target/ConvertTests.exe
+        if ($LASTEXITCODE) { throw 'Convert checks failed' }
+        Build-ManagedModule exe 'target/PortableTests.exe' @('tests/Portable.cs','modules/shared/Portable.cs')
+        & ./target/PortableTests.exe
+        if ($LASTEXITCODE) { throw 'Portable checks failed' }
         Build-ManagedModule exe 'target\Checks.exe' @('tests\Modules.cs')
         & .\target\Checks.exe
         if ($LASTEXITCODE) { throw 'Managed checks failed' }
         Build-ManagedModule exe 'target\CaptureChecks.exe' @('tests\Capture.cs','modules\capture\Document.cs','modules\capture\Editor.cs')
         & .\target\CaptureChecks.exe
         if ($LASTEXITCODE) { throw 'Capture checks failed' }
-        Build-ManagedModule exe 'target/CameraRegression.exe' @('tests/CameraRegression.cs','modules/studio/Movie.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
+        Build-ManagedModule exe 'target/CameraRegression.exe' @('tests/CameraRegression.cs','modules/studio/Movie.cs','modules/studio/Edition.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
         & ./target/CameraRegression.exe
         if ($LASTEXITCODE) { throw 'Camera regression failed' }
-        Build-ManagedModule exe 'target/StudioTests.exe' @('tests/Studio.cs','modules/studio/Movie.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
+        Build-ManagedModule exe 'target/StudioTests.exe' @('tests/Studio.cs','modules/studio/Movie.cs','modules/studio/Edition.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
         & ./target/StudioTests.exe
         if ($LASTEXITCODE) { throw 'Studio checks failed' }
         Build-ManagedModule exe 'target/Shortcuts.exe' @('tests/Shortcuts.cs')

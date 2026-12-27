@@ -5,8 +5,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-// Coordinates are always pixels of the first frame, even after several crops.
-internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text, Brush }
+// Marks use current bitmap coordinates. A crop narrows View. Extending a view
+// creates a new coordinate space from its visible pixels only.
+internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text, Brush, Rectangle, Lens, Extend }
 
 internal sealed class Mark
 {
@@ -14,6 +15,8 @@ internal sealed class Mark
     internal Point A, B;
     internal Color Color;
     internal int Weight, Number;
+    internal bool RoundLens = true, Mirror;
+    internal int Power = 2;
     internal string Caption;
     readonly List<Point> stroke = new List<Point>();
     internal void MoveTo(Point point)
@@ -35,6 +38,7 @@ internal sealed class Mark
             if (Kind == Instrument.Text) return !string.IsNullOrWhiteSpace(Caption);
             if (Kind == Instrument.Number || Kind == Instrument.Brush) return true;
             if (Kind == Instrument.Arrow) return Box.Width + Box.Height >= 4;
+            if (Kind == Instrument.Lens) return Math.Min(Box.Width,Box.Height) >= 6;
             return Box.Width >= 2 && Box.Height >= 2;
         }
     }
@@ -71,6 +75,11 @@ internal sealed class Mark
                     g.FillRectangle(highlighter, Box);
                 g.DrawRectangle(pen, Box);
             }
+            else if (Kind == Instrument.Rectangle)
+            {
+                pen.Alignment=PenAlignment.Inset;
+                g.DrawRectangle(pen, Box);
+            }
             else if (Kind == Instrument.Number)
             {
                 string s = Number.ToString();
@@ -94,6 +103,37 @@ internal sealed class Mark
                 }
             }
         }
+    }
+
+    // The sample lies wholly inside the destination. Never magnify pixels hidden
+    // by a crop, even when the lens touches a cropped edge.
+    internal void DrawLens(Graphics g, Bitmap image, Rectangle view)
+    {
+        var target = Rectangle.Intersect(Box,view);
+        int side = Math.Min(target.Width,target.Height);
+        if (side < 6) return;
+        var area = new Rectangle(target.X+(target.Width-side)/2,
+            target.Y+(target.Height-side)/2, side, side);
+        int sample = Math.Max(1,side/Math.Max(2,Math.Min(6,Power)));
+        int inset = (side-sample)/2;
+        var source = new Rectangle(area.X+inset,area.Y+inset,sample,sample);
+        var state = g.Save();
+        try
+        {
+            using (var shape=new GraphicsPath())
+            using (var rim=new Pen(Color, Math.Max(1, Math.Min(side/4,Weight))))
+            {
+                if (RoundLens) shape.AddEllipse(area); else shape.AddRectangle(area);
+                g.SetClip(shape, CombineMode.Intersect);
+                g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode=PixelOffsetMode.Half;
+                g.DrawImage(image,area,source,GraphicsUnit.Pixel);
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                rim.Alignment=PenAlignment.Inset;
+                g.DrawPath(rim,shape);
+            }
+        }
+        finally { g.Restore(state); }
     }
 }
 
@@ -119,7 +159,7 @@ internal sealed class ShotDocument : IDisposable
     {
         if (!mark.Valid) return;
         if (mark.Kind == Instrument.Number) mark.Number = NextNumber;
-        if (mark.Kind == Instrument.Crop && mark.Box == View) return;
+        if ((mark.Kind == Instrument.Crop || mark.Kind == Instrument.Extend) && mark.Box == View) return;
         Apply(mark);
         edits.RemoveRange(position, edits.Count-position);
         edits.Add(mark);
@@ -127,6 +167,27 @@ internal sealed class ShotDocument : IDisposable
     }
     void Apply(Mark mark)
     {
+        if (mark.Kind == Instrument.Extend)
+        {
+            Expand(mark.Box,mark.Mirror);
+            return;
+        }
+        if (mark.Kind == Instrument.Lens)
+        {
+            // Read a clone to avoid GDI+ reading pixels it already overwrote.
+            var box = Rectangle.Intersect(mark.Box,View);
+            if (Math.Min(box.Width,box.Height)<6) return;
+            using (var excerpt=Canvas.Clone(box,PixelFormat.Format32bppArgb))
+            using (var g=Graphics.FromImage(Canvas))
+            {
+                g.TranslateTransform(box.X,box.Y);
+                var lens = new Mark { Kind=Instrument.Lens,A=Point.Empty,
+                    B=new Point(box.Width,box.Height),Power=mark.Power,
+                    Weight=mark.Weight,RoundLens=mark.RoundLens,Color=mark.Color };
+                lens.DrawLens(g,excerpt,new Rectangle(Point.Empty,box.Size));
+            }
+            return;
+        }
         if (mark.Kind == Instrument.Crop || mark.Kind == Instrument.Blur)
         {
             var box = Rectangle.Intersect(mark.Box, View);
@@ -146,6 +207,12 @@ internal sealed class ShotDocument : IDisposable
     {
         NextNumber = 1;
         View = new Rectangle(Point.Empty, original.Size);
+        if (Canvas.Size != original.Size)
+        {
+            var replacement=new Bitmap(original.Width,original.Height,PixelFormat.Format32bppArgb);
+            Canvas.Dispose();
+            Canvas=replacement;
+        }
         using (var g = Graphics.FromImage(Canvas))
         {
             g.CompositingMode=CompositingMode.SourceCopy;
@@ -157,6 +224,66 @@ internal sealed class ShotDocument : IDisposable
     internal void Redo() { if (CanRedo) { Apply(edits[position]); position++; } }
     internal Bitmap Export() { return Canvas.Clone(View, PixelFormat.Format32bppArgb); }
     public void Dispose() { Canvas.Dispose(); }
+
+    internal static bool Fits(Rectangle size)
+    {
+        return size.Width >= 2 && size.Height >= 2 && size.Width <= 32767 &&
+               size.Height <= 32767 && (long)size.Width*size.Height <= 64000000;
+    }
+    static int Reflect(int p,int count)
+    {
+        int cycle = count*2;
+        p=((p%cycle)+cycle)%cycle;
+        return p<count ? p : cycle-1-p;
+    }
+    void Expand(Rectangle box, bool mirror)
+    {
+        if (!Fits(box) || !box.Contains(View))
+            throw new ArgumentOutOfRangeException("box","Холст должен умещаться в 64 Мп и 32 767 пикселей по стороне.");
+        int dx=View.Left-box.Left, dy=View.Top-box.Top;
+        var target = new Bitmap(box.Width,box.Height,PixelFormat.Format32bppArgb);
+        try
+        {
+            var source=Canvas.LockBits(new Rectangle(Point.Empty,Canvas.Size),ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
+            {
+                var dest=target.LockBits(new Rectangle(Point.Empty,target.Size),ImageLockMode.WriteOnly,
+                    PixelFormat.Format32bppArgb);
+                try
+                {
+                    int[] visible = new int[View.Width], row = new int[box.Width];
+                    for (int y=0; y<box.Height; y++)
+                    {
+                        bool inside=y>=dy && y<dy+View.Height;
+                        if (inside || mirror)
+                        {
+                            int sy=View.Top + Reflect(y-dy,View.Height);
+                            Marshal.Copy(IntPtr.Add(source.Scan0,sy*source.Stride+View.Left*4),
+                                visible,0,View.Width);
+                        }
+                        if (mirror)
+                        {
+                            for (int x=0; x<dx; x++) row[x]=visible[Reflect(x-dx,View.Width)];
+                            for (int x=dx+View.Width; x<box.Width; x++) row[x]=visible[Reflect(x-dx,View.Width)];
+                        }
+                        else if (y==0 || y==dy+View.Height)
+                        {
+                            for (int x=0; x<box.Width; x++) row[x]=unchecked((int)0xffffffff);
+                        }
+                        if (inside || mirror) Array.Copy(visible,0,row,dx,View.Width);
+                        Marshal.Copy(row,0,IntPtr.Add(dest.Scan0,y*dest.Stride),box.Width);
+                    }
+                }
+                finally { target.UnlockBits(dest); }
+            }
+            finally { Canvas.UnlockBits(source); }
+        }
+        catch { target.Dispose(); throw; }
+        Canvas.Dispose();
+        Canvas=target;
+        View=new Rectangle(Point.Empty,target.Size);
+    }
 
     // Two separable box passes. At the edges sample only the selected rectangle.
     static void Blur(Bitmap canvas, Rectangle region, int radius)

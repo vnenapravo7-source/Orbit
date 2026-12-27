@@ -21,6 +21,25 @@ abstract class Orbit : Form
     static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(uint rights, bool inherit, int id);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool QueryFullProcessImageName(IntPtr process,uint flags,System.Text.StringBuilder path,ref int length);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    protected static string HostPath(int pid)
+    {
+        // A module snapshot can legitimately be empty while Windows loads the
+        // host. Querying the executable needs only limited read permission.
+        IntPtr h=OpenProcess(0x1000,false,pid);
+        if(h==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try{
+            int length=32768;
+            var text=new System.Text.StringBuilder(length);
+            if(!QueryFullProcessImageName(h,0,text,ref length))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return text.ToString();
+        }finally{CloseHandle(h);}
+    }
     // Decode in a short-lived worker so even a large sheet can be released to the OS.
     protected static Bitmap DecodeWebP(byte[] data)
     {
@@ -30,9 +49,7 @@ abstract class Orbit : Form
         var args = Environment.GetCommandLineArgs();
         if (args.Length < 2 || !int.TryParse(args[1],out pid))
             throw new InvalidOperationException("Для WebP включите модуль из каталога sTools.");
-        string host;
-        using (var parent = Process.GetProcessById(pid))
-            host = parent.MainModule.FileName;
+        string host=HostPath(pid);
         var info = new ProcessStartInfo(host, "--decode-webp") {
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardInput=true
         };
@@ -233,12 +250,37 @@ abstract class Orbit : Form
     }
     bool framed, fixedSize;
     int windowDpi = 96;
+    Size roundedSize;
+    int roundedDpi;
+    void UpdateCorners()
+    {
+        if(!framed || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
+        if(WindowState==FormWindowState.Maximized)
+        {
+            roundedSize=Size.Empty;
+            if(Region!=null)Region=null;
+            return;
+        }
+        int w=ClientSize.Width,h=ClientSize.Height;
+        if(w<32 || h<32 || (roundedSize==ClientSize && roundedDpi==windowDpi && Region!=null))return;
+        roundedSize=ClientSize;roundedDpi=windowDpi;
+        int d=Math.Min(Math.Min(w,h),Math.Max(12,24*windowDpi/96));
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath())
+        {
+            path.AddArc(0,0,d,d,180,90);path.AddArc(w-d,0,d,d,270,90);
+            path.AddArc(w-d,h-d,d,d,0,90);path.AddArc(0,h-d,d,d,90,90);
+            path.CloseFigure();
+            Region=new Region(path);
+        }
+    }
     void RoundWindow()
     {
         if (!Windows) return;
         int round = 2, dark = Dark ? 1 : 0;
         DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+        // Borderless forms may not receive DWM rounding in remote sessions.
+        UpdateCorners();
     }
     void Style(Control parent)
     {
@@ -271,6 +313,7 @@ abstract class Orbit : Form
         if (framed || FormBorderStyle == FormBorderStyle.None || Controls.Count == 0) return;
         framed = true;
         fixedSize = FormBorderStyle == FormBorderStyle.FixedToolWindow;
+        SizeChanged+=delegate{UpdateCorners();};
         var size = fixedSize ? ClientSize : Size;
         SuspendLayout();
         AutoScaleMode = AutoScaleMode.None;
@@ -511,6 +554,20 @@ abstract class Orbit : Form
         {
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
                 SetProcessDpiAwarenessContext(new IntPtr(-4));
+            // .NET Framework executables without an app.config may default to
+            // SSL3/TLS1.0, which GitHub rejects. Defer protocol choice to Windows.
+            System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush=true });
+#if PRELOAD
+            if (args.Length==2 && args[1]=="--download")
+            {
+                using (var owner=Process.GetProcessById(Int32.Parse(args[0])))
+                using (var download=new Portable())
+                using (var cancel=new System.Threading.Timer(delegate { if (owner.HasExited) download.Dispose(); }, null, 1000, 1000))
+                    Tool.Preload(download);
+                return;
+            }
+#endif
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
 #if PREVIEW

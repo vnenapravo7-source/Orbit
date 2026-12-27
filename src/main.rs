@@ -1,8 +1,12 @@
 #![windows_subsystem = "windows"]
 mod backup;
 mod charge;
+mod chrome;
 mod maintenance;
 mod meters;
+mod navigation;
+mod routing;
+mod shade;
 mod shortcuts;
 
 use hub::core::*;
@@ -18,34 +22,46 @@ mod displays;
 mod effects;
 mod packages;
 mod platform;
+mod poll;
 mod webp;
-slint::slint! {export {Hub,Card,Device,BrightPanel,Shortcut} from "src/app.slint";}
+slint::slint! {export {Hub,Card,Device,BrightPanel,Shortcut,RouteRow} from "src/app.slint";}
 use packages::{installed, module};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{channel, Receiver, Sender},
+    Arc,
+};
 type Status = Result<(), String>;
 enum Event {
+    ChargeChanged,
+    Driver(u64, Status),
+    Routing(u64, hub::routes::Report),
     Update(Result<Option<maintenance::Update>, String>),
     OpenTimeout(String, u32),
-    Hardware(String, Output),
     Stream(u64, Option<String>),
-    Read(String, Output),
+    Read(String, Arc<AtomicBool>, bool, Output),
     Install(String),
     Progress(usize, usize, String),
 }
 struct State {
+    router: routing::Manager,
     update: Option<maintenance::Update>,
     tray_ok: bool,
     fly: BrightPanel,
+    shades: shade::Shades,
     charge: Option<charge::Widget>,
     db: Store,
     workers: HashMap<String, Child>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     busy: HashMap<String, VecDeque<Request>>,
+    polling: HashMap<String, Arc<AtomicBool>>,
+    probes: poll::Pool,
     low: HashSet<String>,
     manual: HashSet<String>,
     cache: HashMap<String, Vec<Item>>,
     eq: String,
+    eq_saved: Option<Profile>,
     tick: u64,
     serial: u64,
     last_profile: Option<(String, String, std::time::Instant)>,
@@ -57,12 +73,39 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
+    let battery = ui.get_page() == "battery";
+    if battery {
+        ui.set_widget_enabled(charge::enabled(db));
+    }
     ui.set_has_sessions(items.iter().any(|d| d.0.starts_with("app:")));
-    let data: Vec<_> = items
+    let plan = if items.iter().any(|d| d.0.starts_with("app:")) {
+        routing::load(&db.0).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let mut data: Vec<_> = items
         .iter()
         .map(|Item(key, title, level, muted)| Device {
             key: key.as_str().into(),
-            title: title.as_str().into(),
+            title: if battery {
+                charge::title(&db.0, key, title).into()
+            } else {
+                title.as_str().into()
+            },
+            symbol: if battery { charge::icon(&db.0, key) } else { 0 },
+            included: battery && charge::included(&db.0, key),
+            name: if key.starts_with("app:") {
+                title.lines().next().unwrap_or(title)
+            } else {
+                hub::routes::endpoint_name(title)
+            }
+            .into(),
+            detail: title.split_once('\n').map_or("", |(_, s)| s).into(),
+            channel: hub::routes::application(title)
+                .and_then(|name| plan.assignments.get(&name).copied())
+                .unwrap_or_default() as i32,
+            mapped: key.starts_with("app:") && hub::routes::application(title).is_some(),
+            primary: title.starts_with("Выход • основной") || title.starts_with("Вход • основной"),
             level: *level,
             muted: *muted,
             manual: manual.contains(key),
@@ -82,6 +125,8 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
     if !ui.get_sessions().iter().eq(sessions.iter().cloned()) {
         ui.set_sessions(Rc::new(VecModel::from(sessions)).into());
     }
+    data.retain(|d| !d.session);
+    ui.set_output_count(data.iter().filter(|d| d.output).count() as i32);
     let current = ui.get_devices();
     if current.row_count() != data.len() {
         ui.set_devices(Rc::new(VecModel::from(data)).into());
@@ -154,20 +199,32 @@ impl State {
                 ready: packages::expected(m.0).is_some(),
             })
         }
+        ui.set_capture_active(self.active("capture"));
         ui.set_count(n);
         ui.set_cards(Rc::new(VecModel::from(cards)).into());
     }
     fn launch(&mut self, ui: &Hub, id: &str) -> Status {
         if native(id) {
             if id == "battery" {
-                self.charge = Some(charge::Widget::new(&self.db)?);
+                let tx = self.tx.clone();
+                self.charge = Some(charge::Widget::new(&self.db, move || {
+                    let _ = tx.send(Event::ChargeChanged);
+                })?);
             }
             if id == "audio" && self.pref("auto", 0) == 1 {
                 self.guard(ui, true)?
             }
             if id == "audio" {
-                let binding = shortcuts::audio(&self.db);
-                ui.set_audio_key(binding.1 != 0 && platform::audio_hotkey(Some(binding)).is_ok());
+                shortcuts::register(&self.db, ui);
+                match routing::load(&self.db.0) {
+                    Ok(plan) => {
+                        self.router.plan = plan;
+                        if let Err(e) = self.sync_routing(ui) {
+                            ui.set_status(e.into());
+                        }
+                    }
+                    Err(e) => ui.set_status(e.into()),
+                }
             }
             self.request(ui, id, Request::default());
         } else {
@@ -177,6 +234,7 @@ impl State {
                 0,
                 self.active("audio"),
                 &shortcuts::env(&self.db, id),
+                ui.get_smooth_full(),
             )?;
             self.workers.insert(id.into(), c);
         }
@@ -189,7 +247,7 @@ impl State {
         ui.set_guarded(false);
         self.manual.clear();
         if on {
-            let c = packages::start("audio", false, ui.get_ceiling(), false, "")?;
+            let c = packages::start("audio", false, ui.get_ceiling(), false, "", false)?;
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
@@ -211,13 +269,14 @@ impl State {
         if !self.cache.contains_key(id) && ui.get_page() == id {
             ui.set_status("Поиск устройств…  До 8 секунд".into())
         }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.polling.insert(id.into(), cancel.clone());
         self.busy.insert(id.into(), VecDeque::new());
-        let tx = self.tx.clone();
-        let id = id.to_string();
-        std::thread::spawn(move || {
-            let res = packages::query(&id, r);
-            let _ = tx.send(Event::Read(id, res));
-        });
+        if let Err(e) = self.probes.submit(id, r, cancel, self.tx.clone()) {
+            self.polling.remove(id);
+            self.busy.remove(id);
+            ui.set_status(format!("Не удалось опросить устройства · {e}").into());
+        }
     }
     fn install(&self, ui: &Hub, key: &str) {
         if ui.get_downloading() {
@@ -245,7 +304,7 @@ impl State {
                 {
                     return;
                 }
-                if let Err(e) = packages::install(id) {
+                if let Err(e) = packages::install_from_catalog(id) {
                     failed.push(format!("{id} · {e}"))
                 }
             }
@@ -285,6 +344,16 @@ impl State {
                 return Ok(());
             }
         }
+        if id != "eq" && self.workers.contains_key("stream") {
+            self.stop_stream(ui);
+        }
+        if id == "routing" && !self.active("audio") {
+            return self.go(ui, "audio");
+        }
+        ui.set_scroll_y(0.0);
+        if id == "settings" {
+            self.read_capture_folder(ui);
+        }
         ui.set_passkey("".into());
         ui.set_confirm(false);
         ui.set_selected_key(-1);
@@ -296,8 +365,8 @@ impl State {
                     "about" => concat!("sTools   ", env!("CARGO_PKG_VERSION")),
                     "settings" => "Настройки",
                     "eq" => "Эквалайзер",
+                    "routing" => "Маршруты звука",
                     "display" => "Настройка экрана",
-                    "hardware" => "Драйвер устройства",
                     _ => "Каталог",
                 },
                 |m| m.1,
@@ -307,7 +376,11 @@ impl State {
         ui.set_query("".into());
         ui.set_status("".into());
         ui.set_mixer(false);
-        if native(id) {
+        if id == "routing" {
+            ui.set_confirm_driver(false);
+            self.route_view(ui);
+            self.request(ui, "audio", Request::default());
+        } else if native(id) {
             rows(
                 ui,
                 self.cache.get(id).map_or(&[], Vec::as_slice),
@@ -327,6 +400,16 @@ impl State {
             }
         }
         Ok(())
+    }
+    fn read_capture_folder(&self, ui: &Hub) {
+        let path = std::fs::read_to_string(packages::root().join("capture-folder.txt"))
+            .ok()
+            .map(|s| s.trim_start_matches('\u{feff}').trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Изображения\\sTools".to_owned());
+        if ui.get_capture_folder() != path.as_str() {
+            ui.set_capture_folder(path.into());
+        }
     }
     fn action(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
         let page = ui.get_page();
@@ -353,6 +436,7 @@ impl State {
                     ui.set_confirm(false);
                     self.flush_profile()?;
                     self.stop_stream(ui);
+                    self.router.control = None;
                     std::thread::scope(|scope| {
                         for (_, c) in self.workers.drain() {
                             scope.spawn(move || packages::stop(c));
@@ -372,6 +456,9 @@ impl State {
             "update" => {
                 if self.update.is_some() {
                     self.flush_profile()?;
+                    if ui.get_downloading() {
+                        return Err("Дождитесь установки модулей.".into());
+                    }
                     self.update.as_ref().unwrap().replace()?;
                     slint::quit_event_loop().map_err(err)?
                 } else if !ui.get_checking() {
@@ -401,10 +488,52 @@ impl State {
 
             "exit" => slint::quit_event_loop().map_err(err)?,
             "refresh" => self.request(ui, &page, Request::default()),
-            "filter" => self.catalog(ui),
+            "filter" => {
+                ui.set_scroll_y(0.0);
+                self.catalog(ui)
+            }
+            "columns" => {
+                self.save(action, value.clamp(3, 4))?;
+                ui.set_columns(value.clamp(3, 4));
+            }
+            "top-tabs" => {
+                self.save(action, (value != 0) as i32)?;
+                ui.set_top_tabs(value != 0);
+            }
+            "smooth-mode" => {
+                self.save("smooth-full", i32::from(!ui.get_smooth_full()))?;
+                ui.set_smooth_full(!ui.get_smooth_full());
+                ui.set_status("Режим применяется при следующем включении панели Smooth.".into());
+            }
+            "widget-scale" => {
+                let scale = value.clamp(75, 200);
+                self.save("battery.scale", scale)?;
+                ui.set_widget_scale(scale);
+                if let Some(c) = &self.charge {
+                    c.update(
+                        &self.db,
+                        self.cache.get("battery").map_or(&[], Vec::as_slice),
+                    );
+                }
+            }
+            "capture-folder" => {
+                let pid = self
+                    .workers
+                    .get("capture")
+                    .ok_or("Включите «Снимки экрана»")?
+                    .id();
+                packages::signal(pid, "folder")?;
+            }
             "theme" => {
                 ui.set_dark(!ui.get_dark());
                 self.save("dark", ui.get_dark() as i32)?;
+                self.fly.set_night(ui.get_dark());
+                if let Some(c) = &self.charge {
+                    c.update(
+                        &self.db,
+                        self.cache.get("battery").map_or(&[], Vec::as_slice),
+                    );
+                }
             }
             "install" => self.install(ui, key),
             "toggle" => {
@@ -434,10 +563,10 @@ impl State {
                             packages::stop(voice);
                             self.launch(ui, "voice")?;
                         }
-                        if ui.get_audio_key() {
-                            let _ = platform::audio_hotkey(None);
-                            ui.set_audio_key(false);
-                        }
+                        self.stop_routing(ui);
+                        shortcuts::unregister(ui);
+                        ui.set_priorities(Default::default());
+                        ui.set_assigned(Default::default());
                         ui.set_guarded(false)
                     }
                     if key == "battery" {
@@ -446,11 +575,28 @@ impl State {
                         }
                     }
                     if key == "brightness" {
+                        self.shades.clear();
                         let _ = self.fly.hide();
                     }
                     self.cache.remove(key);
-                    if let Some(q) = self.busy.get_mut(key) {
-                        q.clear();
+                    if let Some(token) = self.polling.remove(key) {
+                        token.store(true, Ordering::Release);
+                    }
+                    self.busy.remove(key);
+                    self.probes.stop(key);
+                    if key == "battery" {
+                        self.low.clear();
+                    }
+                    if key == "brightness" {
+                        self.fly.set_screens(Default::default());
+                    }
+                    if native(key) {
+                        rows(ui, &[], &self.db, &self.manual);
+                    }
+                    if key == "audio" {
+                        self.eq.clear();
+                        self.eq_saved = None;
+                        ui.set_peaks(Default::default());
                     }
                 }
                 self.catalog(ui);
@@ -458,9 +604,11 @@ impl State {
                     if on {
                         match key{
  "preview"=>"Выделите файл в Проводнике. По умолчанию пробел открывает просмотр, Esc закрывает.",
- "capture"=>"Выберите тип снимка в окне модуля или назначьте сочетания в настройках.",
+ "capture"=>"Откройте для снимка области. Клавиши снимка окна, монитора и всех экранов доступны в настройках.",
+ "desktop"=>"Smooth запущена. Режим замены панели Windows можно выбрать в общих настройках.",
  "convert"=>"Перетащите файл с зажатым Ctrl на нужный формат.",
  "layout"=>"Выделите фразу и используйте сочетание из настроек.",
+ "pets"=>"Codex Pets · ПКМ по питомцу открывает меню, темы находятся в настройках уведомлений.",
  _=>"Модуль включён"}
                     } else {
                         "Модуль выключен"
@@ -471,6 +619,12 @@ impl State {
             "remove" if !self.active(key) && available(key) => {
                 if self.busy.contains_key(key) || ui.get_downloading() {
                     return Err("Дождитесь окончания операции".into());
+                }
+                if key == "tasks" && packages::root().join("tasks-blocks.json").exists() {
+                    return Err(
+                        "Включите «Процессы» и снимите оставшиеся ограничения перед удалением."
+                            .into(),
+                    );
                 }
                 std::fs::remove_file(module(key)).map_err(err)?;
                 self.db.set(key, false).map_err(err)?;
@@ -525,13 +679,16 @@ impl State {
             "display" => self.display_settings(ui, key)?,
             "apply-display" => self.apply_display(ui)?,
             "screen" | "set" if action == "screen" || page == "brightness" => {
-                self.display_command(ui, key, value)
+                self.display_command(ui, key, value)?
             }
             "widget" => {
                 if let Some(c) = &self.charge {
                     let on = c.toggle(&self.db)?;
+                    ui.set_widget_enabled(on);
                     ui.set_status(
-                        if on {
+                        if on && !ui.get_devices().iter().any(|v| v.included) {
+                            "Выберите устройства для виджета в меню значков"
+                        } else if on {
                             "Виджет включён · перетащите его в удобное место"
                         } else {
                             "Виджет скрыт"
@@ -550,21 +707,37 @@ impl State {
                     c.rename(&self.db, item, value == 1)?;
                 }
             }
+            "driver-install"
+                if self.active("audio")
+                    && ui.get_confirm_driver()
+                    && !ui.get_installing_driver() =>
+            {
+                ui.set_installing_driver(true);
+                let generation = self.router.generation;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = routing::install_virtual();
+                    let _ = tx.send(Event::Driver(generation, result));
+                });
+            }
+            "route-tab" | "route-app" | "route-cycle" | "route-move" | "route-forget"
+            | "route-virtual" => self.routing_action(ui, action, key, value)?,
             "sound" => platform::settings(),
             "eq" => {
                 self.edit(ui, key)?;
                 ui.set_eq_details(value == 1);
             }
-            "hardware" => self.hardware(ui, key, value)?,
-            "back-eq" => {
-                self.go(ui, "eq")?;
-                self.eq_status(ui);
-            }
             "gain" | "freq" | "width" | "preamp" | "compression" | "gate" | "noise" | "bypass"
-            | "preset" => self.adjust(ui, action, key, value)?,
+            | "preset" | "shape" | "point-add" | "point-move" | "point-del" | "quick" => {
+                self.adjust(ui, action, key, value)?
+            }
             "stream" => self.stream(ui, key)?,
             "licenses" => {
-                let file = packages::root().join("ThirdParty-0.4.2.txt");
+                let file = packages::root().join(concat!(
+                    "ThirdParty-",
+                    env!("CARGO_PKG_VERSION"),
+                    ".txt"
+                ));
                 let data = flate2::read::GzDecoder::new(
                     &include_bytes!("../assets/ThirdParty.txt.gz")[..],
                 );
@@ -629,6 +802,18 @@ impl State {
         Ok(())
     }
     fn tick(&mut self, ui: &Hub) {
+        if self.tick.is_multiple_of(10)
+            && ui.get_page() == "settings"
+            && ui.get_tab() == 0
+            && ui.window().is_visible()
+        {
+            self.read_capture_folder(ui);
+        }
+        if self.workers.contains_key("stream")
+            && (!ui.window().is_visible() || ui.window().is_minimized())
+        {
+            self.stop_stream(ui);
+        }
         self.tick += 1;
         if self
             .last_profile
@@ -641,22 +826,35 @@ impl State {
         }
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Hardware(key, res) => {
-                    ui.set_driver_busy(false);
-                    if self.eq != key || ui.get_page() != "hardware" {
-                        continue;
+                Event::ChargeChanged => {
+                    if let (Some(c), Some(items)) = (&self.charge, self.cache.get("battery")) {
+                        c.update(&self.db, items);
+                        if ui.get_page() == "battery" {
+                            rows(ui, items, &self.db, &self.manual);
+                        }
                     }
-                    match res {
-                        Ok(items) if !items.is_empty() => {
-                            rows(ui, &items, &self.db, &self.manual);
-                            ui.set_status("Параметры записываются в драйвер и остаются после выхода из sTools.".into());
+                }
+                Event::Driver(generation, result) => {
+                    ui.set_installing_driver(false);
+                    if generation == self.router.generation && self.active("audio") {
+                        ui.set_confirm_driver(false);
+                        if let Err(message) =
+                            result.and_then(|_| self.routing_action(ui, "route-virtual", "", 1))
+                        {
+                            ui.set_status(message.into());
                         }
-                        result => {
-                            rows(ui, &[], &self.db, &self.manual);
-                            let reason =
-                                result.err().map(|e| format!(" · {e}")).unwrap_or_default();
-                            ui.set_status(format!("Драйвер не предоставил этот регулятор{reason}. Доступна встроенная обработка sTools.").into());
+                    }
+                }
+                Event::Routing(generation, report) => {
+                    if self.router.generation == generation && self.active("audio") {
+                        self.router.status = report;
+                        if ui.get_page() == "eq" && ui.get_mic_phase() == 0 {
+                            self.eq_status(ui);
                         }
+                        if !self.router.status.message.is_empty() && ui.get_page() == "audio" {
+                            ui.set_status(self.router.status.message.as_str().into());
+                        }
+                        self.route_view(ui);
                     }
                 }
                 Event::Stream(token, line) => {
@@ -664,11 +862,11 @@ impl State {
                         continue;
                     }
                     if let Some(text) = line {
-                        ui.set_status(text.into());
+                        self.sample_message(ui, &text);
                     } else {
                         self.stop_stream(ui);
                         if !ui.get_status().starts_with("Ошибка") {
-                            ui.set_status("Обработка завершена".into());
+                            self.eq_status(ui);
                         }
                     }
                 }
@@ -696,24 +894,55 @@ impl State {
                             ui.set_new_version(u.tag.clone().into());
                             self.update = Some(u);
                             ui.set_status(
-                                "Новая версия загружена. После замены откройте sTools снова."
-                                    .into(),
+                                "Обновление готово. После установки sTools перезапустится.".into(),
                             )
                         }
                         Ok(None) => ui.set_status("Установлена последняя версия".into()),
                         Err(e) => ui.set_status(e.into()),
                     }
                 }
-                Event::Read(id, res) => {
+                Event::Read(id, cancel, scan, res) => {
+                    // Ignore late replies from a disabled/replaced worker. A stale
+                    // response must never clear the queue for its successor.
+                    if !self
+                        .polling
+                        .get(&id)
+                        .is_some_and(|job| Arc::ptr_eq(&cancel, job))
+                    {
+                        continue;
+                    }
+                    self.polling.remove(&id);
                     let mut pending = self.busy.remove(&id).unwrap_or_default();
                     if !self.active(&id) {
                         continue;
                     }
                     let mut display_error = None;
+                    if id == "brightness" && !scan {
+                        // A write may only return a subset of the topology.
+                        // Preserve other monitors and refresh on an isolated failure.
+                        match &res {
+                            Err(e) if self.cache.contains_key("brightness") => {
+                                self.fly.set_message(e.as_str().into());
+                                if ui.get_page() == "brightness" {
+                                    ui.set_status(e.as_str().into());
+                                }
+                                if let Some(r) = pending.pop_front() {
+                                    self.request(ui, &id, r);
+                                    if let Some(q) = self.busy.get_mut(&id) {
+                                        q.extend(pending);
+                                    }
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     let res = if id == "brightness" && !matches!(&res,Ok(v) if !v.is_empty()) {
                         let fallback = displays::inventory(ui);
                         if !fallback.is_empty() {
-                            display_error = res.err();
+                            display_error = res
+                                .err()
+                                .map(|e| format!("{e} Доступно программное затемнение."));
                             Ok(fallback)
                         } else {
                             res
@@ -724,7 +953,26 @@ impl State {
                     let msg = match res {
                         Ok(mut items) => {
                             if id == "brightness" {
+                                if !scan {
+                                    if let Some(cached) = self.cache.get("brightness") {
+                                        let mut complete = cached.clone();
+                                        for row in &mut complete {
+                                            if let Some(v) = items.iter().find(|r| r.0 == row.0) {
+                                                row.2 = v.2;
+                                            }
+                                        }
+                                        items = complete;
+                                    }
+                                }
+                                self.shades.reconcile(&mut items);
                                 displays::names(&self.db, &mut items);
+                                for item in &mut items {
+                                    if item.0.starts_with("shade:")
+                                        && !item.1.ends_with(" · Затемнение")
+                                    {
+                                        item.1.push_str(" · Затемнение");
+                                    }
+                                }
                             }
                             let msg = if items.is_empty() {
                                 match id.as_str() {
@@ -737,14 +985,16 @@ impl State {
                                     _ => "Нет активных аудиоустройств.",
                                 }
                             } else {
-                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Левый клик по sTools в трее открывает ползунки доступных экранов.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
+                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>if items.iter().any(|d|d.0.starts_with("shade:")){"Затемнение меняет изображение программно. Для управления подсветкой включите DDC/CI на мониторе."}else{"Управление подсветкой мониторов. Левый клик по значку в трее открывает ползунки."},_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
                             };
                             if id == "battery" {
-                                charge::names(&self.db, &mut items);
+                                // Cache the original labels so clearing an alias is instant.
+                                let mut labels = items.clone();
+                                charge::names(&self.db, &mut labels);
                                 if let Some(c) = &self.charge {
                                     c.update(&self.db, &items);
                                 }
-                                let alerts = low_batteries(&mut self.low, &items);
+                                let alerts = low_batteries(&mut self.low, &labels);
                                 if !alerts.is_empty()
                                     && platform::low_battery(&alerts.join(", ")).is_err()
                                 {
@@ -769,6 +1019,9 @@ impl State {
                                 rows(ui, &items, &self.db, &self.manual)
                             }
                             self.cache.insert(id.clone(), items);
+                            if id == "audio" {
+                                self.route_view(ui);
+                            }
                             display_error.unwrap_or_else(|| msg.to_owned())
                         }
                         Err(e) => {
@@ -800,6 +1053,7 @@ impl State {
             }
         }
         if self.tick.is_multiple_of(10) {
+            self.probes.reap();
             let dead: Vec<_> = self
                 .workers
                 .iter_mut()
@@ -816,6 +1070,17 @@ impl State {
                 .collect();
             for (id, status) in dead {
                 self.workers.remove(&id);
+                if id == "router" {
+                    self.router.control = None;
+                    self.router.status.attached = false;
+                    self.route_view(ui);
+                    if !status.success() {
+                        ui.set_status(
+                            "Остановлена маршрутизация звука. Повторно выберите канал.".into(),
+                        );
+                    }
+                    continue;
+                }
                 if id == "audio" {
                     ui.set_guarded(false);
                     let _ = self.save("auto", 0);
@@ -828,7 +1093,8 @@ impl State {
             for (id, period) in [("audio", 20), ("brightness", 60), ("battery", 300)] {
                 if self.tick.is_multiple_of(period)
                     && (id != "audio"
-                        || ui.get_page() == "audio" && ui.window().is_visible()
+                        || matches!(ui.get_page().as_str(), "audio" | "routing")
+                            && ui.window().is_visible()
                         || self
                             .db
                             .0
@@ -846,6 +1112,16 @@ impl State {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--decode-webp") {
         return webp::decode();
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--after-update")
+    {
+        let pid = std::env::args()
+            .nth(2)
+            .ok_or("Пропущен номер процесса")?
+            .parse()?;
+        maintenance::wait_for_previous(pid)?;
     }
     if platform::existing() {
         return Ok(());
@@ -915,23 +1191,34 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     let fly = BrightPanel::new()?;
     displays::connect(&ui, &fly);
     let mut s = State {
+        router: routing::Manager::default(),
         update: None,
         tray_ok: false,
         fly,
+        shades: shade::Shades::default(),
         charge: None,
         db,
         workers: HashMap::new(),
         tx,
         rx,
         busy: HashMap::new(),
+        polling: HashMap::new(),
+        probes: poll::Pool::default(),
         low: HashSet::new(),
         manual: HashSet::new(),
         cache: HashMap::new(),
         eq: String::new(),
+        eq_saved: None,
         tick: 0,
         serial: 0,
         last_profile: None,
     };
+    ui.set_top_tabs(s.pref("top-tabs", 0) != 0);
+    let previous_mode = std::fs::read_to_string(packages::root().join("Smooth/mode.txt"))
+        .is_ok_and(|s| s.trim() == "full");
+    ui.set_smooth_full(s.pref("smooth-full", i32::from(previous_mode)) != 0);
+    ui.set_columns(s.pref("columns", 3).clamp(3, 4));
+    ui.set_widget_scale(s.pref("battery.scale", 100).clamp(75, 200));
     ui.set_sync(s.pref("sync", 0) != 0);
     ui.set_step(s.pref("step", 5));
     ui.set_dark(s.pref("dark", 0) != 0);
@@ -940,11 +1227,16 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        if let Some(previous) = ["v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
+        if let Some(previous) = ["v0.4.2", "v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
             .map(|v| packages::root().join(v))
             .into_iter()
             .find(|p| p.is_dir())
         {
+            // Earlier pets modules were a local sprite viewer. The original app
+            // reads Codex events and requires a fresh, explicit activation.
+            if previous.join("pets.exe").is_file() {
+                s.db.set("pets", false).map_err(err)?;
+            }
             for m in CATALOG {
                 if previous.join(format!("{}.exe", m.0)).is_file() && !installed(m.0) {
                     packages::install(m.0)?;
@@ -973,85 +1265,25 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let weak = ui.as_weak();
-    let app = state.clone();
-    let history = Rc::new(RefCell::new((Vec::<String>::new(), Vec::<String>::new())));
-    let stack = history.clone();
-    ui.on_nav(move |id| {
-        if let Some(ui) = weak.upgrade() {
-            let from = ui.get_page();
-            if let Err(e) = app.borrow_mut().go(&ui, &id) {
-                ui.set_status(e.into())
-            } else if from != ui.get_page()
-                && !matches!(from.as_str(), "eq" | "hardware" | "display")
-            {
-                let mut h = stack.borrow_mut();
-                if h.0.len() >= 64 {
-                    h.0.remove(0);
-                }
-                h.0.push(from.to_string());
-                h.1.clear();
-            }
-        }
-    });
-    use slint::winit_030::{
-        winit::event::{ElementState, MouseButton, WindowEvent},
-        EventResult, WinitWindowAccessor,
-    };
-    let weak = ui.as_weak();
-    let app = state.clone();
-    ui.window().on_winit_window_event(move |_, ev| {
-        if let WindowEvent::MouseInput {
-            state: ElementState::Pressed,
-            button: button @ (MouseButton::Back | MouseButton::Forward),
-            ..
-        } = ev
-        {
-            if let Some(ui) = weak.upgrade() {
-                let from = ui.get_page().to_string();
-                let mut h = history.borrow_mut();
-                let backward = *button == MouseButton::Back;
-                let dest = match (backward, from.as_str()) {
-                    (true, "eq" | "hardware") => Some("audio".to_string()),
-                    (true, "display") => Some("brightness".to_string()),
-                    (true, _) => h.0.pop(),
-                    _ => h.1.pop(),
-                };
-                if let Some(page) = dest {
-                    if let Err(e) = app.borrow_mut().go(&ui, &page) {
-                        ui.set_status(e.into());
-                    } else if !matches!(from.as_str(), "eq" | "hardware" | "display") {
-                        if backward {
-                            h.1.push(from);
-                        } else {
-                            h.0.push(from);
-                        }
-                    }
-                }
-            }
-            return EventResult::PreventDefault;
-        }
-        EventResult::Propagate
-    });
-    let weak = ui.as_weak();
-    let app = state.clone();
-    ui.on_action(move |a, k, v| {
-        if let Some(ui) = weak.upgrade() {
-            if let Err(e) = app.borrow_mut().action(&ui, &a, &k, v) {
-                ui.set_status(e.into())
-            }
-        }
-    });
+    navigation::connect(&ui, state.clone());
     let weak = ui.as_weak();
     let app = state.clone();
     let timer = slint::Timer::default();
     let mut peaks = meters::Peaks::default();
+    let mut framed = false;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
         move || {
             if let Some(ui) = weak.upgrade() {
                 if let Ok(mut s) = app.try_borrow_mut() {
+                    if ui.window().is_visible() && !framed {
+                        chrome::apply(ui.window(), false, 17);
+                        framed = true;
+                    }
+                    if !ui.window().is_visible() {
+                        framed = false;
+                    }
                     s.tick(&ui);
                     peaks.tick(&ui);
                 }
@@ -1069,7 +1301,12 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         ui.run()
     };
+    for token in state.borrow_mut().polling.drain().map(|(_, cancel)| cancel) {
+        token.store(true, Ordering::Release);
+    }
+    state.borrow_mut().probes.shutdown();
     let saved = state.borrow_mut().flush_profile();
+    state.borrow_mut().router.control = None;
     std::thread::scope(|scope| {
         for (_, c) in state.borrow_mut().workers.drain() {
             scope.spawn(move || packages::stop(c));

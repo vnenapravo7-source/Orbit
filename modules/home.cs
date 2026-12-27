@@ -1,486 +1,329 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Drawing;
 using System.Windows.Forms;
+using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Threading.Tasks;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
-using Row = System.Collections.Generic.Dictionary<string, object>;
+using Row=System.Collections.Generic.Dictionary<string,object>;
 
-class Tool : Orbit
+partial class Tool : Orbit
 {
-    const string Power = "devices.capabilities.on_off";
-    readonly TextBox token = new TextBox { UseSystemPasswordChar = true, Width = 260, ForeColor = Ink, BackColor = Surface };
-    readonly TreeView tree = new TreeView { Dock = DockStyle.Fill, HideSelection = false, ForeColor = Ink, BackColor = Surface };
-    readonly Label status = new Label { Dock = DockStyle.Top, Height = 56 };
-    readonly FlowLayoutPanel commands = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 60 };
-    readonly NotifyIcon tray = new NotifyIcon { Text = "sTools · Умный дом", Icon = SystemIcons.Application };
-    Button connect, enable, disable, run, favorite, adjust;
-    readonly ContextMenuStrip quick = new ContextMenuStrip();
-    readonly HashSet<string> favorites = new HashSet<string>();
-    readonly string favoritesPath = Path.Combine(Root, "home-favorites.txt");
-    readonly Dictionary<string,TreeNode> targets = new Dictionary<string,TreeNode>();
-    readonly CheckBox automatic = new CheckBox { Text = "Каждые 30 с", Checked = true, AutoSize = true, Anchor = AnchorStyles.Left };
-    bool connected, confirming;
-    const string RangeType = "devices.capabilities.range", ColorType = "devices.capabilities.color_setting",
-        ModeType = "devices.capabilities.mode";
-    TreeNode scenarios;
-    HttpWebRequest pending;
-    int session;
-    bool busy;
-
+    readonly TextBox token=new TextBox{UseSystemPasswordChar=true,Width=368,MaxLength=4096,
+        AccessibleName="OAuth-токен Яндекса",Margin=new Padding(5,9,7,5)},
+        search=new TextBox{Width=194,MaxLength=180,AccessibleName="Поиск",Margin=new Padding(3,10,5,4)};
+    readonly MediaCheck remember=new MediaCheck("Сохранить вход в Windows",268),
+        automatic=new MediaCheck("Каждые 30 с",165,true);
+    readonly MediaChoice houses=new MediaChoice("Выберите дом",193),
+        rooms=new MediaChoice("Выберите комнату",192);
+    readonly MediaPage cards=new MediaPage();
+    readonly Label status=new Label{Dock=DockStyle.Bottom,Height=47,TextAlign=ContentAlignment.MiddleLeft,
+        ForeColor=MediaStyle.Sub,Padding=new Padding(4,0,4,0)};
+    readonly MediaPage login=new MediaPage();
+    readonly FlowLayoutPanel header=MediaStyle.Row(),nav=MediaStyle.Row();
+    readonly MediaButton connect,update,logout;
+    readonly MediaButton[] categories=new MediaButton[6];
+    readonly NotifyIcon tray=new NotifyIcon{Text="sTools · Умный дом",Icon=SystemIcons.Application};
+    readonly ContextMenuStrip quick=new ContextMenuStrip();
+    readonly ToolTip help=new ToolTip();
+    readonly HashSet<string> favorites=new HashSet<string>();
+    readonly string favoritesPath=Path.Combine(Root,"home-favorites.txt");
+    string[] homeIds=new string[0],roomIds=new string[0];
+    int page;
+    HouseData data;
+    Timer timer;
+    bool confirming,building,stopping,resizing;
+    string Home {get{return houses.SelectedIndex>0 && houses.SelectedIndex<=homeIds.Length?
+                             homeIds[houses.SelectedIndex-1]:"";}}
+    string Room {get{return rooms.SelectedIndex>0 && rooms.SelectedIndex<=roomIds.Length?
+                             roomIds[rooms.SelectedIndex-1]:"";}}
+    public Tool()
+    {
+        Text="sTools · Умный дом";
+        Size=new Size(930,595);MinimumSize=new Size(728,430);
+        connect=new MediaButton("Подключить",133,()=>Send(null),true);
+        update=new MediaButton("Обновить",110,()=>Send(null));
+        logout=new MediaButton("Выйти",84,Logout);
+        var client=new TextBox{AccessibleName="Client ID Яндекса",Width=368,MaxLength=64,Margin=new Padding(5,9,7,5)};
+        var account=login.Body;
+        account.Controls.AddRange(new Control[]{MediaStyle.Label("Подключение к Яндекс Умному дому",545,44),
+            MediaStyle.Label("Создайте приложение для доступа к API Яндекса и выберите права iot:view и iot:control.",594,48),
+            new MediaButton("Создать приложение",194,()=>OpenUrl("https://oauth.yandex.ru/client/new/")),
+            new MediaButton("Инструкция",132,()=>OpenUrl("https://github.com/onegamerstory/Desktop-Yandex.Home-App#readme")),
+            MediaStyle.Label("Укажите Client ID приложения и разрешите доступ в браузере.",584,42),
+            new MediaInput(client),new MediaButton("Авторизация",140,delegate{
+                string id=client.Text.Trim();
+                if(id.Length<12 || id.Length>64 || !id.All(Uri.IsHexDigit))
+                {Status("Укажите Client ID из кабинета Яндекс OAuth.");return;}
+                OpenUrl("https://oauth.yandex.ru/authorize?response_type=token&client_id="+id);
+            }),
+            MediaStyle.Label("Вставьте полученный OAuth-токен",545,38),new MediaInput(token),connect,
+            remember,MediaStyle.Label("Без сохранения токен действует до отключения модуля.",548,42)});
+        foreach(int i in new[]{0,1,3,4,6,7,9,10}) account.SetFlowBreak(account.Controls[i],true);
+        help.SetToolTip(remember,"Шифрование DPAPI для текущего пользователя Windows. «Выйти» удаляет локальное сохранение.");
+        header.Controls.AddRange(new Control[]{houses,rooms,MediaStyle.Label("Поиск",55),new MediaInput(search),update,logout});
+        string[] labels={"Все","Избранное","Устройства","Группы","Сценарии","Датчики"};
+        int[] widths={64,115,119,87,108,97};
+        for(int i=0;i<categories.Length;i++)
+        {
+            int k=i;
+            categories[i]=new MediaButton(labels[i],widths[i],()=>Filter(k));
+            nav.Controls.Add(categories[i]);
+        }
+        nav.Controls.Add(automatic);
+        nav.Padding=new Padding(1,3,1,7);
+        Controls.AddRange(new Control[]{cards,login,status,nav,header});
+        token.TextChanged+=delegate{if(!connected && !busy){stale=false;attempts=0;}};
+        token.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter) {e.SuppressKeyPress=true;Send(null);} };
+        search.TextChanged+=delegate{if(!building)Filter(page);};
+        houses.SelectedIndexChanged+=delegate{
+            if(building)return;
+            building=true;
+            LoadRooms("");
+            building=false;
+            Filter(page);
+        };
+        rooms.SelectedIndexChanged+=delegate{if(!building)Filter(page);};
+        cards.Body.Resize+=delegate{SizeCards();};
+        cards.VisibleChanged+=delegate{if(cards.Visible)SizeCards();};
+        tray.ContextMenuStrip=quick;
+        quick.BackColor=MediaStyle.Field;quick.ForeColor=MediaStyle.Text;
+        quick.ShowImageMargin=false;
+        tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)quick.Show(Cursor.Position);};
+        try
+        {
+            if(File.Exists(favoritesPath) && new FileInfo(favoritesPath).Length<=65536)
+                favorites.UnionWith(File.ReadAllLines(favoritesPath).Where(f=>f.Length==64 && f.All(Uri.IsHexDigit)));
+        }
+        catch(Exception ex){connectionWarning="Не удалось загрузить избранное. "+ex.Message;}
+        UpdateControls();
+        Status("Для управления нужен ваш токен Яндекса.");
+    }
+    void OpenUrl(string address)
+    {
+        try {Process.Start(new ProcessStartInfo(address){UseShellExecute=true});}
+        catch(Exception ex) {Status("Браузер недоступен. "+ex.Message);}
+    }
+    void Status(string text)
+    {
+        string line=text+(String.IsNullOrEmpty(connectionWarning)?"":" "+connectionWarning);
+        MediaStyle.Status(status,line);
+        help.SetToolTip(status,line);
+    }
     protected override void StartModule()
     {
-        Text = "Умный дом · Яндекс";
-        Padding = new Padding(16);
-        MinimumSize = new Size(750, 460);
-        Size = new Size(790, 560);
-        Controls.Add(tree);
-        Controls.Add(status);
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 62 };
-        token.Anchor = AnchorStyles.Left;
-        bar.Controls.Add(token);
-        connect = ButtonFor("Подключить", () => Send("user/info", null, null));
-        bar.Controls.Add(connect);
-        bar.Controls.Add(ButtonFor("Выйти", Logout));
-        bar.Controls.Add(automatic);
-        Controls.Add(bar);
-        enable = ButtonFor("Включить", () => Confirm(true));
-        disable = ButtonFor("Выключить", () => Confirm(false));
-        run = ButtonFor("Запустить сценарий", () => Confirm(null));
-        favorite = ButtonFor("В избранное", ToggleFavorite);
-        adjust = ButtonFor("Настроить", Adjust);
-        commands.Controls.AddRange(new Control[] { enable, disable, run, adjust, favorite });
-        Controls.Add(commands);
-        tree.AfterSelect += delegate { UpdateButtons(); };
-        token.TextChanged += delegate { connected = false; ClearData(); };
-        if (File.Exists(favoritesPath) && new FileInfo(favoritesPath).Length <= 65536)
-            favorites.UnionWith(File.ReadAllLines(favoritesPath).Where(f => f.Length == 64 && f.All(Uri.IsHexDigit)));
-        tray.ContextMenuStrip = quick;
-        Every(30000, delegate {
-            if (connected && automatic.Checked && !busy && !confirming && !quick.Visible)
-                Send("user/info", null, null);
-        });
-        if (Environment.OSVersion.Platform == PlatformID.Win32NT) Hotkey(Keys.H, ChooseScenario);
-        tray.DoubleClick += delegate { ChooseScenario(); };
-        ClearData();
-        Open();
+        ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT)Hotkey(Keys.H,ChooseScenario);
+        timer=Every(1000,RefreshWhenDue);
+        RestoreToken();
+    }
+    protected override void Open()
+    {
+        Reveal();
+        if(!connected)token.Focus();
+    }
+    protected override void StopModule() {Shutdown();}
+    void Shutdown()
+    {
+        if(stopping)return;
+        stopping=true;
+        if(timer!=null)timer.Dispose();
+        AbortRequest();
+        token.Clear();
+        tray.Visible=false;
+        tray.Dispose();quick.Dispose();help.Dispose();
+    }
+    void Logout()
+    {
+        AbortRequest();
+        connected=stale=false;attempts=0;
+        RemoveSaved();
+        token.Clear();remember.Checked=false;
+        building=true;
+        search.Clear();houses.Set(new string[0],0);rooms.Set(new string[0],0);
+        building=false;
+        page=0;data=null;
+        tray.Visible=false;ClearQuick();ClearCards();
+        UpdateControls();
+        Status("Вы вышли. Данные устройств очищены.");
     }
     void ChooseScenario()
     {
         Reveal();
-        if (scenarios == null || busy) return;
-        tree.SelectedNode = scenarios.FirstNode ?? scenarios;
-        tree.Focus();
+        if(connected){Filter(4);categories[4].Focus();}
+        else token.Focus();
     }
-    void ClearData()
+    void UpdateControls()
     {
-        tray.Visible = false;
-        ClearQuick();
-        targets.Clear();
-        scenarios = null;
-        tree.Nodes.Clear();
-        connect.Text = "Подключить";
-        status.Text = "OAuth-токен Яндекса хранится только в памяти. Чтение — iot:view, управление — iot:control.";
-        UpdateButtons();
-    }
-    void Logout()
-    {
-        session++;
-        connected = false;
-        if (pending != null) pending.Abort();
-        pending = null;
-        busy = false;
-        token.Clear();
-        ClearData();
-    }
-    protected override void StopModule() { Logout(); tray.Dispose(); quick.Dispose(); }
-    void ClearQuick()
-    {
-        while (quick.Items.Count > 0) quick.Items[0].Dispose();
+        login.Visible=!connected;header.Visible=nav.Visible=cards.Visible=connected;
+        connect.Enabled=token.Enabled=remember.Enabled=update.Enabled=!busy;
+        cards.Enabled=connected && !busy && !stale;
+        tray.Visible=connected && data!=null && data.Items.Count>0;
+        if(cards.Visible)SizeCards();
     }
     static string FavoriteKey(string key)
     {
-        using (var sha = System.Security.Cryptography.SHA256.Create())
-            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "");
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-","");
+    }
+    bool Favorite(Target target){return favorites.Contains(FavoriteKey(target.Key));}
+    bool ToggleFavorite(Target target)
+    {
+        string key=FavoriteKey(target.Key);
+        var next=new HashSet<string>(favorites);
+        if(!next.Remove(key))next.Add(key);
+        string tmp=favoritesPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            File.WriteAllLines(tmp,next);
+            if(File.Exists(favoritesPath))File.Replace(tmp,favoritesPath,null);
+            else File.Move(tmp,favoritesPath);
+        }
+        finally {if(File.Exists(tmp))File.Delete(tmp);}
+        favorites.Clear();favorites.UnionWith(next);
+        RefreshQuick();
+        return favorites.Contains(key);
+    }
+    void ClearQuick()
+    {
+        while(quick.Items.Count>0)quick.Items[0].Dispose();
     }
     void RefreshQuick()
     {
         ClearQuick();
-        foreach (var pair in targets)
+        if(data==null)return;
+        foreach(var target in data.Items.Values.Where(Favorite).OrderBy(t=>t.Title))
         {
-            if (!favorites.Contains(FavoriteKey(pair.Key))) continue;
-            var target = pair.Value;
-            quick.Items.Add(target.FullPath.Replace("&","&&"), null, delegate {
-                if (busy || target.TreeView != tree) return;
-                Reveal();
-                tree.SelectedNode = target;
-                target.EnsureVisible();
-                tree.Focus();
-            });
+            var entry=quick.Items.Add((target.Title+" · "+target.Status).Replace("&","&&"));
+            entry.Click+=delegate{Reveal();ShowTarget(target);};
         }
-        quick.Items.Add("Сценарии", null, delegate { ChooseScenario(); });
+        if(quick.Items.Count>0)quick.Items.Add(new ToolStripSeparator());
+        quick.Items.Add("Сценарии · "+HotkeyLabel(Keys.H),null,delegate{ChooseScenario();});
+        quick.Items.Add("Открыть дом",null,delegate{Open();});
+        quick.Items.Add("Обновить",null,delegate{Send(null);});
     }
-    void ToggleFavorite()
+    void LoadRooms(string selected)
     {
-        var node = tree.SelectedNode;
-        if (node == null || !targets.ContainsKey(node.Name)) return;
-        string hash = FavoriteKey(node.Name);
-        var next = new HashSet<string>(favorites);
-        if (!next.Remove(hash)) next.Add(hash);
-        File.WriteAllLines(favoritesPath, next);
-        favorites.Clear();
-        favorites.UnionWith(next);
-        RefreshQuick();
-        UpdateButtons();
+        if(data==null)return;
+        roomIds=data.Rooms.Where(pair=>Home.Length==0 || data.RoomHouse[pair.Key]==Home)
+            .OrderBy(pair=>pair.Value).Select(pair=>pair.Key).ToArray();
+        rooms.Set(new[]{"Все комнаты"}.Concat(roomIds.Select(key=>data.Rooms[key])),Array.IndexOf(roomIds,selected)+1);
     }
-    void AddTarget(TreeNode node, string kind, Row data)
+    void ShowData(HouseData model)
     {
-        node.Tag = data;
-        node.Name = kind + "/" + Field(data, "id");
-        targets[node.Name] = node;
-    }
-    static string Field(Row row, string key)
-    {
-        object value;
-        return row != null && row.TryGetValue(key, out value) ? value as string ?? "" : "";
-    }
-    static Row Nested(Row row, string key)
-    {
-        object value;
-        return row != null && row.TryGetValue(key, out value) ? value as Row : null;
-    }
-    static IEnumerable<Row> Rows(Row row, string key)
-    {
-        object value;
-        if (row != null && row.TryGetValue(key, out value) && value is System.Collections.IEnumerable)
-            foreach (var r in ((System.Collections.IEnumerable)value).OfType<Row>()) yield return r;
-    }
-    static Row Switch(Row row)
-    {
-        return Rows(row, "capabilities").FirstOrDefault(c => Field(c, "type") == Power);
-    }
-    static bool? State(Row cap)
-    {
-        var state = Nested(cap, "state");
-        object value;
-        return Field(state, "instance") == "on" && state.TryGetValue("value", out value) && value is bool
-            ? (bool?)value : null;
-    }
-    static bool Available(Row scenario)
-    {
-        object value;
-        return scenario != null && (!scenario.TryGetValue("is_active", out value) || (value is bool && (bool)value));
-    }
-    static bool Done(Row data, string id, string type = Power, string instance = "on", bool group = false)
-    {
-        if (Field(data, "status") != "ok") return false;
-        if (id == null) return true;
-        var devices = Rows(data, "devices").ToList();
-        return devices.Count > 0 && devices.All(d => (group || Field(d,"id") == id) &&
-            Rows(d,"capabilities").Any(c => Field(c,"type") == type && Field(Nested(c,"state"),"instance") == instance &&
-            Field(Nested(Nested(c,"state"),"action_result"),"status") == "DONE"));
-    }
-    sealed class Adjustment
-    {
-        public string Type, Instance, Name;
-        public decimal Min, Max, Step;
-        public string[] Choices;
-        public override string ToString() { return Name; }
-    }
-    static decimal Number(Row row, string key, decimal fallback)
-    {
-        object value;
-        if (row == null || !row.TryGetValue(key,out value) || !(value is int || value is decimal || value is double || value is long)) return fallback;
-        return Convert.ToDecimal(value);
-    }
-    static IEnumerable<Adjustment> AvailableSettings(Row row)
-    {
-        foreach (var cap in Rows(row,"capabilities"))
-        {
-            string type = Field(cap,"type");
-            var spec = Nested(cap,"parameters");
-            string instance = Field(spec,"instance");
-            if (type == RangeType && (instance == "brightness" || instance == "temperature"))
-            {
-                var range = Nested(spec,"range");
-                bool light = instance == "brightness";
-                decimal min = Number(range,"min",light ? 0 : 1), max = Number(range,"max",light ? 100 : 0);
-                decimal step = Number(range,"precision",1);
-                if (min >= 0 && max <= 100 && max > min && step > 0 && step <= max - min)
-                    yield return new Adjustment { Type = type, Instance = instance, Name = light ? "Яркость, %" : "Температура, °C",
-                        Min = min, Max = max, Step = step };
-            }
-            if (type == ModeType && new[] { "thermostat","fan_speed","swing" }.Contains(instance))
-            {
-                var choices = Rows(spec,"modes").Select(m => Field(m,"value")).Where(x => x.Length > 0 && x.Length <= 40).Distinct().ToArray();
-                if (choices.Length > 0) yield return new Adjustment { Type = type, Instance = instance, Choices = choices,
-                    Name = instance == "fan_speed" ? "Скорость вентилятора" : instance == "swing" ? "Направление" : "Режим климата" };
-            }
-            if (type == ColorType)
-            {
-                if (Field(spec,"color_model") == "rgb")
-                    yield return new Adjustment { Type = type, Instance = "rgb", Name = "Цвет освещения" };
-                var range = Nested(spec,"temperature_k");
-                decimal min = Number(range,"min",0), max = Number(range,"max",0);
-                if (min >= 1000 && min < max && max <= 25000)
-                    yield return new Adjustment { Type = type, Instance = "temperature_k", Name = "Температура света, К", Min = min, Max = max, Step = 1 };
-            }
-        }
-    }
-    void Adjust()
-    {
-        var node = tree.SelectedNode;
-        if (node == null || busy) return;
-        Row row = node.Tag as Row;
-        var choices = AvailableSettings(row).ToArray();
-        if (choices.Length == 0) return;
-        confirming = true;
+        if(quick.Visible)quick.Close();
+        string h=Home,r=Room;
+        building=true;
+        data=model;
         try
         {
-            using (var form = new Form { Text = node.Text, Font = Font, ForeColor = Ink, BackColor = Surface,
-                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-                ClientSize = new Size(420,215), MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false })
-            {
-                var option = new ComboBox { Left = 18, Top = 18, Width = 380, DropDownStyle = ComboBoxStyle.DropDownList };
-                var modes = new ComboBox { Left = 18, Top = 72, Width = 380, DropDownStyle = ComboBoxStyle.DropDownList };
-                var number = new NumericUpDown { Left = 18, Top = 72, Width = 185 };
-                var color = ButtonFor("Выбрать цвет…", delegate {});
-                color.Location = new Point(18,65);
-                var swatch = new Panel { Left = 238, Top = 70, Width = 64, Height = 34, BackColor = Color.White };
-                color.Click += delegate {
-                    using (var dlg = new ColorDialog { Color = swatch.BackColor, FullOpen = true })
-                        if (dlg.ShowDialog(form) == DialogResult.OK) swatch.BackColor = dlg.Color;
-                };
-                var apply = ButtonFor("Продолжить", delegate { form.DialogResult = DialogResult.OK; });
-                var cancel = ButtonFor("Отмена", delegate { form.DialogResult = DialogResult.Cancel; });
-                apply.Location = new Point(18,145);
-                cancel.Location = new Point(233,145);
-                form.CancelButton = cancel;
-                form.Controls.AddRange(new Control[] { option, modes, number, color, swatch, apply, cancel });
-                option.Items.AddRange(choices);
-                option.SelectedIndexChanged += delegate {
-                    var setting = (Adjustment)option.SelectedItem;
-                    var state = Rows(row,"capabilities").Where(c => Field(c,"type") == setting.Type)
-                        .Select(c => Nested(c,"state")).FirstOrDefault(st => Field(st,"instance") == setting.Instance);
-                    color.Visible = swatch.Visible = setting.Instance == "rgb";
-                    modes.Visible = setting.Choices != null;
-                    number.Visible = setting.Step > 0;
-                    if (setting.Choices != null)
-                    {
-                        modes.Items.Clear();
-                        modes.Items.AddRange(setting.Choices);
-                        modes.SelectedIndex = Math.Max(0,Array.IndexOf(setting.Choices,Field(state,"value")));
-                    }
-                    else if (setting.Step > 0)
-                    {
-                        number.Minimum = setting.Min;
-                        number.Maximum = setting.Max;
-                        number.Increment = setting.Step;
-                        number.DecimalPlaces = setting.Step < 1 ? 2 : 0;
-                        number.Value = Math.Max(setting.Min,Math.Min(setting.Max,Number(state,"value",setting.Min)));
-                    }
-                    else swatch.BackColor = Color.FromArgb(unchecked((int)0xff000000) | ((int)Number(state,"value",16777215) & 0xffffff));
-                };
-                option.SelectedIndex = 0;
-                if (form.ShowDialog(this) != DialogResult.OK || node.TreeView != tree) return;
-                var selected = (Adjustment)option.SelectedItem;
-                object value = selected.Choices != null ? modes.SelectedItem :
-                    selected.Instance == "rgb" ? (object)(swatch.BackColor.ToArgb() & 0xffffff) : number.Value;
-                if (selected.Step > 0 && (number.Value - selected.Min) % selected.Step != 0)
-                    throw new InvalidDataException("Допустимый шаг значения — " + selected.Step);
-                string label = selected.Instance == "rgb" ? "#" + ((int)value).ToString("X6") : value.ToString();
-                if (MessageBox.Show(this,node.FullPath + "\n" + selected.Name + " → " + label + "?", "Умный дом",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                    Perform(node, selected.Type, selected.Instance, value);
-            }
+            homeIds=data.Houses.OrderBy(pair=>pair.Value).Select(pair=>pair.Key).ToArray();
+            houses.Set(new[]{"Все дома"}.Concat(homeIds.Select(id=>data.Houses[id])),Array.IndexOf(homeIds,h)+1);
+            LoadRooms(r);
         }
-        finally { confirming = false; }
+        finally {building=false;}
+        RefreshQuick();BuildCards(false);
     }
-    void UpdateButtons()
+    bool Matches(Target target)
     {
-        var node = tree.SelectedNode;
-        var row = node == null ? null : node.Tag as Row;
-        var cap = Switch(row);
-        bool valid = !busy && Field(row, "id") != "";
-        run.Visible = valid && scenarios != null && node.Parent == scenarios && Available(row);
-        enable.Visible = valid && cap != null && State(cap) != true;
-        disable.Visible = valid && cap != null && State(cap) != false;
-        favorite.Visible = valid && targets.ContainsKey(node.Name);
-        if (valid) favorite.Text = favorites.Contains(FavoriteKey(node.Name)) ? "Убрать из избранного" : "В избранное";
-        adjust.Visible = valid && AvailableSettings(row).Any();
-        token.Enabled = connect.Enabled = tree.Enabled = !busy;
+        if(page==1 && !Favorite(target) || page==2 && (target.Group || target.Scenario) ||
+           page==3 && !target.Group || page==4 && !target.Scenario || page==5 && !target.Sensor) return false;
+        if(Home.Length!=0 && target.House!=Home && !(target.Scenario && target.House==""))return false;
+        if(Room.Length!=0 && target.Room!=Room && !target.Scenario)
+        {
+            if(!target.Group || !target.Members.Any(id=>data.Items.ContainsKey("devices/"+id) &&
+                data.Items["devices/"+id].Room==Room))return false;
+        }
+        string text=search.Text.Trim();
+        return text.Length==0 || (target.Title+" "+target.Status).IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0;
     }
-    void ShowData(Row data)
+    void Filter(int next)
     {
-        string old = tree.SelectedNode == null ? "" : tree.SelectedNode.Name;
-        tree.BeginUpdate();
+        page=next;BuildCards(true);
+    }
+    void ClearCards()
+    {
+        var old=cards.Body.Controls.Cast<Control>().ToArray();
+        cards.Body.Controls.Clear();
+        foreach(var card in old){help.SetToolTip(card,null); card.Dispose();}
+    }
+    void SizeCards()
+    {
+        if(resizing || building || cards.Body.Width<100 || !cards.Visible)return;
+        resizing=true;
         try
         {
-            tree.Nodes.Clear();
-            targets.Clear();
-            var houses = new Dictionary<string, TreeNode>();
-            var rooms = new Dictionary<string, TreeNode>();
-            foreach (var h in Rows(data, "households"))
-                houses[Field(h, "id")] = tree.Nodes.Add(Field(h, "name"));
-            foreach (var r in Rows(data, "rooms"))
+            int w=cards.Body.ClientSize.Width-cards.Body.Padding.Horizontal-2;
+            int cols=Math.Max(1,Math.Min(5,w/Math.Max(180,18*(int)Font.Size)));
+            int pad=Math.Max(4,(int)Font.Size/3);
+            cards.Body.SuspendLayout();
+            foreach(Control item in cards.Body.Controls)
             {
-                TreeNode house;
-                var parent = houses.TryGetValue(Field(r, "household_id"), out house) ? house.Nodes : tree.Nodes;
-                rooms[Field(r, "id")] = parent.Add(Field(r, "name"));
-            }
-            foreach (string kind in new[] { "devices", "groups" })
-            foreach (var d in Rows(data, kind))
-            {
-                TreeNode parent;
-                var list = rooms.TryGetValue(Field(d, "room"), out parent) ||
-                    houses.TryGetValue(Field(d, "household_id"), out parent) ? parent.Nodes : tree.Nodes;
-                var cap = Switch(d);
-                var state = State(cap);
-                string suffix = cap == null ? "" : state == true ? " · включено" : state == false ? " · выключено" : " · состояние неизвестно";
-                var node = list.Add((kind == "groups" ? "Группа · " : "") + Field(d, "name") + suffix);
-                AddTarget(node,kind,d);
-                foreach (var c in AvailableSettings(d)) node.Nodes.Add(c.Name);
-            }
-            foreach (var n in houses.Values.Concat(rooms.Values)) n.Expand();
-            scenarios = tree.Nodes.Add("Сценарии · " + HotkeyLabel(Keys.H));
-            foreach (var sc in Rows(data, "scenarios"))
-                AddTarget(scenarios.Nodes.Add(Field(sc, "name") + (Available(sc) ? "" : " · отключён")), "scenarios", sc);
-            scenarios.Expand();
-            TreeNode restore;
-            if (targets.TryGetValue(old,out restore)) tree.SelectedNode = restore;
-            RefreshQuick();
-            tray.Visible = targets.Count > 0;
-            connected = true;
-            connect.Text = "Обновить";
-        }
-        finally { tree.EndUpdate(); }
-    }
-    void Confirm(bool? on)
-    {
-        var node = tree.SelectedNode;
-        if (busy || node == null) return;
-        var row = node.Tag as Row;
-        string id = Field(row, "id");
-        if (id.Length == 0 || id == "." || id == ".." ||
-            (on.HasValue ? Switch(row) == null : node.Parent != scenarios || !Available(row))) return;
-        string verb = on == null ? "Запустить сценарий" : on.Value ? "Включить" : "Выключить";
-        confirming = true;
-        try {
-        if (MessageBox.Show(this, verb + " «" + node.FullPath + "»?", "Умный дом",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        if (!on.HasValue)
-            Send("scenarios/" + Uri.EscapeDataString(id) + "/actions", "", null);
-        else Perform(node, Power, "on", on.Value);
-        }
-        finally { confirming = false; }
-    }
-    void Perform(TreeNode node, string type, string instance, object value)
-    {
-        string id = Field(node.Tag as Row,"id");
-        if (id == "" || id == "." || id == ".." || node.TreeView != tree) return;
-        var actions = new[] { new { type = type, state = new { instance = instance, value = value } } };
-        bool group = node.Name.StartsWith("groups/",StringComparison.Ordinal);
-        object payload = group ? (object)new { actions = actions } : new { devices = new[] { new { id = id, actions = actions } } };
-        Send(group ? "groups/" + Uri.EscapeDataString(id) + "/actions" : "devices/actions",
-            new JavaScriptSerializer().Serialize(payload),id,type,instance,group);
-    }
-    static Row Read(HttpWebRequest req, string body)
-    {
-        if (body != null)
-        {
-            req.Method = "POST";
-            req.AllowWriteStreamBuffering = false;
-            req.KeepAlive = false;
-            req.ContentType = "application/json";
-            var bytes = Encoding.UTF8.GetBytes(body);
-            req.ContentLength = bytes.Length;
-            if (bytes.Length != 0) using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
-        }
-        using (var response = (HttpWebResponse)req.GetResponse())
-        using (var stream = new StreamReader(response.GetResponseStream()))
-        {
-            if ((int)response.StatusCode / 100 != 2) throw new IOException("Неожиданный ответ Яндекса.");
-            var buffer = new char[2097153];
-            int n = stream.ReadBlock(buffer, 0, buffer.Length);
-            if (n == buffer.Length) throw new IOException("Слишком большой ответ Яндекса.");
-            return new JavaScriptSerializer().Deserialize<Row>(new string(buffer, 0, n));
-        }
-    }
-    Task<Row> Request(string key, string endpoint, string body)
-    {
-        var req = (HttpWebRequest)WebRequest.Create("https://api.iot.yandex.net/v1.0/" + endpoint);
-        req.AllowAutoRedirect = false;
-        req.Timeout = req.ReadWriteTimeout = 9000;
-        req.Headers["Authorization"] = "Bearer " + key;
-        pending = req;
-        return Task.Run(() => Read(req, body));
-    }
-    static string ErrorMessage(Exception error, out bool revoked)
-    {
-        revoked = false;
-        var web = error as WebException;
-        if (web == null) return "Не удалось обработать ответ Яндекса.";
-        using (var response = web.Response as HttpWebResponse)
-        {
-            if (response == null) return web.Status == WebExceptionStatus.Timeout ? "Время ожидания истекло." : "Нет связи с Яндексом.";
-            revoked = response.StatusCode == HttpStatusCode.Unauthorized;
-            if (revoked) return "Токен отклонён. Подключитесь снова.";
-            if (response.StatusCode == HttpStatusCode.Forbidden) return "Недостаточно прав OAuth.";
-            return "Яндекс вернул HTTP " + (int)response.StatusCode + ".";
-        }
-    }
-    async void Send(string endpoint, string body, string id, string type = Power, string instance = "on", bool group = false)
-    {
-        string key = token.Text.Trim();
-        if (busy || key == "") return;
-        int epoch = session;
-        busy = true;
-        UpdateButtons();
-        status.Text = "Ожидание ответа Яндекса…";
-        string notice = "";
-        try
-        {
-            if (body != null)
-            {
-                try
+                if(item is Tile)
                 {
-                    var reply = await Request(key, endpoint, body);
-                    notice = Done(reply, id, type, instance, group) ? "Команда подтверждена. " : "Команда не подтверждена. ";
+                    item.Margin=new Padding(pad);
+                    item.Size=new Size(w/cols-pad*2,Math.Max(86,(int)Math.Round(Font.Size*7.2)));
                 }
-                catch (Exception e)
-                {
-                    bool revoked;
-                    notice = ErrorMessage(e, out revoked) + " Команда не повторялась. ";
-                    if (epoch != session) return;
-                    if (revoked) { Logout(); status.Text = notice; return; }
-                }
-                if (epoch != session) return;
-                status.Text = notice + "Проверка состояния…";
+                else item.Width=Math.Max(30,w-12);
             }
-            var data = await Request(key, "user/info", null);
-            if (epoch != session) return;
-            if (Field(data, "status") != "ok") throw new IOException();
-            ShowData(data);
-            status.Text = notice + "Данные обновлены в " + DateTime.Now.ToString("HH:mm:ss");
+            cards.Body.ResumeLayout(true);
         }
-        catch (Exception e)
+        finally {resizing=false;}
+    }
+    void BuildCards(bool reset)
+    {
+        if(data==null || building)return;
+        building=true;
+        cards.Body.SuspendLayout();
+        try
         {
-            bool revoked;
-            string message = ErrorMessage(e, out revoked);
-            if (epoch != session) return;
-            if (revoked) Logout(); else ClearData();
-            status.Text = notice + message;
+            ClearCards();
+            for(int i=0;i<categories.Length;i++)categories[i].Highlighted=page==i;
+            foreach(var item in data.Items.Values.Where(Matches).OrderByDescending(Favorite)
+                .ThenBy(t=>t.Location).ThenBy(t=>t.Name))
+            {
+                var target=item;
+                var tile=new Tile(target,Favorite(target),()=>ShowTarget(target));
+                help.SetToolTip(tile,target.Title+"\n"+target.Status);
+                cards.Body.Controls.Add(tile);
+            }
+            if(cards.Body.Controls.Count==0)
+                cards.Body.Controls.Add(MediaStyle.Label(page==1?"Выберите устройство или сценарий и нажмите «В избранное».":"Ничего не найдено.",420,58));
         }
         finally
         {
-            if (epoch == session) { pending = null; busy = false; UpdateButtons(); }
+            building=false;cards.Body.ResumeLayout(true);
+            SizeCards();if(reset)cards.ShowStart();
         }
     }
-
+    void ShowTarget(Target target)
+    {
+        if (stale) {Status("Сначала обновите данные дома.");return;}
+        if (!connected || busy || confirming || data==null || !data.Items.ContainsKey(target.Key) ||
+            data.Items[target.Key]!=target)return;
+        confirming=true;
+        int epoch=session;
+        try
+        {
+            using(var form=new Details(target,Favorite(target),()=>ToggleFavorite(target)))
+            {
+                var result=form.ShowDialog(this);
+                if(epoch!=session || stopping)return;
+                BuildCards(false);
+                if(result==DialogResult.OK && form.Result!=null) Send(form.Result);
+            }
+        }
+        catch(Exception ex){Status("Проверьте параметры устройства. "+ex.GetBaseException().Message);}
+        finally {confirming=false;}
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing)Shutdown();
+        base.Dispose(disposing);
+    }
 #if HOME_TEST
     public static void Main()
     {
@@ -499,7 +342,47 @@ class Tool : Orbit
         if (settings.Length != 2 || settings[0].Min != 1 || settings[1].Choices.Single() != "cool")
             throw new Exception("Unavailable capabilities exposed");
         if (Done(data, "group", Power, "on", true)) throw new Exception("Partial failure ignored");
-        Console.WriteLine("Home response tests passed");
+        var sample=serializer.Deserialize<Row>(@"{""status"":""ok"",
+            ""households"":[{""id"":""h1"",""name"":""Дом""}],
+            ""rooms"":[{""id"":""r1"",""name"":""Кухня"",""household_id"":""h1"",""devices"":[""lamp""]}],
+            ""devices"":[
+                {""id"":""lamp"",""name"":""Свет"",""capabilities"":[
+                    {""type"":""devices.capabilities.on_off"",""state"":{""instance"":""on"",""value"":false}},
+                    {""type"":""devices.capabilities.color_setting"",""parameters"":{""color_model"":""rgb"",""temperature_k"":{""min"":2700,""max"":4100}}}]},
+                {""id"":""lamp2"",""name"":""Лампа 2"",""capabilities"":[
+                    {""type"":""devices.capabilities.on_off"",""state"":{""instance"":""on"",""value"":true}}]},
+                {""id"":""sensor"",""properties"":[{""parameters"":{""unit"":""unit.percent""},""state"":{""instance"":""humidity"",""value"":63}}]},
+                {""id"":""ac"",""capabilities"":[{""type"":""devices.capabilities.range"",""parameters"":{""instance"":""temperature"",
+                    ""range"":{""min"":16,""max"":30,""precision"":0.5}}}]}
+            ],
+            ""groups"":[{""id"":""lights"",""devices"":[""lamp"",""lamp2""]},{""id"":""mix"",""devices"":[""lamp"",""sensor""]}],
+            ""scenarios"":[{""id"":""morning""},{""id"":""../bad""}]}");
+        var house=new HouseData(sample);
+        if(house.Items.Count!=7 || house.Items["devices/lamp"].Title!="Дом · Кухня · Свет" ||
+           house.Items["devices/sensor"].Status!="Влажность · 63 %" ||
+           AvailableSettings(house.Items["devices/ac"].Data).Single().Step!=.5m ||
+           !AvailableSettings(house.Items["devices/lamp"].Data).Select(s=>s.Instance).SequenceEqual(new[]{"rgb","temperature_k"}))
+            throw new Exception("Invalid device display data");
+        var lights=house.Items["groups/lights"];
+        if(Switch(lights.Data)==null || State(Switch(lights.Data))!=null || Switch(house.Items["groups/mix"].Data)!=null)
+            throw new Exception("Unsupported group power");
+        var command=Command.Action(lights,Power,"on",true);
+        var body=serializer.Deserialize<Row>(command.Body);
+        if(command.Path!="devices/actions" || Rows(body,"devices").Count()!=2 ||
+            !Rows(body,"devices").All(row=>State(Rows(row,"actions").Single())==true))
+            throw new Exception("Bad group request");
+        var partial=serializer.Deserialize<Row>(@"{""status"":""ok"",""devices"":[{""id"":""lamp"",""capabilities"":[{""type"":""devices.capabilities.on_off"",""state"":{""instance"":""on"",""action_result"":{""status"":""DONE""}}}]}]}");
+        if(Confirmed(partial,command))throw new Exception("One confirmation for two commands");
+        var lamp=Rows(partial,"devices").Single();
+        partial["devices"]=new[]{lamp,new Row(lamp){{"other",false}}};
+        Rows(partial,"devices").Last()["id"]="lamp2";
+        if(!Confirmed(partial,command) || Command.Scenario("morning").Path!="scenarios/morning/actions")
+            throw new Exception("Confirmation error");
+        if(!ValidToken("example.fake-local_token") || ValidToken("a\nb") || ValidToken("a b") ||
+           ValidToken("abc\r\nHeader:a") || FavoriteKey("x").Length!=64 ||
+           FromHsv(120,100,100).ToArgb()!=Color.Lime.ToArgb() || FromHsv(240,100,100).ToArgb()!=Color.Blue.ToArgb())
+            throw new Exception("Invalid input accepted");
+        Console.WriteLine("Home response, household, sensor, group and command tests passed");
     }
 #endif
 }

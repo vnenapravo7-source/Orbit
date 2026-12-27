@@ -32,6 +32,9 @@ const FILES: [&str; 6] = [
 ];
 const ACTIONS: &[&str] = &[
     "audio.A",
+    "audio.G",
+    "audio.J",
+    "audio.K",
     "tasks.T",
     "history.I",
     "desktop.Space",
@@ -41,6 +44,7 @@ const ACTIONS: &[&str] = &[
     "voice.D",
     "voice.X",
     "layout.L",
+    "layout.R",
     "convert.C",
     "capture.S",
     "capture.W",
@@ -65,6 +69,8 @@ struct Snapshot {
     names: BTreeMap<String, String>,
     preferred: BTreeMap<String, String>,
     profiles: BTreeMap<String, Profile>,
+    #[serde(default)]
+    routing: hub::routes::Plan,
     hotkeys: BTreeMap<String, (i32, i32)>,
     files: BTreeMap<String, Fields>,
 }
@@ -198,16 +204,29 @@ fn clean(s: &str, n: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= n && !s.chars().any(char::is_control)
 }
 fn display(id: &str) -> bool {
-    clean(id, 512) && (id.starts_with("ddc:") || id.starts_with("panel:"))
+    clean(id, 512)
+        && (id.starts_with("ddc:") || id.starts_with("panel:") || id.starts_with("shade:"))
 }
 fn audio(id: &str) -> bool {
     clean(id, 512) && (id.starts_with("in:") || id.starts_with("out:"))
 }
+fn profile_key(id: &str) -> bool {
+    let id = id.strip_prefix("user:").unwrap_or(id);
+    audio(id) || id == "global"
+}
 fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
     Some(match key {
-        "dark" | "auto" | "sync" | "battery.widget" => 0..=1,
+        "dark" | "auto" | "sync" | "battery.widget" | "top-tabs" | "smooth-full" => 0..=1,
         "limit" => 5..=100,
         "step" => 1..=20,
+        "columns" => 3..=4,
+        "battery.scale" => 75..=200,
+        _ if key.strip_prefix("battery.icon/").is_some_and(|id| {
+            clean(id, 512) && (id.starts_with("hid:") || id.starts_with("BTH"))
+        }) =>
+        {
+            0..=4
+        }
         _ if key.strip_prefix("battery.hide/").is_some_and(|id| {
             clean(id, 512) && (id.starts_with("hid:") || id.starts_with("BTH"))
         }) =>
@@ -347,12 +366,15 @@ impl Snapshot {
             names: pairs(db, "SELECT device,name FROM names")?,
             ..Default::default()
         };
+        s.routing = super::routing::load(db)?;
+        // A restored archive never opts a machine into a driver operation.
+        s.routing.virtual_devices = false;
         s.modules.retain(|id, _| available(id));
         s.settings.retain(|id, _| setting(id).is_some());
         s.names
             .retain(|id, _| display(id) || id.starts_with("hid:") || id.starts_with("BTH"));
         for (id, raw) in pairs::<String>(db, "SELECT device,data FROM profiles")? {
-            if audio(&id) {
+            if profile_key(&id) {
                 s.profiles.insert(id, serde_json::from_str(&raw)?);
             }
         }
@@ -389,6 +411,7 @@ impl Snapshot {
         Ok(s)
     }
     fn validate(&self) -> Res<()> {
+        require(self.routing.valid() && !self.routing.virtual_devices)?;
         for (id, v) in &self.modules {
             require(available(id) && matches!(*v, 0 | 1))?
         }
@@ -414,12 +437,14 @@ impl Snapshot {
         }
         for (id, p) in &self.profiles {
             require(
-                audio(id)
+                profile_key(id)
                     && (0..=100).contains(&p.compression)
                     && (0..=60).contains(&p.gate)
-                    && p.bands.iter().all(|n| (-12..=12).contains(n))
-                    && p.hz.iter().all(|n| (20..=20000).contains(n))
-                    && p.q.iter().all(|n| (3..=50).contains(n))
+                    && p.bands.iter().all(|n| (-12.0..=12.0).contains(n))
+                    && p.hz.iter().all(|n| (20.0..=20000.0).contains(n))
+                    && p.q.iter().all(|n| (1..=200).contains(n))
+                    && p.shape.iter().all(|n| *n <= 6)
+                    && p.quick.iter().all(|n| (-12..=12).contains(n))
                     && (-24..=6).contains(&p.preamp)
                     && (0..=100).contains(&p.denoise),
             )?
@@ -482,8 +507,9 @@ fn put(db: &Connection, s: &Snapshot) -> Res<()> {
         db.execute("DELETE FROM hotkeys WHERE action=?", [action])?;
     }
     db.execute_batch("DELETE FROM preferred WHERE flow IN ('in','out');
- DELETE FROM profiles WHERE device GLOB 'in:*' OR device GLOB 'out:*';
- DELETE FROM names WHERE device GLOB 'ddc:*' OR device GLOB 'panel:*' OR device GLOB 'hid:*' OR device GLOB 'BTH*';")?;
+ DELETE FROM profiles WHERE device='global' OR device GLOB 'in:*' OR device GLOB 'out:*' OR device='user:global' OR device GLOB 'user:in:*' OR device GLOB 'user:out:*';
+ DELETE FROM names WHERE device GLOB 'shade:*' OR device GLOB 'ddc:*' OR device GLOB 'panel:*' OR device GLOB 'hid:*' OR device GLOB 'BTH*';")?;
+    super::routing::save(db, &s.routing)?;
     for (k, v) in &s.modules {
         db.execute(
             "INSERT INTO prefs_v03(id,enabled) VALUES(?,?)",

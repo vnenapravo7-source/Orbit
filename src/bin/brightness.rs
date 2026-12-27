@@ -1,24 +1,38 @@
 use hub::core::*;
+#[path = "brightness/ddc.rs"]
+mod ddc;
 #[path = "brightness/identity.rs"]
 mod identity;
+#[path = "brightness/names.rs"]
+mod names;
 #[path = "brightness/panels.rs"]
 mod panels;
 use identity::*;
 use std::{
+    collections::HashSet,
     sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
-use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 use windows::{
     core::BOOL,
     Win32::{Devices::Display::*, Foundation::*, Graphics::Gdi::*},
 };
+
 unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) -> BOOL {
     (*(p.0 as *mut Vec<HMONITOR>)).push(h);
     BOOL(1)
 }
-unsafe fn screens(req: &Request, all: Vec<Screen>, internal: Vec<String>) -> Output {
-    let mut handles: Vec<HMONITOR> = vec![];
+unsafe fn source_name(h: HMONITOR) -> Option<String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !GetMonitorInfoW(h, std::ptr::addr_of_mut!(info).cast()).as_bool() {
+        return None;
+    }
+    let name = wide(&info.szDevice);
+    (!name.is_empty()).then_some(name)
+}
+unsafe fn desktop() -> Result<Vec<(usize, String)>, String> {
+    let mut handles = Vec::<HMONITOR>::new();
     EnumDisplayMonitors(
         None,
         None,
@@ -27,176 +41,222 @@ unsafe fn screens(req: &Request, all: Vec<Screen>, internal: Vec<String>) -> Out
     )
     .ok()
     .map_err(|e| e.to_string())?;
-    let n = handles.len();
-    let (tx, rx) = mpsc::channel();
-    let shared = Arc::new((req.clone(), all, internal));
-    let end = Instant::now() + Duration::from_millis(1800);
-    for (index, h) in handles.into_iter().enumerate() {
-        // HMONITOR is a desktop identifier. Recheck it with GetMonitorInfoW
-        // inside its worker before acquiring any physical monitor handles.
-        let raw = h.0 as usize;
-        let shared = shared.clone();
-        let reply = tx.clone();
-        std::thread::Builder::new()
-            .spawn(move || {
-                let (request, topology, panels) = &*shared;
-                let response =
-                    unsafe { read_source(HMONITOR(raw as _), request, topology, panels) };
-                let _ = reply.send((index, response));
-            })
-            .map_err(|e| e.to_string())?;
-    }
-    drop(tx);
-    gather(rx, n, end)
+    // HMONITOR is a desktop identifier. Each worker verifies the association
+    // again before acquiring physical handles and immediately before a write.
+    Ok(handles
+        .into_iter()
+        .filter_map(|h| source_name(h).map(|name| (h.0 as usize, name)))
+        .collect())
 }
 
-fn gather(rx: mpsc::Receiver<(usize, Output)>, count: usize, end: Instant) -> Output {
+type Reply = (usize, Output);
+struct Context {
+    req: Request,
+    all: Vec<Screen>,
+    covered: HashSet<String>,
+    end: Instant,
+}
+
+fn screens(desktop: Vec<(usize, String)>, context: Arc<Context>) -> Output {
+    let count = desktop.len();
+    let (tx, rx) = mpsc::channel();
+    for (index, (raw, source)) in desktop.into_iter().enumerate() {
+        let data = Arc::clone(&context);
+        let reply = tx.clone();
+        let launch = std::thread::Builder::new().spawn(move || {
+            let send = |row| reply.send((index, Ok(vec![row]))).is_ok();
+            let result = unsafe { read_source(HMONITOR(raw as _), &source, &data, send) };
+            let _ = reply.send((index, result.map(|()| vec![])));
+        });
+        if let Err(e) = launch {
+            let _ = tx.send((index, Err(e.to_string())));
+        }
+    }
+    drop(tx);
+    gather(rx, count, context.end)
+}
+
+// Deliver each successful physical result as it arrives, even if a different
+// clone on the same display later stalls. Empty replies mark completion.
+fn gather(rx: mpsc::Receiver<Reply>, count: usize, end: Instant) -> Output {
     let mut replies = vec![];
-    for _ in 0..count {
+    let mut done = 0;
+    let mut failure = None;
+    while done < count {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok((i, rows)) => match rows {
-                Ok(items) => replies.push((i, items)),
-                Err(error) => eprintln!("{error}"),
-            },
+            Ok((_, Ok(rows))) if rows.is_empty() => done += 1,
+            Ok((index, Ok(rows))) => replies.push((index, rows)),
+            Ok((_, Err(e))) => {
+                done += 1;
+                eprintln!("{e}");
+                failure = Some(e);
+            }
             Err(_) => break,
         }
     }
-    if replies.len() != count {
-        if replies.iter().all(|(_, rows)| rows.is_empty()) {
-            return Err("Монитор не ответил на запрос DDC/CI".into());
+    if done < count {
+        failure = Some("Не все мониторы ответили на запрос DDC/CI".into());
+    }
+    if let Some(message) = failure {
+        if replies.is_empty() {
+            return Err(message);
         }
-        eprintln!("Не все мониторы ответили на запрос DDC/CI");
+        eprintln!("{message}");
     }
     replies.sort_by_key(|r| r.0);
-    Ok(replies.into_iter().flat_map(|(_, rows)| rows).collect())
+    Ok(replies.into_iter().flat_map(|(_, items)| items).collect())
 }
 
-unsafe fn read_source(h: HMONITOR, req: &Request, all: &[Screen], internal: &[String]) -> Output {
-    let mut list = vec![];
-
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    if !GetMonitorInfoW(h, &mut info.monitorInfo).as_bool() {
-        return Ok(list);
-    }
-    let source = wide(&info.szDevice);
-    let mut count = 0;
-    if GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut count).is_err() || count == 0 {
-        if !all
-            .iter()
-            .any(|screen| screen.source.eq_ignore_ascii_case(&source))
-        {
-            let display = Screen::new(source.clone(), String::new(), String::new());
-            list.push(Item(
-                format!("ddc:{source}:0"),
-                display.label("Монитор"),
-                -1,
-                false,
-            ));
+struct Handles(Vec<PHYSICAL_MONITOR>);
+impl Handles {
+    unsafe fn open(h: HMONITOR) -> Option<Self> {
+        let mut count = 0;
+        GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut count).ok()?;
+        if !(1..=32).contains(&count) {
+            return None;
         }
-        return Ok(list);
+        let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
+        GetPhysicalMonitorsFromHMONITOR(h, &mut monitors).ok()?;
+        Some(Self(monitors))
     }
-    let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
-    if GetPhysicalMonitorsFromHMONITOR(h, &mut monitors).is_err() {
-        return Ok(list);
-    }
-    let mut failed = false;
-    for (i, m) in monitors.iter().enumerate() {
-        let desc = m.szPhysicalMonitorDescription;
-        let name = wide(&desc);
-        let mut d = DISPLAY_DEVICEW {
-            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
-            ..Default::default()
-        };
-        let id = if EnumDisplayDevicesW(
-            windows::core::PCWSTR(info.szDevice.as_ptr()),
-            i as u32,
-            &mut d,
-            EDD_GET_DEVICE_INTERFACE_NAME,
-        )
-        .as_bool()
-        {
-            instance(&wide(&d.DeviceID))
-        } else {
-            String::new()
-        };
-        let fallback;
-        let screen = if let Some(s) = resolve(all, &source, &id, count) {
-            s
-        } else {
-            // An unmatched target cannot establish serial uniqueness across the topology.
-            fallback = Screen {
-                serial: None,
-                ..Screen::new(source.clone(), id, String::new())
-            };
-            &fallback
-        };
-        if !screen.id.is_empty() && internal.contains(&screen.id) {
-            continue;
+}
+impl Drop for Handles {
+    fn drop(&mut self) {
+        if let Err(error) = unsafe { DestroyPhysicalMonitors(&self.0) } {
+            eprintln!("{error}")
         }
-        let key = if screen.id.is_empty() {
-            format!("ddc:{source}:{i}")
-        } else {
-            screen.key(all)
-        };
-        let mut label = screen.label(if name.is_empty() {
-            "Монитор"
-        } else {
-            &name
-        });
-        if count > 1 {
-            label.push_str(&format!(" · {}", i + 1))
-        }
-        let (mut low, mut cur, mut high) = (0, 0, 0);
-        let dev = m.hPhysicalMonitor;
-        let native = GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) != 0
-            && high > low
-            && (low..=high).contains(&cur);
-        if !native {
-            low = 0;
-            if GetVCPFeatureAndVCPFeatureReply(dev, 0x10, None, &mut cur, Some(&mut high)) == 0
-                || high == 0
-                || cur > high
-            {
-                list.push(Item(key, label, -1, false));
-                continue;
-            }
-        }
-        if req.key == key && req.action == "set" {
-            let target = low
-                + (((high - low) as f64 * req.value.clamp(0, 100) as f64 / 100.).round() as u32);
-            let accepted = if native {
-                SetMonitorBrightness(dev, target) != 0
-                    && GetMonitorBrightness(dev, &mut low, &mut cur, &mut high) != 0
-            } else {
-                SetVCPFeature(dev, 0x10, target) != 0
-                    && GetVCPFeatureAndVCPFeatureReply(dev, 0x10, None, &mut cur, Some(&mut high))
-                        != 0
-            };
-            if !accepted || high <= low || !(low..=high).contains(&cur) {
-                failed = true;
-                continue;
-            }
-        }
-        let pct = (cur.saturating_sub(low) as f64 * 100. / (high - low) as f64).round() as i32;
-        list.push(Item(key, label, pct, false))
     }
-    if let Err(error) = DestroyPhysicalMonitors(&monitors) {
-        eprintln!("{error}");
-    }
-    if failed {
-        return Err("Монитор не подтвердил изменение".into());
-    }
-    Ok(list)
 }
 
+fn target<'a>(
+    active: &'a [Target],
+    index: usize,
+    count: usize,
+    description: &str,
+) -> Option<&'a Target> {
+    if count == 1 && active.len() == 1 {
+        return active.first();
+    }
+    // For cloned outputs the active ordinal plus the DXVA description is
+    // the same mapping used by Monitorian. When a driver changes order,
+    // a unique physical description can still identify a single target.
+    if active.len() == count {
+        if let Some(item) = active.get(index) {
+            if !description.is_empty() && item.description.eq_ignore_ascii_case(description) {
+                return Some(item);
+            }
+        }
+    }
+    if generic(description) {
+        return None;
+    }
+    let mut matching = active
+        .iter()
+        .filter(|v| v.description.eq_ignore_ascii_case(description));
+    let one = matching.next()?;
+    matching.next().is_none().then_some(one)
+}
 fn resolve<'a>(all: &'a [Screen], source: &str, id: &str, count: u32) -> Option<&'a Screen> {
     let mut matching = all.iter().filter(|s| s.source.eq_ignore_ascii_case(source));
     if !id.is_empty() {
-        return matching.find(|s| s.id == id);
+        return matching.find(|s| s.id.eq_ignore_ascii_case(id));
     }
     let only = matching.next()?;
     (count == 1 && matching.next().is_none()).then_some(only)
+}
+
+unsafe fn read_source(
+    h: HMONITOR,
+    source: &str,
+    context: &Context,
+    mut emit: impl FnMut(Item) -> bool,
+) -> Result<(), String> {
+    let Context {
+        req,
+        all,
+        covered,
+        end,
+    } = context;
+    let writing = req.action == "set";
+    let skip = |screen: &Screen| {
+        covered.contains(&screen.key(all))
+            || (writing && screen.key(all) != req.key && !screen.id.is_empty())
+    };
+    let mut known = all
+        .iter()
+        .filter(|s| s.source.eq_ignore_ascii_case(source))
+        .peekable();
+    if known.peek().is_some() && known.all(skip) {
+        return Ok(());
+    }
+    if source_name(h).as_deref() != Some(source) {
+        return Ok(());
+    }
+    let active = targets(source);
+    let Some(handles) = Handles::open(h) else {
+        return Ok(());
+    };
+    let count = handles.0.len();
+    let mut sent = HashSet::new();
+    for (index, physical) in handles.0.iter().enumerate() {
+        if Instant::now() >= *end {
+            break;
+        }
+        let desc = physical.szPhysicalMonitorDescription;
+        let description = wide(&desc);
+        let selection = target(&active, index, count, &description);
+        if selection.is_none() && (count > 1 || active.len() > 1) {
+            continue;
+        }
+        let id = selection.map_or("", |t| t.id.as_str());
+        let fallback;
+        let selected = resolve(all, source, id, count as u32)
+            .or_else(|| resolve(all, source, "", count as u32).filter(|s| s.id.is_empty()));
+        let screen = if let Some(display) = selected {
+            display
+        } else {
+            // The currently attached target may have changed during the scan.
+            // Never route a write to an unmatched path on an occupied source.
+            if all
+                .iter()
+                .any(|d| d.source.eq_ignore_ascii_case(source) && !d.id.is_empty())
+            {
+                continue;
+            }
+            fallback = Screen {
+                serial: None,
+                ..Screen::new(source.into(), id.into(), String::new())
+            };
+            &fallback
+        };
+        let key = if screen.id.is_empty() {
+            format!("ddc:{source}:{index}")
+        } else {
+            screen.key(all)
+        };
+        if skip(screen) || (writing && req.key != key) || !sent.insert(key.clone()) {
+            continue;
+        }
+        let mut label = screen.label(&description);
+        if count > 1 {
+            label.push_str(&format!(" · {}", index + 1))
+        }
+        let is_current = || source_name(h).as_deref() == Some(source) && targets(source) == active;
+        let value = ddc::level(
+            physical.hPhysicalMonitor,
+            writing.then_some(req.value),
+            *end,
+            is_current,
+        )?;
+        if let Some(pct) = value {
+            if !emit(Item(key, label, pct, false)) {
+                break;
+            }
+        } else if !writing && !emit(Item(format!("shade:{source}|{key}"), label, -1, false)) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn panel_id(instance: &str) -> String {
@@ -207,80 +267,194 @@ fn panel_id(instance: &str) -> String {
         .to_ascii_uppercase()
 }
 
+// The CCD and GDI APIs can fail independently, including while a dock
+// changes modes. A failed monitor must not erase the other three.
+fn inventory(direct: bool, end: Instant) -> Vec<Screen> {
+    let (send, recv) = mpsc::channel();
+    for use_ccd in [false, true] {
+        if direct && use_ccd {
+            continue;
+        }
+        let tx = send.clone();
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            let rows = unsafe {
+                if use_ccd {
+                    topology()
+                } else {
+                    gdi_topology()
+                }
+            };
+            let _ = tx.send((use_ccd, rows));
+        }) {
+            eprintln!("Опрос экранов: {e}")
+        }
+    }
+    drop(send);
+    let (mut ccd, mut gdi) = (vec![], vec![]);
+    while let Ok((use_ccd, items)) =
+        recv.recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        if use_ccd {
+            ccd = items
+        } else {
+            gdi = items
+        }
+    }
+    merge(ccd, gdi)
+}
+
+fn panel_rows(entries: Vec<(String, i32)>, all: &[Screen]) -> (Vec<Item>, HashSet<String>) {
+    let mut rows = vec![];
+    let mut covered = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut unknown = all
+        .iter()
+        .filter(|s| (s.internal || all.len() == 1) && s.id.is_empty());
+    let only = unknown
+        .next()
+        .filter(|_| unknown.next().is_none() && entries.len() == 1);
+    for (instance, level) in entries {
+        let id = panel_id(&instance);
+        if id.is_empty() || !(0..=100).contains(&level) || !seen.insert(id.clone()) {
+            continue;
+        }
+        let display = all.iter().find(|s| s.id == id).or(only);
+        if !all.is_empty() && display.is_none() && all.iter().all(|s| !s.id.is_empty()) {
+            continue;
+        }
+        let label = if let Some(screen) = display {
+            covered.insert(screen.key(all));
+            screen.label("Встроенный экран")
+        } else {
+            format!(
+                "Встроенный экран · {}",
+                id.split('\\').nth(1).unwrap_or("LCD")
+            )
+        };
+        rows.push(Item(format!("panel:{instance}"), label, level, false));
+    }
+    (rows, covered)
+}
+
+fn fallback(rows: &mut Vec<Item>, all: &[Screen], covered: &HashSet<String>) {
+    // A mirrored desktop can only have one software shade. Never stack two
+    // overlays, and prefer real hardware for a panel whenever it responds.
+    for screen in all {
+        let key = screen.key(all);
+        let software = format!("shade:{}|{key}", screen.source);
+        if covered.contains(&key) || rows.iter().any(|r| r.0 == key || r.0 == software) {
+            continue;
+        }
+        rows.push(Item(software, screen.label("Монитор"), -1, false));
+    }
+    let mut seen = HashSet::new();
+    rows.retain(|r| {
+        r.0.strip_prefix("shade:")
+            .and_then(|v| v.split_once('|'))
+            .is_none_or(|(src, _)| seen.insert(src.to_ascii_uppercase()))
+    });
+}
+
 fn brightness(req: &Request) -> Output {
-    let mut all = unsafe { topology() };
+    let start = Instant::now();
+    let direct = req.action == "direct";
+    let writing = req.action == "set";
+    let panel_write = writing && req.key.starts_with("panel:");
+    if writing && !panel_write && !req.key.starts_with("ddc:") {
+        return Err("Не указан экран для аппаратной регулировки".into());
+    }
+    let deadline = start + Duration::from_millis(if direct { 1750 } else { 6000 });
+    let panel_end = start + Duration::from_millis(2400);
+    let desktop = if panel_write {
+        Ok(vec![])
+    } else {
+        unsafe { desktop() }
+    }
+    .unwrap_or_else(|e| {
+        eprintln!("Перечисление экранов: {e}");
+        vec![]
+    });
+    let (sender, receiver) = mpsc::channel();
+    if !direct && (!writing || panel_write) {
+        let request = req.clone();
+        let reply = sender.clone();
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            let _ = reply.send(panels::read(&request, panel_end).map_err(|e| e.to_string()));
+        }) {
+            eprintln!("Опрос WMI: {e}")
+        }
+    }
+    drop(sender);
+    if panel_write {
+        let entries = receiver
+            .recv_timeout(panel_end.saturating_duration_since(Instant::now()))
+            .map_err(|_| "Встроенный экран не ответил на запрос WMI")??;
+        return Ok(entries
+            .into_iter()
+            .map(|(id, v)| Item(format!("panel:{id}"), "Встроенный экран".into(), v, false))
+            .collect());
+    }
+    let mut all = inventory(
+        direct,
+        start + Duration::from_millis(if direct { 450 } else { 1150 }),
+    );
+    if !desktop.is_empty() {
+        all.retain(|screen| {
+            desktop
+                .iter()
+                .any(|(_, name)| screen.source.eq_ignore_ascii_case(name))
+        });
+        for (_, name) in &desktop {
+            if !all.iter().any(|s| s.source.eq_ignore_ascii_case(name)) {
+                all.push(Screen {
+                    source: name.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    if !direct && !writing {
+        names::enrich(&mut all, panel_end)
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let folder = std::path::PathBuf::from(local).join("OrbitHub/duplicate-edid");
         if let Err(e) = remember_duplicates(&mut all, &folder) {
             eprintln!("Не удалось проверить повторяющиеся EDID: {e}");
-            // Fail closed on ambiguous identities if the cache cannot be read.
             for screen in &mut all {
-                screen.serial = None;
+                screen.serial = None
             }
         }
     }
-    let (tx, rx) = mpsc::sync_channel(1);
-    let request = req.clone();
-    std::thread::Builder::new()
-        .spawn(move || {
-            let _ = tx.send(panels::read(&request));
-        })
-        .map_err(|e| e.to_string())?;
-    let panels = rx
-        .recv_timeout(Duration::from_millis(2400))
-        .unwrap_or_else(|_| {
-            Err(windows::core::Error::new(
-                ERROR_TIMEOUT.to_hresult(),
-                "Встроенный экран не ответил на запрос WMI",
-            ))
-        });
-    let mut rows = vec![];
-    let mut internal = vec![];
-    if let Ok(entries) = &panels {
-        for (instance, value) in entries {
-            let id = panel_id(instance);
-            let label = all.iter().find(|s| s.id == id).map_or_else(
-                || {
-                    format!(
-                        "Встроенный экран · {}",
-                        id.split('\\').nth(1).unwrap_or("LCD")
-                    )
-                },
-                |s| s.label("Встроенный экран"),
-            );
-            internal.push(id);
-            rows.push(Item(format!("panel:{instance}"), label, *value, false));
-        }
-    }
-    let external = match unsafe { screens(req, all.clone(), internal.clone()) } {
-        Ok(data) => data,
-        Err(e) if req.action != "set" || req.key.starts_with("panel:") => {
-            eprintln!("{e}");
+    let entries = match receiver.recv_timeout(panel_end.saturating_duration_since(Instant::now())) {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(e)) => {
+            eprintln!("Опрос WMI: {e}");
             vec![]
         }
-        Err(e) => return Err(e),
+        Err(mpsc::RecvTimeoutError::Disconnected) => vec![],
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            eprintln!("Встроенный экран не ответил на запрос WMI");
+            vec![]
+        }
     };
-    if let Err(e) = panels {
-        use windows::Win32::System::Wmi::{WBEM_E_INVALID_CLASS, WBEM_E_NOT_SUPPORTED};
-        let missing_provider =
-            [WBEM_E_INVALID_CLASS.0, WBEM_E_NOT_SUPPORTED.0].contains(&e.code().0);
-        if (external.is_empty() && all.is_empty() && !missing_provider)
-            || (req.action == "set" && req.key.starts_with("panel:"))
-        {
-            return Err(e.to_string());
-        }
+    let (mut rows, covered) = panel_rows(entries, &all);
+    let context = Arc::new(Context {
+        req: req.clone(),
+        all,
+        covered,
+        end: deadline.min(Instant::now() + Duration::from_millis(4400)),
+    });
+    match screens(desktop, Arc::clone(&context)) {
+        Ok(data) => rows.extend(data),
+        Err(e) if writing => return Err(e),
+        Err(e) => eprintln!("{e}"),
     }
-    rows.extend(external);
-    if req.action != "set" {
-        for screen in &all {
-            let key = screen.key(&all);
-            if !internal.contains(&screen.id) && !rows.iter().any(|r| r.0 == key) {
-                rows.push(Item(key, screen.label("Монитор"), -1, false));
-            }
+    if writing {
+        if !rows.iter().any(|r| r.0 == req.key && r.2 >= 0) {
+            return Err("Монитор отключён или не поддерживает регулировку яркости".into());
         }
-    }
-    if req.action == "set" && !rows.iter().any(|r| r.0 == req.key && r.2 >= 0) {
-        return Err("Монитор отключён или не поддерживает регулировку яркости".into());
+    } else {
+        fallback(&mut rows, &context.all, &context.covered);
     }
     Ok(rows)
 }
@@ -298,7 +472,7 @@ mod tests {
             id: format!(r"DISPLAY\DEL1234\{port}"),
             model: "DELL U2723QE".into(),
             serial: Some(serial.into()),
-            connector: "",
+            ..Default::default()
         }
     }
     #[test]
@@ -398,5 +572,106 @@ mod tests {
         panel.model = "MO34WQC36".into();
         assert_eq!(panel.label(""), "MO34WQC36 · HDMI · Экран 3");
         assert_eq!(panel.key(std::slice::from_ref(&panel)), old);
+    }
+    #[test]
+    fn four_desktops_match_current_hardware_and_keep_software_for_virtual() {
+        let mut first = screen(2, "A");
+        first.model = "MO34WQC36".into();
+        first.connector = "DP";
+        let mut second = screen(1, "B");
+        second.model = "G7c".into();
+        second.connector = "HDMI";
+        let mut third = screen(3, "C");
+        third.model = "Generic PnP Monitor".into();
+        third.connector = "HDMI";
+        let mut virtual_screen = screen(4, "D");
+        virtual_screen.model = r"\\.\DISPLAY4".into();
+        virtual_screen.connector = "Виртуальный экран";
+        let mut gdi_second = second.clone();
+        gdi_second.model = "Универсальный монитор PnP".into();
+        let data = merge(
+            vec![first.clone(), second.clone()],
+            vec![gdi_second, third.clone(), virtual_screen],
+        );
+        assert_eq!(data.len(), 4);
+        let mut rows = vec![];
+        for (screen, value) in [(&first, 38), (&second, 30), (&third, 45)] {
+            rows.push(Item(
+                screen.key(&data),
+                screen.label("Монитор"),
+                value,
+                false,
+            ));
+        }
+        let empty = HashSet::new();
+        fallback(&mut rows, &data, &empty);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].1, "MO34WQC36 · DP · Экран 2");
+        assert_eq!(rows[1].1, "G7c · HDMI · Экран 1");
+        assert_eq!(rows[2].1, "HDMI · Экран 3");
+        assert!(rows[3].0.starts_with(r"shade:\\.\DISPLAY4|ddc:"));
+        assert!(!rows[3].1.contains("DISPLAY4"));
+        let mut missing = vec![];
+        fallback(&mut missing, &data, &empty);
+        assert_eq!(missing.len(), 4);
+        assert!(missing.iter().all(|row| row.0.starts_with("shade:")));
+    }
+    #[test]
+    fn duplicate_wmi_instances_and_disconnected_devices_are_filtered() {
+        let mut expected = screen(1, "A");
+        expected.internal = true;
+        let entries = [
+            (format!("{}_0", expected.id), 50),
+            (format!("{}_1", expected.id), 90),
+            (format!("{}_0", screen(2, "B").id), 25),
+        ];
+        let all = [expected];
+        let (mut items, covered) = panel_rows(entries.into(), &all);
+        fallback(&mut items, &all, &covered);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, format!("panel:{}_0", all[0].id));
+        assert_eq!(items[0].2, 50);
+        let unknown = Screen {
+            internal: true,
+            source: r"\\.\DISPLAY3".into(),
+            ..Default::default()
+        };
+        let all = [unknown];
+        let (mut items, covered) = panel_rows(vec![(r"DISPLAY\ABC\UID32_0".into(), 70)], &all);
+        fallback(&mut items, &all, &covered);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1, "Встроенный экран 3");
+    }
+    #[test]
+    fn clone_ordinal_or_unambiguous_description_only() {
+        let monitor = |id: &str, description: &str| Target {
+            id: id.into(),
+            interface: String::new(),
+            description: description.into(),
+        };
+        let twins = [
+            monitor("A", "Generic PnP Monitor"),
+            monitor("B", "Generic PnP Monitor"),
+        ];
+        assert_eq!(target(&twins, 1, 2, "Generic PnP Monitor").unwrap().id, "B");
+        assert!(target(&twins, 0, 1, "Generic PnP Monitor").is_none());
+        let pair = [monitor("A", "G7c"), monitor("B", "MO34WQC36")];
+        assert_eq!(target(&pair, 0, 2, "MO34WQC36").unwrap().id, "B");
+        assert!(target(&pair, 0, 2, "changed").is_none());
+        let mut all = [screen(1, "A"), screen(2, "B")];
+        all[1].source = all[0].source.clone();
+        let mut rows = vec![];
+        fallback(&mut rows, &all, &HashSet::new());
+        assert_eq!(rows.len(), 1);
+    }
+    #[test]
+    fn partial_response_before_a_stalled_clone_is_retained() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, Ok(vec![Item("A".into(), "G7c".into(), 30, false)])))
+            .unwrap();
+        tx.send((1, Ok(vec![]))).unwrap();
+        let rows = gather(rx, 2, Instant::now() + Duration::from_millis(5)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, 30);
     }
 }

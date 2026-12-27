@@ -7,17 +7,28 @@ using System.Linq;
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.IO.MemoryMappedFiles;
+using System.Management;
 using System.Threading.Tasks;
 using System.Net.NetworkInformation;
 
-class Tool : Orbit
+class Tool : MonitorWorkspace
 {
-    readonly ListBox log = new ListBox { Dock = DockStyle.Fill, BackColor = Surface, ForeColor = Ink, HorizontalScrollbar = true };
+    readonly Table<Item> log=new Table<Item>("История событий",
+        new[]{"Время","Событие","Приложение","PID","Нагрузка","ОЗУ, МБ"},
+        new[]{21,14,30,10,14,11},item=>item.Describe(),
+        (a,b)=>a.pid==b.pid && a.start==b.start && a.kind==b.kind && a.time==b.time);
+    readonly Search search=new Search("Приложение или PID",228);
+    readonly System.Windows.Forms.Timer debounce=new System.Windows.Forms.Timer { Interval=250 };
+    readonly string options=Path.Combine(Root,"history.options");
+    bool sampling;
+    int sampleVersion;
+    ManagementEventWatcher starts,stops;
+    bool traces;
+    int watchEpoch;
     readonly Label summary = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
     readonly Label metrics = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
-    readonly Panel graph = new Panel { Dock = DockStyle.Top, Height = 90 };
-    readonly ComboBox period = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+    readonly Chart graph = new Chart { Dock=DockStyle.Top,Height=88 };
+    readonly MediaChoice period=new MediaChoice("Интервал",134,"15 минут","1 час","24 часа","7 дней");
     readonly string folder = Path.Combine(Root, "history");
     readonly string disabled = Path.Combine(Root, "history.off");
     readonly int[] minutes = { 15, 60, 1440, 10080 };
@@ -25,7 +36,6 @@ class Tool : Orbit
     readonly Dictionary<string, long> bytes = new Dictionary<string, long>();
     static readonly CultureInfo inv = CultureInfo.InvariantCulture;
     Dictionary<int, Entry> previous = new Dictionary<int, Entry>();
-    MemoryMappedFile link;
     Button toggle;
     bool recording, loading, initialized;
     int filter;
@@ -50,6 +60,13 @@ class Tool : Orbit
         public DateTime time;
         public string line, kind, name;
         public double cpu, load;
+        public long ram;
+        public string[] Describe()
+        {
+            return new[]{time.ToLocalTime().ToString("dd.MM HH:mm:ss"),kind,name,pid.ToString(),
+                kind=="Пик"?"CPU "+load.ToString("F1")+"%":kind=="GPU"?"GPU "+load.ToString("F1")+"%":"—",
+                ram<=0?"—":ram.ToString("N0")};
+        }
         public override string ToString() { return line; }
     }
     // WMI maps localized PDH names to one invariant performance class.
@@ -85,9 +102,11 @@ class Tool : Orbit
         catch (COMException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
         catch (TimeoutException) { return null; }
+        catch (NotImplementedException) { return null; }
+        catch (PlatformNotSupportedException) { return null; }
         return result.Count == 0 ? null : result;
     }
-    readonly CheckBox alerts = new CheckBox { AutoSize = true, Text = "Микрофон и камера · уведомлять", Margin = new Padding(6,12,6,0) };
+    readonly MediaCheck alerts=new MediaCheck("Микрофон и камера",216);
     readonly Label devices = new Label { Dock = DockStyle.Top, Height = 30, AutoEllipsis = true };
     readonly NotifyIcon icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "sTools · Доступ к устройствам" };
     CameraActivity camera;
@@ -192,17 +211,18 @@ class Tool : Orbit
         else micState = state;
         DisplayDevices();
     }
-    readonly CheckBox launches = new CheckBox { Text = "Уведомлять о запуске и выходе", AutoSize = true,
-        Margin = new Padding(6,12,6,0) };
+    readonly MediaCheck launches=new MediaCheck("Уведомлять о запусках",230);
     readonly NotifyIcon events = new NotifyIcon { Text = "sTools · процессы", Icon = SystemIcons.Information };
-    readonly Panel timeline = new Panel { Dock = DockStyle.Top, Height = 74, Cursor = Cursors.Cross };
+    readonly Chart timeline=new Chart { Dock=DockStyle.Top,Height=74,Cursor=Cursors.Cross };
     readonly Label caption = new Label { Dock = DockStyle.Top, Height = 24, AutoEllipsis = true };
-    readonly ComboBox kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    readonly MediaChoice kind=new MediaChoice("События",171,"Все события","Запуски","Завершения","Пики ЦП","Пики GPU");
     readonly string[] kinds = { "", "Запуск", "Выход", "Пик", "GPU" };
     const int Buckets = 144;
     Item[] peaks = new Item[Buckets];
     DateTime rangeStart, rangeEnd;
-    int selectedBin = -1;
+    int selectedBin=-1,lastBin=-1,hoverBin=-1,anchorBin=-1;
+    int BinAt(int x) { return Math.Max(0,Math.Min(Buckets-1,x*Buckets/Math.Max(1,timeline.Width))); }
+    void Unselect() { selectedBin=lastBin=anchorBin=-1; timeline.Invalidate(); }
     static int Bin(DateTime point, DateTime first, DateTime end)
     {
         if (point < first || point > end || end <= first) return -1;
@@ -220,7 +240,7 @@ class Tool : Orbit
             for (int i=0;i<Buckets;i++)
             {
                 float x = w*i/(float)Buckets, width = w/(float)Buckets;
-                if (i == selectedBin) g.FillRectangle(hover,x,0,width,h);
+                if ((i>=selectedBin && i<=lastBin) || i==hoverBin) g.FillRectangle(hover,x,0,width,h);
                 var item = peaks[i];
                 if (item == null) continue;
                 float height = Math.Max(3, (float)Math.Min(100,item.load)*(h-2)/100);
@@ -230,8 +250,15 @@ class Tool : Orbit
     }
     void TimelineCaption(int i)
     {
-        if (i < 0 || rangeEnd <= rangeStart)
-            caption.Text = "Лента за интервал   ·   оранжевый — ЦП и события, синий — GPU   ·   выберите участок";
+        if(i<0 && selectedBin>=0 && rangeEnd>rangeStart)
+        {
+            long length=(rangeEnd-rangeStart).Ticks;
+            caption.Text="Интервал   "+rangeStart.AddTicks(length*selectedBin/Buckets).ToLocalTime().ToString("dd.MM HH:mm:ss")+
+                "  —  "+rangeStart.AddTicks(length*(lastBin+1)/Buckets).ToLocalTime().ToString("dd.MM HH:mm:ss")+
+                "   ·   очищается правой кнопкой";
+        }
+        else if(i<0 || rangeEnd<=rangeStart)
+            caption.Text="История   ·   выделите интервал на графике   ·   правый клик сбрасывает выбор";
         else
         {
             DateTime point = rangeStart.AddTicks((rangeEnd-rangeStart).Ticks*i/Buckets);
@@ -241,7 +268,7 @@ class Tool : Orbit
     }
     void NotifyProcesses(List<string> records)
     {
-        if (!launches.Checked) return;
+        if (!launches.Checked || traces) return;
         var activity = records.Select(Parse).Where(x => x != null && (x.kind == "Запуск" || x.kind == "Выход") &&
             (filter == 0 || x.pid == filter && (filterStart == 0 || x.start == filterStart))).Select(x => x.kind + " · " + x.name + " (" + x.pid + ")").ToArray();
         if (activity.Length == 0) return;
@@ -249,102 +276,196 @@ class Tool : Orbit
         if (activity.Length > 4) text += "\nЕщё событий · " + (activity.Length-4);
         events.ShowBalloonTip(4500,"sTools · процессы",text,ToolTipIcon.Info);
     }
+    void SaveOptions()
+    {
+        try
+        {
+            string temp=options+"."+Guid.NewGuid().ToString("N")+".part";
+            try
+            {
+                File.WriteAllText(temp,(alerts.Checked?"1":"0")+(launches.Checked?"1":"0")+period.SelectedIndex);
+                if(File.Exists(options)) File.Replace(temp,options,null); else File.Move(temp,options);
+            }
+            finally { if(File.Exists(temp))File.Delete(temp); }
+        }
+        catch(Exception e) { summary.Text="Параметры не сохранены. "+e.Message; }
+    }
+    void WatchProcesses()
+    {
+        int epoch=++watchEpoch;
+        traces=false;
+        if(starts!=null) { starts.Dispose(); starts=null; }
+        if(stops!=null) { stops.Dispose(); stops=null; }
+        events.Visible=launches.Checked && recording && !closing;
+        if(!events.Visible)return;
+        // A WMI trace catches short-lived apps that finish between samples.
+        // On systems without access, use our existing snapshot notifications.
+        try
+        {
+            starts=new ManagementEventWatcher("SELECT * FROM Win32_ProcessStartTrace");
+            stops=new ManagementEventWatcher("SELECT * FROM Win32_ProcessStopTrace");
+            EventArrivedEventHandler callback=(sender,args)=>{
+                try
+                {
+                    if(closing || !IsHandleCreated)return;
+                    string name=Convert.ToString(args.NewEvent["ProcessName"]);
+                    int pid=Convert.ToInt32(args.NewEvent["ProcessID"]);
+                    bool started=sender==starts;
+                    BeginInvoke((Action)delegate {
+                        if(closing || epoch!=watchEpoch || !traces || !events.Visible)return;
+                        events.ShowBalloonTip(3500,started?"Запуск приложения":"Выход из приложения",
+                            name+"   ·   PID "+pid,ToolTipIcon.Info);
+                    });
+                }
+                catch(Exception e) { if(!closing)Console.Error.WriteLine(e.Message); }
+            };
+            starts.EventArrived+=callback;
+            stops.EventArrived+=callback;
+            starts.Start();
+            stops.Start();
+            traces=true;
+        }
+        catch(Exception ex)
+        {
+            Console.Error.WriteLine("Уведомления по опросу. "+ex.Message);
+            if(starts!=null) { starts.Dispose(); starts=null; }
+            if(stops!=null) { stops.Dispose(); stops=null; }
+        }
+    }
     protected override void StartModule()
     {
-        Hotkey(Keys.I, Open);
-        Text = "История приложений   ·   " + HotkeyLabel(Keys.I);
-        Size = new Size(1100, 765);
-        MinimumSize = new Size(750, 590);
-        Padding = new Padding(12);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        period.Items.AddRange(new[] { "15 минут", "1 час", "24 часа", "7 дней" });
-        period.SelectedIndex = 0;
-        period.SelectedIndexChanged += delegate { selectedBin = -1; LoadHistory(); };
-        kind.Items.AddRange(new[] { "Все события", "Запуски", "Завершения", "Пики ЦП", "Пики GPU" });
-        kind.SelectedIndex = 0;
-        kind.SelectedIndexChanged += delegate { selectedBin = -1; LoadHistory(); };
-        buttons.Controls.Add(kind);
-        buttons.Controls.Add(period);
-        buttons.Controls.Add(ButtonFor("Сброс", delegate {
-            selectedBin = -1; filter = 0; filterStart = 0;
-            if (kind.SelectedIndex == 0) LoadHistory(); else kind.SelectedIndex = 0;
-        }));
-        buttons.Controls.Add(ButtonFor("Только этот PID", delegate {
-            var item = log.SelectedItem as Item;
-            if (item == null) { Warn("Выберите запись."); return; }
-            filter = item.pid; filterStart = item.start; selectedBin = -1; LoadHistory();
-        }));
-        buttons.Controls.Add(ButtonFor("К процессу", GoToProcess));
-        toggle = ButtonFor("", Toggle);
-        buttons.Controls.Add(toggle);
-        buttons.Controls.Add(ButtonFor("Очистить", ClearHistory));
-        buttons.Controls.Add(alerts);
-        buttons.Controls.Add(launches);
-        launches.CheckedChanged += delegate { events.Visible = launches.Checked && recording; };
-        events.BalloonTipClicked += delegate { Open(); };
-        timeline.Paint += PaintTimeline;
-        timeline.MouseMove += (s,e) => TimelineCaption(Math.Max(0,Math.Min(Buckets-1,e.X*Buckets/Math.Max(1,timeline.Width))));
-        timeline.MouseLeave += delegate { TimelineCaption(selectedBin); };
-        timeline.MouseDown += (s,e) => {
-            if (loading) return;
-            int bin = Math.Max(0,Math.Min(Buckets-1,e.X*Buckets/Math.Max(1,timeline.Width)));
-            selectedBin = e.Button == MouseButtons.Right || selectedBin == bin ? -1 : bin;
+        Hotkey(Keys.I,Open);
+        Text="sTools · История приложений    ·    "+HotkeyLabel(Keys.I);
+        Size=new Size(1110,730);
+        MinimumSize=new Size(750,570);
+        Padding=new Padding(17);
+        if(File.Exists(options))
+        {
+            string preferences=new FileInfo(options).Length==3?File.ReadAllText(options):"";
+            if(preferences.Length==3)
+            {
+                period.SelectedIndex=preferences[2]-'0';
+                alerts.Checked=preferences[0]=='1';
+                launches.Checked=preferences[1]=='1';
+            }
+        }
+        var buttons=MediaStyle.Row();
+        var actions=MediaStyle.Row();
+        period.SelectedIndexChanged+=delegate { SaveOptions(); Unselect(); LoadHistory(); };
+        kind.SelectedIndexChanged+=delegate { Unselect(); LoadHistory(); };
+        search.Edit.TextChanged+=delegate { debounce.Stop(); debounce.Start(); };
+        debounce.Tick+=delegate { debounce.Stop(); Unselect(); LoadHistory(); };
+        var reset=Command("Сброс",91,delegate {
+            Unselect(); filter=0; filterStart=0; search.Edit.Clear(); debounce.Stop();
+            if(kind.SelectedIndex==0)LoadHistory(); else kind.SelectedIndex=0;
+        });
+        var only=Command("Этот PID",114,delegate {
+            var item=log.SelectedItem;
+            if(item==null)return;
+            filter=item.pid; filterStart=item.start; Unselect(); LoadHistory();
+        });
+        var jump=Command("К процессу",142,GoToProcess);
+        jump.Enabled=only.Enabled=false;
+        log.Changed=delegate { only.Enabled=log.SelectedItem!=null; jump.Enabled=only.Enabled && log.SelectedItem.start>0; };
+        log.Tint=(item,col)=>col!=1 ? Ink : item.kind=="Пик"?MediaStyle.Accent:
+            item.kind=="GPU"?Color.SteelBlue:item.kind=="Запуск"?(MediaStyle.Dark?Color.Turquoise:Color.Teal):MediaStyle.Sub;
+        log.DoubleClick+=delegate { if(jump.Enabled)jump.PerformClick(); };
+        toggle=Command("Запись",176,Toggle);
+        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,Connect("history")});
+        actions.Controls.AddRange(new Control[]{only,jump,Command("CSV",73,delegate { log.Export(this,"history"); }),
+            Command("Очистить",122,ClearHistory),launches,alerts});
+        launches.CheckedChanged+=delegate { SaveOptions(); WatchProcesses(); };
+        alerts.CheckedChanged+=delegate { SaveOptions(); ChangeAlerts(); };
+        events.BalloonTipClicked+=delegate { Open(); };
+        timeline.Paint+=PaintTimeline;
+        timeline.MouseMove+=(s,e)=>{
+            int bin=BinAt(e.X);
+            if(bin==hoverBin)return;
+            hoverBin=bin;
+            if(anchorBin>=0)
+            {
+                selectedBin=Math.Min(anchorBin,bin);
+                lastBin=Math.Max(anchorBin,bin);
+            }
+            timeline.Invalidate();
+            TimelineCaption(bin);
+        };
+        timeline.MouseLeave+=delegate { hoverBin=-1; timeline.Invalidate(); TimelineCaption(-1); };
+        timeline.MouseDown+=(s,e)=>{
+            if(loading || rangeEnd<=rangeStart)return;
+            if(e.Button==MouseButtons.Right) { Unselect(); LoadHistory(); return; }
+            if(e.Button!=MouseButtons.Left)return;
+            anchorBin=selectedBin=lastBin=BinAt(e.X);
+            timeline.Invalidate();
+        };
+        timeline.MouseUp+=(s,e)=>{
+            if(anchorBin<0 || e.Button!=MouseButtons.Left)return;
+            selectedBin=Math.Min(anchorBin,BinAt(e.X));
+            lastBin=Math.Max(anchorBin,BinAt(e.X));
+            anchorBin=-1;
             LoadHistory();
         };
         TimelineCaption(-1);
-        alerts.CheckedChanged += delegate { ChangeAlerts(); };
-        DisplayDevices();
-        Controls.Add(log);
-        Controls.Add(summary);
-        Controls.Add(timeline);
-        Controls.Add(caption);
-        Controls.Add(graph);
-        Controls.Add(metrics);
-        Controls.Add(devices);
-        Controls.Add(buttons);
-        graph.Paint += (s, e) => {
-            var points = chart.ToArray();
-            if (points.Length < 2) return;
-            using (var cpu = new Pen(Accent, 2))
-            using (var memory = new Pen(Color.SteelBlue, 2))
+        foreach(var label in new[]{summary,metrics,caption,devices})
+        {
+            label.TextAlign=ContentAlignment.MiddleLeft;
+            label.Padding=new Padding(4,0,4,0);
+            label.ForeColor=label==metrics ? Ink : MediaStyle.Sub;
+        }
+        Controls.AddRange(new Control[]{log,summary,timeline,caption,graph,metrics,devices,actions,buttons});
+        KeyPreview=true;
+        KeyDown+=(s,e)=> {
+            if(e.Control && e.KeyCode==Keys.F) { search.Edit.Focus(); search.Edit.SelectAll(); e.SuppressKeyPress=true; }
+            if(e.KeyCode==Keys.Escape && selectedBin>=0) { Unselect(); LoadHistory(); e.SuppressKeyPress=true; }
+        };
+        graph.Paint+=(s,e)=>{
+            var points=chart.ToArray();
+            int h=graph.Height-3;
+            e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using(var axis=new Pen(Color.FromArgb(48,Ink)))
+                for(int i=1;i<=4;i++)e.Graphics.DrawLine(axis,0,h*i/4,graph.Width,h*i/4);
+            if(points.Length<2)return;
+            using(var cpu=new Pen(Accent,2))
+            using(var memory=new Pen(Color.SteelBlue,2))
             {
-                e.Graphics.DrawLines(cpu, points.Select((p, i) => new PointF(graph.Width * i / 119f,
-                    (graph.Height - 2) * (1 - p.X / 100))).ToArray());
-                e.Graphics.DrawLines(memory, points.Select((p, i) => new PointF(graph.Width * i / 119f,
-                    (graph.Height - 2) * (1 - p.Y / 100))).ToArray());
+                e.Graphics.DrawLines(cpu,points.Select((p,i)=>new PointF(graph.Width*i/119f,1+h*(1-p.X/100))).ToArray());
+                e.Graphics.DrawLines(memory,points.Select((p,i)=>new PointF(graph.Width*i/119f,1+h*(1-p.Y/100))).ToArray());
             }
         };
-        link = MemoryMappedFile.CreateOrOpen(IpcPrefix + "history-selection", 16);
         Directory.CreateDirectory(folder);
-        recording = !File.Exists(disabled);
+        recording=!File.Exists(disabled);
+        ChangeAlerts();
         UpdateMode();
         Sample();
-        Every(3000, Sample);
-        Every(3000, PollAudio);
+        Every(3000,Sample);
+        Every(3000,PollAudio);
+        Open();
+    }
+    protected override void ReceiveProcess(int pid,long started)
+    {
+        filter=pid;
+        filterStart=started;
+        search.Edit.Clear();
+        debounce.Stop();
+        Unselect();
+        kind.SelectedIndex=0;
         Open();
     }
     protected override void Open()
     {
-        if (link != null)
-            using (var map = link.CreateViewAccessor())
-            {
-                filter = map.ReadInt32(0);
-                filterStart = map.ReadInt64(8);
-                map.Write(8,0L);
-                selectedBin = -1;
-                map.Write(0, 0);
-            }
         Reveal();
         LoadHistory();
     }
     protected override void StopModule()
     {
-        version++;
+        base.StopModule();
+        version++; sampleVersion++;
+        debounce.Dispose();
+        WatchProcesses();
         StopAlerts();
         events.Dispose();
         icon.Dispose();
-        if (link != null) link.Dispose();
-        if (query != IntPtr.Zero) PdhCloseQuery(query);
+        if(query!=IntPtr.Zero) PdhCloseQuery(query);
     }
     void Toggle()
     {
@@ -366,7 +487,8 @@ class Tool : Orbit
         initialized = false;
         graph.Invalidate();
         launches.Enabled = recording;
-        events.Visible = recording && launches.Checked;
+        sampleVersion++;
+        WatchProcesses();
         toggle.Text = recording ? "Отключить запись" : "Включить запись";
         metrics.Text = recording ? "Сбор показаний…" : "Запись выключена";
         if (!recording && query != IntPtr.Zero)
@@ -380,17 +502,17 @@ class Tool : Orbit
     }
     void ClearHistory()
     {
-        if (MessageBox.Show("Удалить локальную историю приложений?", "sTools", MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if(!Ask("Очистить историю","Удалить сохранённую историю за все интервалы? Это действие нельзя отменить.","Удалить историю"))return;
+        sampleVersion++;
         version++;
         loading = false;
         foreach (var file in Files()) file.Delete();
         File.Delete(Path.Combine(Root, "activity.log"));
-        log.Items.Clear();
+        log.Replace(new Item[0],"История очищена");
         chart.Clear();
         graph.Invalidate();
         peak = 0;
-        selectedBin = -1;
+        Unselect();
         Array.Clear(peaks,0,peaks.Length);
         timeline.Invalidate();
         summary.Text = "История очищена";
@@ -403,19 +525,13 @@ class Tool : Orbit
         {
             if (process.StartTime.ToFileTimeUtc() != item.start)
                 throw new InvalidOperationException("Исходный процесс уже завершён.");
-            try
-            {
-                using (var signal = System.Threading.EventWaitHandle.OpenExisting(IpcPrefix + "tasks"))
-                using (var map = MemoryMappedFile.OpenExisting(IpcPrefix + "tasks-selection"))
-                using (var data = map.CreateViewAccessor()) { data.Write(0, item.pid); signal.Set(); }
-            }
-            catch (System.Threading.WaitHandleCannotBeOpenedException) { Warn("Включите модуль «Процессы»."); }
+            if(!bridge.Notify("tasks",item.pid,item.start)) Warn("Включите модуль «Процессы» в каталоге.");
         }
     }
     IEnumerable<FileInfo> Files()
     {
         return new DirectoryInfo(folder).EnumerateFiles("??????????.tsv").Where(f =>
-            f.Name.Length == 14 && f.Name.Take(10).All(Char.IsDigit)).OrderBy(f => f.Name);
+            f.Name.Length==14 && f.Name.Take(10).All(Char.IsDigit) && (f.Attributes&FileAttributes.ReparsePoint)==0).OrderBy(f => f.Name);
     }
     void Trim(DateTime now, int added)
     {
@@ -431,12 +547,15 @@ class Tool : Orbit
     static Item Parse(string record)
     {
         string[] fields = record.Split('\t');
-        int pid; long start; DateTime time; double cpu;
+        int pid; long start,ram; DateTime time; double cpu;
         if (fields.Length != 7 || !DateTime.TryParseExact(fields[0], "yyyyMMddHHmmss", inv,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time) ||
             !Int32.TryParse(fields[2], out pid) || !Int64.TryParse(fields[3], out start) ||
-            !Double.TryParse(fields[5], NumberStyles.Float, inv, out cpu)) return null;
-        return new Item { pid = pid, start = start, time = time, kind = fields[1], name = fields[4], load = cpu, cpu = fields[1] == "Пик" ? cpu : 0,
+            !Double.TryParse(fields[5], NumberStyles.Float, inv, out cpu) || Double.IsNaN(cpu) || Double.IsInfinity(cpu) ||
+            !long.TryParse(fields[6],out ram) || pid<=0 || start<0 || ram<0 || cpu<0 ||
+            fields[4].Length>512 || String.IsNullOrWhiteSpace(fields[4]) ||
+            fields[1]!="Запуск" && fields[1]!="Выход" && fields[1]!="Пик" && fields[1]!="GPU") return null;
+        return new Item { ram=ram,pid = pid, start = start, time = time, kind = fields[1], name = fields[4], load = cpu, cpu = fields[1] == "Пик" ? cpu : 0,
             line = time.ToLocalTime().ToString("dd.MM HH:mm:ss") + "    " + fields[1] + "    " + fields[4] +
                 "    PID " + pid + (fields[1] == "Пик" ? "    CPU " + fields[5] + "%    " + fields[6] + " МБ" :
                 fields[1] == "GPU" ? "    " + fields[5] + "%" : "") };
@@ -445,7 +564,8 @@ class Tool : Orbit
     {
         int token = ++version, pid = filter;
         long processStart = filterStart;
-        int bin = selectedBin;
+        int bin=selectedBin,endBin=lastBin;
+        string searchText=search.Edit.Text.Trim();
         string eventType = kinds[kind.SelectedIndex];
         DateTime until = bin < 0 ? DateTime.UtcNow : rangeEnd;
         DateTime from = bin < 0 ? until.AddMinutes(-minutes[period.SelectedIndex]) : rangeStart;
@@ -467,11 +587,12 @@ class Tool : Orbit
                         if (token != version) return null;
                         var item = Parse(line);
                         if (item == null || item.time < from || (pid != 0 && (item.pid != pid || processStart != 0 && processStart != item.start))) continue;
-                        if (eventType.Length > 0 && eventType != item.kind) continue;
+                        if(eventType.Length>0 && eventType!=item.kind)continue;
+                        if(!Matches(item,searchText))continue;
                         int index = Bin(item.time,from,until);
                         if (index < 0) continue;
                         if (bins[index] == null || item.load >= bins[index].load) bins[index] = item;
-                        if (bin >= 0 && bin != index) continue;
+                        if(bin>=0 && (index<bin || index>endBin))continue;
                         if (item.cpu > 0 && (leader == null || leader.cpu < item.cpu)) leader = item;
                         recent.Enqueue(item);
                         if (recent.Count > 1500) recent.Dequeue();
@@ -483,22 +604,27 @@ class Tool : Orbit
             peaks = results.bins;
             rangeStart = from;
             rangeEnd = until;
+            // Rebuild before live data drifts by an entire column, but don't
+            // rescan a large history on every sample.
+            if (bin < 0) nextTrim = until.AddSeconds(Math.Min(60, (until-from).TotalSeconds/Buckets));
             timeline.Invalidate();
-            TimelineCaption(selectedBin);
-            log.BeginUpdate();
-            log.Items.Clear();
-            log.Items.AddRange(results.recent.Reverse().Cast<object>().ToArray());
-            log.EndUpdate();
+            TimelineCaption(-1);
+            log.Replace(results.recent.Reverse(),"Нет событий за выбранный период.");
             peak = results.leader == null ? 0 : results.leader.cpu;
             ShowPeak(results.leader);
         }
         catch (Exception error) { if (token == version) summary.Text = error.Message; }
         finally { if (token == version) loading = false; }
     }
+    static bool Matches(Item item,string text)
+    {
+        return text.Length==0 || item.name.IndexOf(text,StringComparison.OrdinalIgnoreCase)>=0 ||
+            item.pid.ToString().Contains(text);
+    }
     void ShowPeak(Item leader)
     {
         summary.Text = (filter == 0 ? "" : "PID " + filter + "   ·   ") +
-                       (leader == null ? "Показано записей · " + log.Items.Count : "Максимум   " + leader.line);
+                       (leader == null ? "Показано записей · " + log.Count : "Максимум   " + leader.line);
     }
     [StructLayout(LayoutKind.Sequential)]
     struct Memory
@@ -523,7 +649,7 @@ class Tool : Orbit
         string io = "—", network = "—";
         if (disk != IntPtr.Zero && PdhCollectQueryData(query) == 0 &&
             PdhGetFormattedCounterValue(disk, 512, IntPtr.Zero, out value) == 0 && value.status <= 1)
-            io = (value.value / 1048576).ToString("F1");
+            io = (value.value / 1048576).ToString("F1")+" МБ/с";
         try
         {
             long delta = 0;
@@ -535,20 +661,34 @@ class Tool : Orbit
                 if (bytes.TryGetValue(adapter.Id, out old)) delta += Math.Max(0, total - old);
                 bytes[adapter.Id] = total;
             }
-            if (initialized) network = (delta / seconds / 1048576).ToString("F1");
+            if (initialized) network = (delta / seconds / 1048576).ToString("F1")+" МБ/с";
         }
         catch (NetworkInformationException) { network = "нет данных"; }
-        catch (NotImplementedException) { network = "недоступно"; }
-        catch (NotSupportedException) { network = "недоступно"; }
+        catch (NotImplementedException) { network = "—"; }
+        catch (NotSupportedException) { network = "—"; }
         metrics.Text = "6 мин    CPU " + cpu.ToString("F1") + "%   ·   ОЗУ " + (known ? memory.load + "%" : "—") +
-            "   ·   GPU " + gpuText + "   ·   Диск " + io + " МБ/с   ·   Сеть " + network + " МБ/с";
+            "   ·   GPU " + gpuText + "   ·   Диск " + io + "   ·   Сеть " + network;
         chart.Enqueue(new PointF((float)cpu, memory.load));
         if (chart.Count > 120) chart.Dequeue();
         graph.Invalidate();
     }
     void Sample()
     {
-        if (!recording) return;
+        if(sampling || !recording || closing)return;
+        BeginSample();
+    }
+    async void BeginSample()
+    {
+        sampling=true;
+        try { await Measure(); }
+        catch(Exception e) { if(!closing && !IsDisposed) summary.Text="История. "+e.Message; }
+        finally { sampling=false; }
+    }
+    async Task Measure()
+    {
+        int epoch=sampleVersion;
+        bool ready=initialized;
+        var beforeSample=new Dictionary<int,Entry>(previous);
         var now = DateTime.UtcNow;
         double seconds = Math.Max(0.001, (now - last).TotalSeconds);
         var current = new Dictionary<int, Entry>();
@@ -558,40 +698,43 @@ class Tool : Orbit
         Action<string,int,Entry,double> add = (kind, id, entry, load) => records.Add(String.Join("\t",
             now.ToString("yyyyMMddHHmmss", inv), kind, id.ToString(), entry.start.ToString(), entry.name,
             load.ToString("F1", inv), entry.ram.ToString()));
-        foreach (var p in Process.GetProcesses())
-            using (p)
-            {
-                try
+        await Task.Run(delegate {
+            foreach (var p in Process.GetProcesses())
+                using (p)
                 {
-                    if (p.Id == 0) continue;
-                    var item = new Entry { start = p.StartTime.ToFileTimeUtc(), name = p.ProcessName.Replace('\t', ' '),
-                        elapsed = p.TotalProcessorTime.TotalSeconds, ram = p.WorkingSet64 >> 20 };
-                    current[p.Id] = item;
-                    Entry before;
-                    if (previous.TryGetValue(p.Id, out before) && before.start == item.start)
+                    try
                     {
-                        double usage = Math.Max(0, item.elapsed - before.elapsed) * 100 / seconds / Environment.ProcessorCount;
-                        cpu += usage;
-                        if (usage > max) { winner = p.Id; max = usage; }
-                    }
-                    else if (initialized)
-                    {
-                        add("Запуск", p.Id, item, 0);
-                        if (item.start >= last.ToFileTimeUtc())
+                        if (p.Id == 0) continue;
+                        var item = new Entry { start = p.StartTime.ToFileTimeUtc(), name = p.ProcessName.Replace('\t', ' '),
+                            elapsed = p.TotalProcessorTime.TotalSeconds, ram = p.WorkingSet64 >> 20 };
+                        current[p.Id] = item;
+                        Entry before;
+                        if (beforeSample.TryGetValue(p.Id, out before) && before.start == item.start)
                         {
-                            double usage = item.elapsed * 100 / seconds / Environment.ProcessorCount;
+                            double usage = Math.Max(0, item.elapsed - before.elapsed) * 100 / seconds / Environment.ProcessorCount;
                             cpu += usage;
                             if (usage > max) { winner = p.Id; max = usage; }
                         }
+                        else if (ready)
+                        {
+                            add("Запуск", p.Id, item, 0);
+                            if (item.start >= last.ToFileTimeUtc())
+                            {
+                                double usage = item.elapsed * 100 / seconds / Environment.ProcessorCount;
+                                cpu += usage;
+                                if (usage > max) { winner = p.Id; max = usage; }
+                            }
+                        }
                     }
+                    catch (System.ComponentModel.Win32Exception) { continue; }
+                    catch (InvalidOperationException) { continue; }
                 }
-                catch (System.ComponentModel.Win32Exception) { continue; }
-                catch (InvalidOperationException) { continue; }
-            }
-        foreach (var old in previous)
-            if (!current.ContainsKey(old.Key) || current[old.Key].start != old.Value.start)
-                add("Выход", old.Key, old.Value, 0);
-        if (winner != 0) add("Пик", winner, current[winner], max);
+            foreach (var old in beforeSample)
+                if (!current.ContainsKey(old.Key) || current[old.Key].start != old.Value.start)
+                    add("Выход", old.Key, old.Value, 0);
+            if (winner != 0) add("Пик", winner, current[winner], max);
+        });
+        if(epoch!=sampleVersion || closing || !recording || IsDisposed)return;
         if (gpuTask != null && (now - gpuStarted).TotalSeconds > 7)
             gpuText = "нет свежих данных";
         if (gpuTask != null && gpuTask.IsCompleted)
@@ -633,7 +776,7 @@ class Tool : Orbit
         initialized = true;
         if (records.Count == 0)
         {
-            if (selectedBin < 0 && Visible && !loading && now >= nextTrim) { nextTrim = now.AddMinutes(1); LoadHistory(); }
+            if (selectedBin < 0 && Visible && !loading && now >= nextTrim) LoadHistory();
             return;
         }
         string payload = String.Join(Environment.NewLine, records) + Environment.NewLine;
@@ -644,17 +787,28 @@ class Tool : Orbit
         if (!Visible || loading) return;
         if (now >= nextTrim)
         {
-            nextTrim = now.AddMinutes(1);
             LoadHistory();
             return;
+        }
+        if(rangeEnd>rangeStart && now>rangeEnd)
+        {
+            rangeStart+=now-rangeEnd;
+            rangeEnd=now;
         }
         foreach (var record in records)
         {
             var item = Parse(record);
             if (item == null || (filter != 0 && (filter != item.pid || filterStart != 0 && filterStart != item.start))) continue;
             if (kind.SelectedIndex > 0 && item.kind != kinds[kind.SelectedIndex]) continue;
-            log.Items.Insert(0, item);
-            if (log.Items.Count > 1500) log.Items.RemoveAt(1500);
+            if(!Matches(item,search.Edit.Text.Trim()))continue;
+            log.Insert(item,1500);
+            if(peak<=0)ShowPeak(null);
+            if(rangeEnd>rangeStart)
+            {
+                int bin=Bin(item.time,rangeStart,rangeEnd);
+                if(bin>=0 && (peaks[bin]==null || item.load>=peaks[bin].load))peaks[bin]=item;
+                timeline.Invalidate();
+            }
             if (item.cpu > peak) { peak = item.cpu; ShowPeak(item); }
         }
     }

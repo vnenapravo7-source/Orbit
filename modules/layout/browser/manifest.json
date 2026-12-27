@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "sTools · Помощник текста",
-  "description": "Исправление раскладки, локальный перевод и черновик по команде пользователя.",
-  "version": "1.0.0",
+  "name": "sTools · Помощник",
+  "description": "Работа с выделением, перевод на устройстве, проверка страниц и сохранение анкет по команде.",
+  "version": "2.0.0",
   "permissions": ["activeTab", "scripting", "storage"],
-  "action": { "default_popup": "popup.html", "default_title": "Помощник текста" }
+  "action": { "default_popup": "popup.html", "default_title": "Помощник sTools" },
+  "commands": { "_execute_action": { "suggested_key": { "default": "Alt+Shift+Y" } } }
 }

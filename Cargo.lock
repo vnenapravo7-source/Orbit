@@ -1622,27 +1622,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hidapi"
-version = "2.6.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6"
-dependencies = [
- "cc",
- "cfg-if",
- "libc",
- "pkg-config",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "hub"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "base64",
  "flate2",
  "getrandom",
- "hidapi",
  "image-webp",
  "nnnoiseless",
  "rusqlite",
@@ -1650,6 +1636,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slint",
+ "tiny-skia",
  "windows 0.61.3",
  "windows-core 0.61.2",
 ]
@@ -1692,8 +1679,6 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-winit"
 version = "1.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba2a1f40bf70d4dfc5e7009673da72730ec32b4af680654975c6b39908bcd739"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -4671,7 +4656,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

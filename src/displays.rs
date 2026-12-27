@@ -91,6 +91,7 @@ impl State {
         self.fly.set_message("Поиск экранов…".into());
         self.update_panel();
         self.fly.show().map_err(err)?;
+        chrome::popup(&self.fly, 19);
         self.position();
         self.request(ui, "brightness", Request::default());
         Ok(())
@@ -128,13 +129,13 @@ impl State {
             }
         }
     }
-    pub fn display_command(&mut self, ui: &Hub, key: &str, value: i32) {
+    pub fn display_command(&mut self, ui: &Hub, key: &str, value: i32) -> Status {
         if !self
             .cache
             .get("brightness")
             .is_some_and(|rows| rows.iter().any(|r| r.0 == key && r.2 >= 0))
         {
-            return;
+            return Err("Экран ещё не готов, дождитесь окончания поиска.".into());
         }
         let targets = self
             .cache
@@ -148,6 +149,19 @@ impl State {
             let lo = self.pref(&format!("lo/{id}"), 0);
             let hi = self.pref(&format!("hi/{id}"), 100);
             let v = value.clamp(lo.min(hi), lo.max(hi)).clamp(0, 100);
+            if id.starts_with("shade:") {
+                self.shades.change(&id, v)?;
+                if let Some(items) = self.cache.get_mut("brightness") {
+                    if let Some(item) = items.iter_mut().find(|item| item.0 == id) {
+                        item.2 = v;
+                    }
+                    if ui.get_page() == "brightness" {
+                        rows(ui, items, &self.db, &self.manual);
+                    }
+                }
+                self.update_panel();
+                continue;
+            }
             // Consecutive wheel events should accumulate while the driver reads
             // back the last write. Only the view advances, not the hardware cache.
             let model = self.fly.get_screens();
@@ -165,6 +179,7 @@ impl State {
                 },
             );
         }
+        Ok(())
     }
     pub fn display_settings(&mut self, ui: &Hub, key: &str) -> Status {
         if !ui.get_devices().iter().any(|d| d.key == key) {
@@ -273,28 +288,28 @@ pub fn connect(ui: &Hub, panel: &BrightPanel) {
 }
 
 // Enumerate independently of the DDC/WMI worker, including when it times out.
-pub fn inventory(ui: &Hub) -> Vec<Item> {
-    use slint::winit_030::WinitWindowAccessor;
-    ui.window()
-        .with_winit_window(|w| {
-            w.available_monitors()
-                .enumerate()
-                .map(|(i, m)| {
-                    let size = m.size();
-                    let pos = m.position();
-                    let name = m.name().unwrap_or_else(|| format!("Экран {}", i + 1));
-                    Item(
-                        format!("screen:{name}:{}:{}", pos.x, pos.y),
-                        format!("{name} · {} × {}", size.width, size.height),
-                        -1,
-                        false,
-                    )
-                })
-                .collect()
+pub fn inventory(_ui: &Hub) -> Vec<Item> {
+    shade::desktop()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, rect))| {
+            let port = name
+                .strip_prefix(r"\\.\DISPLAY")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(i + 1);
+            Item(
+                format!("shade:{name}|gdi"),
+                format!(
+                    "Экран {port} · {} × {}",
+                    rect.right - rect.left,
+                    rect.bottom - rect.top
+                ),
+                -1,
+                false,
+            )
         })
-        .unwrap_or_default()
+        .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

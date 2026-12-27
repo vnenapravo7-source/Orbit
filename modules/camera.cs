@@ -5,461 +5,740 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 
-class Tool : Orbit
+partial class Tool : Orbit
 {
-    readonly ComboBox devices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 244, DropDownWidth = 380 };
-    readonly ComboBox properties = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
-    readonly PictureBox image =
-        new PictureBox { BackColor = Color.Black, Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
-    readonly Label state = new Label { Dock = DockStyle.Bottom, Height = 46, TextAlign = ContentAlignment.MiddleLeft };
-    readonly CheckBox mirror = Check("Зеркало", true), gesture = Check("Закрыть ладонью", true),
-                      light = Check("Слабый свет", false);
-    readonly WaveGesture motion = new WaveGesture();
-    readonly Stopwatch motionClock = Stopwatch.StartNew();
-    readonly CheckBox wave = Check("Взмах → фото (бета)", false);
-    readonly FlowLayoutPanel hardware = Bar();
-    readonly CheckBox gpu = Check("Улучшение", false);
-    readonly ComboBox engine = new ComboBox { Width = 108, DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox rate = new ComboBox { Width = 94, DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly Stopwatch fpsClock = new Stopwatch();
-    int frames, pending, generation;
-    readonly Label gpuState = new Label { AutoSize = true, Margin = new Padding(8, 10, 5, 0) };
-    readonly Label range = new Label { AutoSize = true, Margin = new Padding(6, 10, 5, 0) };
-    readonly Button snapshot, refresh;
-    GpuEnhance accelerator;
-    bool processing;
-    string empty = "Камера выключена";
-    readonly CoverGesture detector = new CoverGesture();
-    readonly Button connect, privacy, zoomLabel, adjust;
-    readonly Stopwatch startup = new Stopwatch();
-    int rotation, zoom = 100;
-    VideoInput video;
-    Timer timer;
-    static FlowLayoutPanel Bar()
+    const int WidthSide=304, FieldWidth=264;
+    readonly string SettingsFile,Models;
+    sealed class HardwareValue
     {
-        return new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
+        public int Value;
+        public bool Auto;
     }
-    static CheckBox Check(string text, bool value)
+    sealed partial class Settings
     {
-        return new CheckBox { Text = text, Checked = value, AutoSize = true, Margin = new Padding(9, 10, 5, 0) };
+        public string Device,DeviceId;
+        public int Rate,Resolution,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
+        public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
+        public int Temporal=42,QualityVersion;
+        public bool AutoWhite=true,Protect=true,ProtectSkin=true;
+        public bool Mirror=true,Enabled,Auto=true,Cover,Palm,Victory,Fist,Wave,Clap,KeepTray,ShareStudio;
+        public List<string> Photos=new List<string>();
+        public Dictionary<string,HardwareValue> Controls=new Dictionary<string,HardwareValue>();
     }
-    Button Add(Control row, string name, int width, Action run)
+
+    readonly MediaChoice devices=new MediaChoice("Выберите камеру",224),
+        rate=new MediaChoice("Частота",90,"30 к/с","60 к/с"),
+        size=new MediaChoice("Разрешение",94,"720p","1080p","1440p","2160p"),
+        orientation=new MediaChoice("Поворот",86,"0°","90°","180°","270°"),
+        zoom=new MediaChoice("Масштаб",90,"100 %","125 %","150 %","175 %","200 %"),
+        engine=new MediaChoice("Обработка",94,"GPU","CPU","Авто"),
+        ai=new MediaChoice("Фон и жесты",94,"GPU","CPU"),
+        preset=new MediaChoice("Профиль",FieldWidth,"Без коррекции","Естественный","Мягкий свет","Контровой свет",
+                                   "Слабый свет","Детализация","Свои настройки"),
+        mode=new MediaChoice("Фон",FieldWidth,"Исходный фон","Удалить фон","Размыть фон","Заменить фон"),
+        photos=new MediaChoice("Выберите изображение",FieldWidth);
+    readonly MediaCheck mirror=new MediaCheck("Зеркало",108,true),
+        improve=new MediaCheck("Улучшение",159), auto=new MediaCheck("Автоэкспозиция",FieldWidth,true),
+        balance=new MediaCheck("Автобаланс белого",FieldWidth,true),
+        protect=new MediaCheck("Смягчить пересветы",FieldWidth,true),
+        protectSkin=new MediaCheck("Сохранить цвет кожи",FieldWidth,true),
+        cover=new MediaCheck("Закрыть объектив",FieldWidth), clap=new MediaCheck("Два хлопка",FieldWidth),
+        palm=new MediaCheck("Ладонь",FieldWidth),victory=new MediaCheck("Два пальца",FieldWidth),
+        fist=new MediaCheck("Кулак",FieldWidth),wave=new MediaCheck("Взмах",FieldWidth);
+    readonly MediaSlider exposure=new MediaSlider("Экспозиция",-40,40,0,FieldWidth),
+        contrast=new MediaSlider("Контраст",-60,60,0,FieldWidth),
+        saturation=new MediaSlider("Насыщенность",-100,100,0,FieldWidth),
+        warmth=new MediaSlider("Температура",-100,100,0,FieldWidth),
+        detail=new MediaSlider("Детализация",0,100,0,FieldWidth),
+        noise=new MediaSlider("Шум в кадре",0,100,0,FieldWidth),
+        temporal=new MediaSlider("Шум между кадрами",0,100,0,FieldWidth),
+        shadows=new MediaSlider("Тени",-80,80,0,FieldWidth),
+        highlights=new MediaSlider("Светлые области",-80,80,0,FieldWidth),
+        blur=new MediaSlider("Степень размытия",5,100,48,FieldWidth);
+    readonly MediaView preview=new MediaView{Placeholder="Камера выключена",AccessibleName="Предпросмотр камеры"};
+    readonly List<string> deviceIds=new List<string>();
+    readonly Label state=new Label{Dock=DockStyle.Bottom,Height=46,ForeColor=MediaStyle.Sub,
+        TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(5,0,5,0)},
+        stats=new Label{Dock=DockStyle.Top,Height=32,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
+            TextAlign=ContentAlignment.MiddleLeft};
+    readonly MediaPage[] pages=new MediaPage[6];
+    readonly MediaButton[] tabs=new MediaButton[6];
+    readonly MediaButton start,refresh,privacy,shot,compare,add,remove,handDownload,personDownload;
+    readonly Stopwatch clock=new Stopwatch();
+    readonly ToolTip hint=new ToolTip{AutoPopDelay=12000};
+    readonly System.Windows.Forms.Timer saveTimer=new System.Windows.Forms.Timer{Interval=420};
+    readonly System.Windows.Forms.Timer fpsTimer=new System.Windows.Forms.Timer{Interval=1000};
+    readonly MediaSlider[] sliders;
+    Settings config;
+    CameraPipeline session;
+    FrameMailbox mailbox;
+    CancellationTokenSource download;
+    int generation,revision,frames;
+    bool initial=true,applying,hidden,sending,personInstalled,handsInstalled;
+    string empty="Камера выключена";
+    string telemetryRate="",shownFormat="",shownRate="";
+    int measuredWidth;
+
+    public Tool():this(Root){}
+    Tool(string root)
     {
-        var b = ButtonFor(name, run);
-        b.AutoSize = false;
-        b.Width = width;
-        b.Height = 36;
-        row.Controls.Add(b);
-        return b;
-    }
-    public Tool()
-    {
-        Text = "sTools · Камера";
-        Size = new Size(920, 690);
-        MinimumSize = new Size(720, 580);
-        var input = Bar();
-        var tools = Bar();
-        devices.Margin = properties.Margin = new Padding(4, 8, 4, 0);
-        rate.Items.AddRange(new[] { "30 к/с", "60 к/с" });
-        rate.SelectedIndex = 0;
-        rate.Margin = devices.Margin;
-        input.Controls.AddRange(new Control[]{ devices, rate });
-        refresh = Add(input, "Обновить", 106, RefreshDevices);
-        connect = Add(input, "Включить", 112, Toggle);
-        privacy =
-            Add(input, EffectiveKey(Keys.F9) == Keys.None ? "Чёрный кадр" : "Чёрный кадр · " + HotkeyLabel(Keys.F9),
-                250, Black);
-        privacy.Enabled = false;
-        connect.Enabled = false;
-        tools.Controls.AddRange(new Control[] { mirror, light, gesture });
-        Add(tools, "Поворот", 96, () => rotation = (rotation + 1) % 4);
-        zoomLabel = Add(tools, "100 %", 85,
-                        () =>
-                        {
-                            zoom = zoom >= 200 ? 100 : zoom + 25;
-                            zoomLabel.Text = zoom + " %";
-                        });
-        snapshot = Add(tools, "Снимок", 100, Snapshot);
-        snapshot.Enabled = false;
-        var filters = Bar();
-        engine.Items.AddRange(new[] { "GPU", "CPU" });
-        engine.SelectedIndex = 0;
-        engine.Margin = devices.Margin;
-        engine.SelectedIndexChanged += delegate
+        SettingsFile=Path.Combine(root,"camera.json");
+        Models=Path.Combine(root,"camera-models");
+        Text="sTools · Камера";
+        Size=new Size(1040,712);
+        MinimumSize=new Size(788,534);
+        sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
+        var top=MediaStyle.Row();
+        var body=new Panel{Dock=DockStyle.Fill};
+        var sidebar=new Panel{Dock=DockStyle.Right,Width=WidthSide,Padding=new Padding(10,0,0,0)};
+        var nav=MediaStyle.Row();
+        string[] names={"Видео","Фон","Жесты","Вывод","Устройство","Качество"};
+        int[] widths={92,74,90,90,126,108};
+        for (int i=0;i<pages.Length;i++)
         {
-            if (accelerator != null)
-            {
-                accelerator.Dispose();
-                accelerator = null;
-            }
-        };
-        filters.Controls.AddRange(new Control[] { gpu, engine, wave, gpuState });
-        wave.CheckedChanged += delegate { motion.Reset(); };
-        gpuState.Text = "Фильтр выключен. Нужен Direct3D 11.";
-        gpu.CheckedChanged += delegate
-        {
-            if (!gpu.Checked)
-            {
-                if (accelerator != null)
-                {
-                    accelerator.Dispose();
-                    accelerator = null;
-                }
-                gpuState.Text = "Фильтр выключен";
-            }
-            else
-                gpuState.Text = "Проверка при получении кадра…";
-        };
-        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
-        {
-            gpu.Enabled = false;
-            gpuState.Text = "Фильтр недоступен. Требуется Direct3D 11 в Windows.";
+            int k=i;
+            pages[i]=new MediaPage{Visible=false};
+            sidebar.Controls.Add(pages[i]);
+            tabs[i]=Button(names[i],widths[i],()=>SelectTab(k));
         }
-        hardware.Controls.Add(properties);
-        Add(hardware, "−", 48, () => Change(-1));
-        adjust = Add(hardware, "Авто", 142, () => Change(0));
-        Add(hardware, "+", 48, () => Change(1));
-        Add(hardware, "Сброс", 97, () => Change(2));
-        hardware.Controls.Add(range);
-        hardware.Visible = false;
-        properties.SelectedIndexChanged += delegate
-        {
-            ShowValue();
+        foreach(int i in new[]{0,5,4,1,2,3})nav.Controls.Add(tabs[i]);
+        top.Controls.AddRange(new Control[]{devices,size,rate,refresh=Button("Обновить",99,RefreshDevices),
+            start=Button("Включить",112,Toggle,true),mirror,orientation,zoom});
+        var tools=MediaStyle.Row();
+        tools.Dock=DockStyle.Bottom;
+        tools.Padding=new Padding(0,9,0,0);
+        privacy=Button(PrivacyTitle(),222,Black);
+        shot=Button("Снимок",92,()=>Snapshot(true));
+        compare=Button("До / после",110,()=>{});
+        hint.SetToolTip(compare,"Удерживайте, чтобы сравнить с исходным светом и цветом. Фон не меняется.");
+        compare.MouseDown+=(s,e)=>{ if(e.Button==MouseButtons.Left) Configure(false,true); };
+        compare.MouseCaptureChanged+=delegate{ if (!compare.Capture) Configure(false); };
+        compare.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Space) Configure(false,true); };
+        compare.KeyUp+=(s,e)=>{ if(e.KeyCode==Keys.Space) Configure(false); };
+        compare.LostFocus+=delegate{ Configure(false); };
+        tools.Controls.AddRange(new Control[]{privacy,shot,compare});
+        body.Controls.AddRange(new Control[]{preview,stats,tools,state});
+        Controls.AddRange(new Control[]{body,sidebar,nav,top});
+
+        pages[0].Body.Controls.AddRange(new Control[]{improve,engine,preset,auto,balance,protect,protectSkin,
+            temporal,noise,detail,exposure,shadows,highlights,contrast,saturation,warmth});
+        pages[0].Body.Controls.Add(MediaStyle.Label("Дважды нажмите на шкалу для сброса.",FieldWidth,42));
+        pages[1].Body.Controls.AddRange(new Control[]{
+            MediaStyle.Label("Распознавание",159),ai,
+            MediaStyle.Label("Общий режим для фона и жестов",FieldWidth),
+            personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
+            mode,blur,photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
+            MediaStyle.Label("При удалении фона PNG сохраняет прозрачность. На экране прозрачные участки выглядят чёрными.",FieldWidth,82),
+            MediaStyle.Label("Обработка на компьютере. Модели загружаются с GitHub.",FieldWidth,55)});
+        pages[2].Body.Controls.AddRange(new Control[]{
+            cover,Help("Спрячьте или верните изображение, закрыв объектив на полсекунды."),
+            clap,Help("Отключают микрофон Windows. Нужен доступ к микрофону."),
+            handDownload=Button("Загрузить жесты · 7,6 МБ",FieldWidth,()=>Fetch(true)),
+            palm,Help("Подержите ладонь секунду для чёрного кадра."),
+            wave,Help("Махните влево и вправо дважды. Снимок откроется в редакторе."),
+            victory,Help("Знак V на секунду запускает запись основного экрана в «Студии»."),
+            fist,Help("Сожмите кулак на секунду, чтобы приостановить запись.")});
+        CreateVirtualPanel(pages[3].Body);
+        ClearHardware();
+        CreateResolutionPanel(pages[5].Body);
+        hint.SetToolTip(ai,"Распознавание человека и руки выполняет Windows ML.");
+        string timingHint="Если режим недоступен, приоритет «Кадры» сохраняет частоту, «Качество» — размер. Настройка устройства действует при подключении.";
+        hint.SetToolTip(size,timingHint);
+        hint.SetToolTip(rate,timingHint);
+        hint.SetToolTip(shot,"Открыть кадр в редакторе «Снимки»");
+        hint.SetToolTip(remove,"Убрать фон из списка. Оригинал файла останется на диске.");
+        hint.SetToolTip(exposure,"20 делений соответствуют одной ступени экспозиции.");
+        hint.SetToolTip(engine,"Авто использует Direct3D 11. При медленной обработке без фона сравнит скорость с CPU.");
+        hint.SetToolTip(auto,"Коррекция света по центру кадра. Выдержка самой камеры доступна на вкладке «Устройство».");
+        hint.SetToolTip(balance,"Оценивать оттенок освещения по нейтральным участкам изображения.");
+        hint.SetToolTip(protect,"Плавно смягчает самые светлые участки, сохраняя различия между ними.");
+        hint.SetToolTip(protectSkin,"Меньшая поправка баланса белого и насыщенности для тёплых тонов кожи.");
+        hint.SetToolTip(temporal,"Усреднение соседних кадров на неподвижных участках. При смене сцены история очищается.");
+        hint.SetToolTip(noise,"Сглаживание мелкого шума в пределах текущего кадра.");
+        hint.SetToolTip(detail,"Подчеркнуть мелкие детали. Контрастные границы и шум усиливаются меньше.");
+        hint.SetToolTip(privacy,"Скрывает картинку в sTools и звонках через sTools Camera. Камера продолжает работать для жестов.");
+        SelectTab(0);
+        privacy.Enabled=shot.Enabled=start.Enabled=compare.Enabled=false;
+        ShowTelemetry("Предпросмотр в sTools","");
+        State("При закрытии окна устройство освобождается. Настройки сохраняются.");
+        LoadConfig();
+        Wire();
+        CheckModels();
+        Availability();
+        initial=false;
+        stats.SizeChanged+=delegate{
+            if(stats.Width!=measuredWidth)ShowTelemetry(shownFormat,shownRate);
         };
-        Controls.AddRange(new Control[] { image, state, hardware, filters, tools, input });
-        image.Paint += EmptyPreview;
-        Resize += delegate
-        {
-            if (WindowState == FormWindowState.Minimized && video != null)
-                Disconnect();
+        VisibleChanged+=delegate{
+            if (!Visible) HideCamera();
+            else if(session!=null)Configure(false);
         };
-        VisibleChanged += delegate
-        {
-            if (!Visible)
-                Disconnect();
+        bool minimized=false;
+        Resize+=delegate{
+            bool next=WindowState==FormWindowState.Minimized;
+            if(minimized==next)return;
+            minimized=next;
+            if(minimized && broadcast==null && !SharingVideo)Disconnect();
+            else if(session!=null)Configure(false);
         };
-        state.Text = "Камера выключена. При закрытии окна устройство освобождается.";
     }
-    void EmptyPreview(object sender, PaintEventArgs e)
+    static Label Help(string value)
     {
-        if (image.Image != null || image.Height < 90 || image.Width < 120)
-            return;
-        var g = e.Graphics;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        int x = image.Width / 2, y = image.Height / 2 - 24;
-        using (var line = new Pen(Color.FromArgb(160, 166, 178), 2))
+        var label=MediaStyle.Label(value,FieldWidth,44);
+        label.Margin=new Padding(6,0,3,7);
+        return label;
+    }
+    MediaButton Button(string text,int width,Action run,bool primary=false)
+    {
+        return new MediaButton(text,width,delegate{
+            try { run(); }
+            catch(Exception e) { State(e.GetBaseException().Message); }
+        },primary);
+    }
+    void State(string value)
+    {
+        MediaStyle.Status(state,value);
+        hint.SetToolTip(state,value);
+    }
+    string PrivacyTitle()
+    {
+        return (hidden?"Вернуть кадр":"Чёрный кадр")+
+               (EffectiveKey(Keys.F9)==Keys.None?"":" · "+HotkeyLabel(Keys.F9));
+    }
+    void SelectTab(int index)
+    {
+        if(index==3 && !changing)InspectComponent();
+        for(int i=0;i<pages.Length;i++)
         {
-            g.DrawRectangle(line, x - 25, y - 15, 37, 30);
-            g.DrawPolygon(line, new Point[] { new Point(x + 12, y - 6), new Point(x + 26, y - 15),
-                                              new Point(x + 26, y + 15), new Point(x + 12, y + 6) });
-            if (video == null)
-                g.DrawLine(line, x - 26, y - 23, x + 26, y + 23);
+            pages[i].Visible=i==index;
+            tabs[i].Highlighted=i==index;
         }
-        TextRenderer.DrawText(g, empty, Font, new Rectangle(10, y + 32, image.Width - 20, 48), Color.Gainsboro,
-                              TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
+        if(index==4)ReadHardware();
     }
-    protected override void StartModule()
+    void LoadConfig()
     {
-        Hotkey(Keys.F9, Black);
-    }
-    protected override void Open()
-    {
-        Reveal();
-        if (video == null)
-            RefreshDevices();
-    }
-    protected override void StopModule()
-    {
-        Disconnect();
-    }
-    void RefreshDevices()
-    {
-        if (video != null)
-            return;
-        string selected = devices.SelectedItem as string;
-        devices.Items.Clear();
-        connect.Enabled = false;
         try
         {
-            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-                devices.Items.AddRange(VideoInput.Names().ToArray());
-            if (devices.Items.Count > 0)
+            if (File.Exists(SettingsFile))
             {
-                devices.SelectedIndex =
-                    selected != null && devices.Items.Contains(selected) ? devices.Items.IndexOf(selected) : 0;
-                connect.Enabled = true;
-                empty = "Готово к подключению";
-                state.Text = "Выберите устройство и нажмите «Включить».";
-            }
-            else
-            {
-                empty = "Камеры не найдены";
-                state.Text = "Подключите камеру, разрешите доступ в Windows и нажмите «Обновить».";
+                if (new FileInfo(SettingsFile).Length>262144) throw new InvalidDataException("Слишком большой файл настроек.");
+                config=new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(SettingsFile));
             }
         }
-        catch (Exception ex)
+        catch(Exception ex) { State("Проверьте настройки камеры. "+ex.Message); }
+        if (config==null) config=new Settings();
+        var c=config;
+        if (c.QualityVersion==0)
         {
-            empty = "Не удалось получить список камер";
-            state.Text = ex.Message;
+            // Existing custom profiles must keep their manual white point.
+            if (c.Preset==6 || c.Preset==0) {c.AutoWhite=c.Protect=c.ProtectSkin=false;c.Temporal=0;}
+            else if(c.Preset==4)c.Temporal=92;
+            else if(c.Preset==5)c.Temporal=24;
         }
-        image.Invalidate();
+        if (c.Controls==null) c.Controls=new Dictionary<string,HardwareValue>();
+        if (c.Photos==null) c.Photos=new List<string>();
+        c.Photos=c.Photos.Where(BackdropMixer.Local).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToList();
+        rate.SelectedIndex=c.Rate;size.SelectedIndex=c.Resolution;preset.SelectedIndex=c.Preset;
+        improve.Checked=c.Enabled;mirror.Checked=c.Mirror;auto.Checked=c.Auto;
+        engine.SelectedIndex=c.Engine;ai.SelectedIndex=c.Vision;
+        orientation.SelectedIndex=c.Turns;zoom.SelectedIndex=c.Zoom;
+        exposure.Value=c.Exposure;contrast.Value=c.Contrast;saturation.Value=c.Saturation;
+        warmth.Value=c.Warmth;detail.Value=c.Detail;noise.Value=c.Noise;
+        shadows.Value=c.Shadows;highlights.Value=c.Highlights;
+        balance.Checked=c.AutoWhite;protect.Checked=c.Protect;
+        temporal.Value=c.Temporal;protectSkin.Checked=c.ProtectSkin;
+        mode.SelectedIndex=c.Mode;blur.Value=c.Blur;
+        shareStudio.Checked=c.ShareStudio;keepTray.Checked=c.KeepTray;cover.Checked=c.Cover;clap.Checked=c.Clap;palm.Checked=c.Palm;
+        victory.Checked=c.Victory;fist.Checked=c.Fist;wave.Checked=c.Wave;
+        PhotoList(c.Photo);
+        LoadResolution();
     }
-    void ShowValue()
+    void Save()
     {
-        var v = properties.SelectedItem as VideoInput.Setting;
-        if (v == null)
-            return;
-        range.Text = v.Min + " … " + v.Max + "   ·   шаг " + v.Step;
-        adjust.Text = (v.Auto ? "Авто · " : "") + v.Current + (v.SupportsAuto && !v.Auto ? " / Авто" : "");
-    }
-    void Change(int mode)
-    {
-        var v = properties.SelectedItem as VideoInput.Setting;
-        if (v == null)
-            return;
-        if (mode == 0 && !v.SupportsAuto)
+        saveTimer.Stop();
+        if (initial) return;
+        var c=config;
+        if (devices.SelectedItem!=null)
         {
-            state.Text = "Автоматический режим этого параметра не поддерживается.";
-            return;
+            c.Device=devices.SelectedItem.ToString();
+            c.DeviceId=DeviceId;
         }
-        v.Apply(mode == 2 ? v.Default : Math.Min(v.Max, Math.Max(v.Min, v.Current + mode * v.Step)),
-                mode == 0 && !v.Auto);
-        ShowValue();
-    }
-    void SetImage(Bitmap b)
-    {
-        var old = image.Image;
-        image.Image = b;
-        if (old != null)
-            old.Dispose();
-    }
-    void Toggle()
-    {
-        if (video != null)
-        {
-            Disconnect();
-            state.Text = "Камера выключена.";
-            return;
-        }
-        if (devices.SelectedIndex < 0)
-        {
-            RefreshDevices();
-            return;
-        }
+        c.Rate=rate.SelectedIndex;c.Resolution=size.SelectedIndex;c.Preset=preset.SelectedIndex;
+        c.Enabled=improve.Checked;c.Mirror=mirror.Checked;c.Auto=auto.Checked;
+        c.Engine=engine.SelectedIndex;c.Vision=ai.SelectedIndex;
+        c.Turns=orientation.SelectedIndex;c.Zoom=zoom.SelectedIndex;
+        c.Exposure=exposure.Value;c.Contrast=contrast.Value;c.Saturation=saturation.Value;
+        c.Warmth=warmth.Value;c.Detail=detail.Value;c.Noise=noise.Value;
+        c.Shadows=shadows.Value;c.Highlights=highlights.Value;
+        c.AutoWhite=balance.Checked;c.Protect=protect.Checked;c.Temporal=temporal.Value;
+        c.ProtectSkin=protectSkin.Checked;c.QualityVersion=1;
+        SaveResolution();
+        c.Mode=mode.SelectedIndex;c.Blur=blur.Value;c.Photo=photos.SelectedIndex;
+        c.ShareStudio=shareStudio.Checked;c.KeepTray=keepTray.Checked;c.Cover=cover.Checked;c.Clap=clap.Checked;c.Palm=palm.Checked;
+        c.Victory=victory.Checked;c.Fist=fist.Checked;c.Wave=wave.Checked;
+        string tmp=SettingsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            int token = ++generation;
-            video = new VideoInput(devices.SelectedIndex, rate.SelectedIndex == 1 ? 60 : 30,
-                                   () => FrameReady(token));
-            frames = 0;
-            fpsClock.Restart();
-            rate.Enabled = false;
-            devices.Enabled = refresh.Enabled = false;
-            privacy.Enabled = true;
-            empty = "Подключение…";
-            image.Invalidate();
-            connect.Text = "Отключить";
-            properties.Items.Clear();
-            properties.Items.AddRange(video.Controls().ToArray());
-            if (properties.Items.Count > 0)
-            {
-                properties.SelectedIndex = 0;
-                hardware.Visible = true;
-            }
-            state.Text = "Подключение…";
-            startup.Restart();
-            detector.Reset();
-            motion.Reset();
-            timer = Every(500, delegate {
-                if (video != null && !processing && startup.ElapsedMilliseconds > 5000)
+            File.WriteAllText(tmp,new JavaScriptSerializer().Serialize(c));
+            if (File.Exists(SettingsFile)) File.Replace(tmp,SettingsFile,null);
+            else File.Move(tmp,SettingsFile);
+        }
+        catch(Exception ex) { State("Не удалось сохранить настройки камеры. "+ex.Message); }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); }
+            catch(Exception ex) { State("Не удалён временный файл настроек. "+ex.Message); }
+        }
+    }
+    void Wire()
+    {
+        fpsTimer.Tick+=delegate{ Measure(); };
+        saveTimer.Tick+=delegate{ Save(); };
+        keepTray.CheckedChanged+=delegate{ OutputControls(); Save(); };
+        shareStudio.CheckedChanged+=delegate{ ConfigureStudio(); Configure(false); Save(); };
+        foreach (var choice in new[]{devices,size,rate,engine})
+            choice.SelectedIndexChanged+=delegate{ Changed(false); };
+        foreach (var choice in new[]{ai,orientation,zoom,mode,photos})
+            choice.SelectedIndexChanged+=delegate{ Changed(true); };
+        foreach (var check in new[]{improve,clap,cover})
+            check.CheckedChanged+=delegate{ Changed(false); };
+        foreach (var check in new[]{mirror,palm,wave,victory,fist})
+            check.CheckedChanged+=delegate{ Changed(true); };
+        foreach(var option in new[]{auto,balance,protect,protectSkin})
+            option.CheckedChanged+=delegate{ Adjusted(); };
+        foreach (var slider in sliders)
+            slider.ValueChanged+=delegate{ Adjusted(); };
+        blur.ValueChanged+=delegate{ Changed(false); };
+        preset.SelectedIndexChanged+=delegate
+        {
+            if (applying || preset.SelectedIndex==6) return;
+            applying=true;
+            int[][] profiles={
+                new[]{0,0,0,0,0,0,0,0,0},new[]{0,5,9,0,16,-8,43,35,42},
+                new[]{4,-9,6,14,16,-20,60,10,54},new[]{7,4,11,-4,52,-42,35,38,38},
+                new[]{15,-5,2,6,31,-16,82,16,92},new[]{0,8,7,0,10,-10,24,80,24}};
+            int index=preset.SelectedIndex;
+            auto.Checked=index!=0 && index!=5;
+            balance.Checked=protect.Checked=protectSkin.Checked=index!=0;
+            for (int i=0;i<sliders.Length;i++) sliders[i].Value=profiles[index][i];
+            improve.Checked=index!=0;
+            applying=false;
+            Changed(false);
+        };
+    }
+    void Adjusted()
+    {
+        if (initial || applying) return;
+        applying=true;
+        preset.SelectedIndex=6;
+        improve.Checked=true;
+        applying=false;
+        Changed(false);
+    }
+    void Changed(bool reset)
+    {
+        if (initial || applying) return;
+        saveTimer.Stop();saveTimer.Start();
+        Availability();
+        Configure(reset);
+        RefreshResolutionPanel();
+    }
+    void CheckModels()
+    {
+        personInstalled=VisionModel.Person.Installed(Models);
+        handsInstalled=VisionModel.Palm.Installed(Models) && VisionModel.Hand.Installed(Models);
+    }
+    void Availability()
+    {
+        bool person=personInstalled;
+        bool hands=handsInstalled;
+        handDownload.Visible=!hands;
+        personDownload.Visible=!person;
+        handDownload.Enabled=personDownload.Enabled=download==null;
+        palm.Enabled=wave.Enabled=fist.Enabled=victory.Enabled=hands;
+        mode.Enabled=person || mode.SelectedIndex!=0;
+        blur.Visible=mode.SelectedIndex==(int)Backdrop.Blur;
+        photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
+        remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
+        engine.Enabled=improve.Checked;
+    }
+    async void Fetch(bool hands)
+    {
+        if (download!=null) return;
+        var cancel=download=new CancellationTokenSource();
+        Availability();
+        State("Загружаю и проверяю файлы OpenCV Zoo…");
+        try
+        {
+            await Task.Run(delegate{
+                if (hands)
                 {
-                    Disconnect();
-                    state.Text = "Нет кадров 5 секунд. Подключите камеру снова.";
+                    VisionModel.Palm.Fetch(Models,cancel.Token);
+                    VisionModel.Hand.Fetch(Models,cancel.Token);
                 }
+                else VisionModel.Person.Fetch(Models,cancel.Token);
             });
-        }
-        catch (Exception e)
-        {
-            Disconnect();
-            state.Text = "Не удалось открыть камеру. Проверьте доступ и занятость устройства. " + e.Message;
-        }
-    }
-    void Black()
-    {
-        if (video == null)
-            return;
-        Disconnect();
-        state.Text = "Чёрный кадр. Камера освобождена. Для возврата нажмите «Включить».";
-    }
-    void Disconnect()
-    {
-        if (timer != null)
-        {
-            timer.Dispose();
-            timer = null;
-        }
-        generation++;
-        rate.Enabled = true;
-        var device = video;
-        video = null;
-        empty = "Камера выключена";
-        privacy.Enabled = snapshot.Enabled = false;
-        refresh.Enabled = true;
-        if (accelerator != null)
-        {
-            accelerator.Dispose();
-            accelerator = null;
-        }
-        if (gpu.Checked)
-            gpuState.Text = "Фильтр включится при следующем подключении";
-        SetImage(null);
-        image.BackColor = Color.Black;
-        image.Refresh();
-        hardware.Visible = false;
-        properties.Items.Clear();
-        devices.Enabled = true;
-        connect.Text = "Включить";
-        if (device != null)
-            device.Dispose();
-    }
-    // Never block the capture pin. At most one preview job is queued or running.
-    void FrameReady(int token)
-    {
-        if (System.Threading.Interlocked.Exchange(ref pending, 1) != 0)
-            return;
-        try
-        {
-            BeginInvoke((Action)delegate {
-                if (generation == token && video != null)
-                    TickFrame();
-                else
-                    System.Threading.Interlocked.Exchange(ref pending, 0);
-            });
-        }
-        catch (InvalidOperationException)
-        {
-            // Window handle was destroyed while disconnecting.
-            System.Threading.Interlocked.Exchange(ref pending, 0);
-        }
-    }
-    async void TickFrame()
-    {
-        processing = true;
-        var session = video;
-        Bitmap frame = null, src = null;
-        GpuEnhance filter = null;
-        try
-        {
-            src = session.Frame();
-            if (src == null)
+            if (!cancel.IsCancellationRequested)
             {
-                if (startup.ElapsedMilliseconds > 5000)
-                    throw new TimeoutException("Нет кадров 5 секунд.");
-                return;
-            }
-            startup.Restart();
-            if (gesture.Checked && detector.Covered(src))
-            {
-                Black();
-                return;
-            }
-            bool takePhoto = wave.Checked && motion.Detect(src, motionClock.ElapsedMilliseconds);
-            bool cpu = engine.SelectedIndex == 1, useGpu = gpu.Checked, flip = mirror.Checked, gamma = light.Checked;
-            int angle = rotation, magnify = zoom;
-            filter = accelerator;
-            accelerator = null;
-            string failure = null;
-            await Task.Run(delegate {
-                if (magnify == 100 && !gamma && angle == 0)
-                {
-                    // Hand off the owned frame directly, avoiding a second full-frame draw.
-                    if (flip) src.RotateFlip(RotateFlipType.RotateNoneFlipX);
-                    frame = src;
-                    src = null;
-                }
-                else
-                    frame = CoverGesture.Transform(src, flip, angle, magnify, gamma);
-                if (!useGpu)
-                    return;
-                try
-                {
-                    if (filter == null)
-                        filter = new GpuEnhance(cpu);
-                    filter.Apply(frame);
-                }
-                catch (Exception ex)
-                {
-                    failure = ex.GetBaseException().Message;
-                }
-            });
-            if (session != video || IsDisposed)
-                return;
-            if (useGpu && gpu.Checked && cpu == (engine.SelectedIndex == 1))
-            {
-                if (failure == null)
-                {
-                    accelerator = filter;
-                    filter = null;
-                    gpuState.Text = "Свет · контраст · цвет · шумоподавление · детализация";
-                }
-                else
-                {
-                    if (!cpu)
-                        engine.SelectedIndex = 1;
-                    else
-                        gpu.Checked = false;
-                    gpuState.Text = (cpu ? "CPU" : "GPU") + " недоступен · " + failure;
-                }
-            }
-            SetImage(frame);
-            frame = null;
-            snapshot.Enabled = true;
-            if (takePhoto && wave.Checked)
-            {
-                wave.Checked = false;
-                Snapshot();
-            }
-            frames++;
-            if (fpsClock.ElapsedMilliseconds >= 1000)
-            {
-                state.Text = "Только в sTools   ·   " + image.Image.Width + " × " + image.Image.Height +
-                             "   ·   " + Math.Round(frames / fpsClock.Elapsed.TotalSeconds, 1) + " к/с";
-                frames = 0;
-                fpsClock.Restart();
+                CheckModels();
+                State("Модели готовы. Видео и звук обрабатываются на этом компьютере.");
+                Changed(true);
             }
         }
-        catch (Exception e)
+        catch(Exception e)
         {
-            if (session == video && !IsDisposed)
-            {
-                Disconnect();
-                state.Text = "Поток остановлен. " + e.Message;
-            }
+            if (!cancel.IsCancellationRequested) State("Не удалось получить модель. "+e.GetBaseException().Message);
         }
         finally
         {
-            if (filter != null)
-                filter.Dispose();
-            if (src != null) src.Dispose();
-            if (frame != null)
-                frame.Dispose();
-            processing = false;
-            System.Threading.Interlocked.Exchange(ref pending, 0);
+            cancel.Dispose();
+            download=null;
+            if (!IsDisposed) Availability();
         }
     }
-    void Snapshot()
+    void PhotoList(int index)
     {
-        if (image.Image == null)
+        var names=config.Photos.Select(Path.GetFileName).ToArray();
+        photos.Set(names,index);
+    }
+    void AddPicture()
+    {
+        using (var dialog=new OpenFileDialog{Title="Добавить фон",Filter="Изображение|*.png;*.jpg;*.jpeg;*.bmp"})
         {
-            state.Text = "Сначала включите камеру.";
+            if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+            string path=dialog.FileName;
+            using (BackdropMixer.Load(path,64,36)) {}
+            config.Photos.RemoveAll(p=>String.Equals(p,path,StringComparison.OrdinalIgnoreCase));
+            if (config.Photos.Count>=100) throw new IOException("Сначала уберите один из ста фонов.");
+            config.Photos.Insert(0,path);
+            PhotoList(0);
+        }
+    }
+    void RemovePicture()
+    {
+        if (photos.SelectedIndex<0) return;
+        int index=photos.SelectedIndex;
+        config.Photos.RemoveAt(index);
+        applying=true;
+        if (config.Photos.Count==0) mode.SelectedIndex=(int)Backdrop.Remove;
+        PhotoList(index);
+        applying=false;
+        Changed(true);
+    }
+    protected override void StartModule() { Hotkey(Keys.F9,Black); }
+    protected override void Open()
+    {
+        Reveal();
+        if (session==null) RefreshDevices();
+    }
+    protected override void StopModule() { CloseSession(); }
+    void CloseSession()
+    {
+        Disconnect();
+        if (download!=null) download.Cancel();
+        if (saveTimer.Enabled) Save();
+    }
+    void RefreshDevices()
+    {
+        if (session!=null) return;
+        string selected=devices.SelectedItem as string ?? config.Device;
+        string id=DeviceId??config.DeviceId;
+        try
+        {
+            deviceIds.Clear();
+            var names=Environment.OSVersion.Platform==PlatformID.Win32NT?VideoInput.Names(deviceIds):new List<string>();
+            int preferred=String.IsNullOrEmpty(id)?-1:deviceIds.IndexOf(id);
+            devices.Set(names,preferred<0?names.IndexOf(selected):preferred);
+            start.Enabled=devices.Enabled=names.Count>0;
+            empty=start.Enabled ? "Камера готова" : "Нет подключённых камер";
+            preview.Placeholder=empty;
+            State(start.Enabled ? "Выберите камеру и нажмите «Включить». Настройки сохраняются." :
+                "Подключите камеру, разрешите доступ в Windows и нажмите «Обновить».");
+        }
+        catch(Exception ex)
+        {
+            start.Enabled=false;
+            preview.Placeholder="Камеры недоступны";
+            State(ex.Message);
+        }
+    }
+    void Toggle()
+    {
+        if (session!=null) { Disconnect(); return; }
+        if (devices.SelectedIndex<0) { RefreshDevices(); return; }
+        if (devices.SelectedItem.ToString().IndexOf(VirtualCameraSession.Name,StringComparison.OrdinalIgnoreCase)>=0)
+        {
+            State("Выберите физическую камеру. sTools Camera служит для вывода в другие приложения.");
             return;
         }
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "sTools");
-        Directory.CreateDirectory(folder);
-        string file = Path.Combine(folder, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
-        image.Image.Save(file, ImageFormat.Png);
-        state.Text = file;
+        int id=++generation;
+        try
+        {
+            session=new CameraPipeline(devices.SelectedIndex,rate.SelectedIndex==1?60:30,
+                CaptureHeight,Models,
+                text=>Post(id,()=>State(text)),
+                text=>Post(id,()=>{Disconnect(); State(text);}),
+                ()=>Post(id,()=>{ if (cover.Checked) Black(); }),
+                pose=>Post(id,()=>Gesture(pose)),DeviceId,qualityMode.SelectedIndex==1);
+            devices.Enabled=size.Enabled=rate.Enabled=refresh.Enabled=false;
+            start.Text="Отключить";
+            privacy.Enabled=true;
+            Size format=session.Input.Size;
+            double actual=session.Input.NegotiatedRate;
+            int fps=rate.SelectedIndex==1?60:30;
+            if(format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75)
+                State(String.Format("Камера выбрала {0} × {1}{2}. Ваш запрос сохранён.",format.Width,format.Height,
+                    actual>0?" при "+actual.ToString("0.#")+" к/с":""));
+            else State("Изображение обрабатывается в sTools. Для передачи в звонки откройте «Вывод».");
+            RestoreHardware();
+            frames=0;clock.Restart();
+            fpsTimer.Start();
+            ConfigureStudio();
+            OutputControls();
+            Configure(true);
+        }
+        catch(Exception ex)
+        {
+            Disconnect();
+            State("Камера недоступна. Проверьте доступ и занятость устройства. "+ex.GetBaseException().Message);
+        }
+    }
+    void Post(int id,Action callback)
+    {
+        try { BeginInvoke((Action)delegate{ if (!IsDisposed && generation==id && session!=null) callback(); }); }
+        catch (InvalidOperationException) { if (IsHandleCreated && !IsDisposed) throw; }
+    }
+    void Black()
+    {
+        if (session==null) return;
+        hidden=!hidden;
+        privacy.Text=PrivacyTitle();
+        OutputControls();
+        Configure(true);
+        State(hidden ? "Кадр скрыт. Камера остаётся активна. Для остановки нажмите «Отключить»." :
+                       "Изображение включено.");
+    }
+    void Configure(bool reset,bool original=false)
+    {
+        if (session==null) return;
+        var background=(Backdrop)mode.SelectedIndex;
+        string path=photos.SelectedIndex<0?null:config.Photos[photos.SelectedIndex];
+        bool missing=background==Backdrop.Picture && (path==null || !File.Exists(path));
+        bool unavailable=background!=Backdrop.Off && !personInstalled;
+        if(hidden || unavailable || missing)CancelQualitySnapshot();
+        if (reset || mailbox==null)
+        {
+            revision++;
+            report=new QualityReport();
+            telemetryRate="";
+            if (mailbox!=null) mailbox.Dispose();
+            mailbox=new FrameMailbox(this,frame=>{
+                if (session==null || hidden) { frame.Dispose(); return; }
+                preview.Present(frame);frames++;
+                shot.Enabled=!sending;
+            });
+            shot.Enabled=false;
+            preview.Black=hidden;
+            preview.Present(null);
+            preview.Placeholder=missing?"Выберите доступный фон":unavailable?"Загрузите модель фона":
+                background==Backdrop.Off?"Подключение…":"Подготовка фона…";
+        }
+        var output=broadcast==null ? null : broadcast.Frames;
+        if(output!=null)output.Update(revision,hidden || missing || unavailable);
+        if(studio!=null)studio.Update(revision,hidden || missing || unavailable);
+        bool compareOnly=original && output==null && !SharingVideo;
+        var options=new CameraOptions{
+            Studio=studio,Output=output,Preview=Visible && WindowState!=FormWindowState.Minimized || wave.Enabled && wave.Checked,
+            Revision=revision,Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,
+            Hidden=hidden || missing || unavailable,Cover=cover.Checked,Clap=clap.Checked,Flip=mirror.Checked,
+            Hardware=engine.SelectedIndex!=1,VisionGpu=ai.SelectedIndex==0,
+            AutoBackend=engine.SelectedIndex==2,CompareOriginal=compareOnly,
+            Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked || wave.Checked),
+            Background=background,Image=path,Blur=blur.Value,Display=mailbox,
+            Correction=compareOnly || !improve.Checked?null:new Adjustment{
+                Auto=auto.Checked,Exposure=exposure.Value,Temperature=warmth.Value,Contrast=contrast.Value,
+                Saturation=saturation.Value,Shadows=shadows.Value,Highlights=highlights.Value,
+                Noise=noise.Value,Detail=detail.Value,Temporal=temporal.Value,
+                AutoWhite=balance.Checked,Protect=protect.Checked,ProtectSkin=protectSkin.Checked}};
+        SetResolutionOptions(options);
+        session.Configure(options);
+        RefreshTelemetry();
+    }
+    void RefreshTelemetry()
+    {
+        if(initial || stats.IsDisposed)return;
+        if(session==null)
+        {
+            ShowTelemetry("Предпросмотр в sTools","");
+            return;
+        }
+        if(!Selected(Effect.Telemetry))
+        {
+            ShowTelemetry(clap.Checked?"Микрофон · распознавание хлопков":"","");
+            return;
+        }
+        var input=session.Input.Size;
+        string format=input.Width+" × "+input.Height;
+        var sample=report.Current;
+        if(!hidden && sample!=null && (sample.Width!=input.Width || sample.Height!=input.Height))
+            format+=" → "+sample.Width+" × "+sample.Height;
+        if(clap.Checked)format+="  ·  микрофон";
+        ShowTelemetry(format,telemetryRate);
+    }
+    void ShowTelemetry(string format,string speed)
+    {
+        shownFormat=format;shownRate=speed;
+        measuredWidth=stats.Width;
+        stats.Visible=format.Length!=0;
+        if(format.Length==0){MediaStyle.Status(stats,"");return;}
+        string text=speed.Length==0?format:format+"  ·  "+speed;
+        int available=Math.Max(1,measuredWidth-stats.Padding.Horizontal-6);
+        if(speed.Length!=0 && TextRenderer.MeasureText(text,stats.Font).Width>available)
+            text=format+Environment.NewLine+speed;
+        MediaStyle.Status(stats,text);
+        int height=TextRenderer.MeasureText(text,stats.Font,new Size(available,Int32.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+        stats.Height=Math.Max(32,height+7);
+    }
+    void Measure()
+    {
+        if (session==null) return;
+        double seconds=Math.Max(.001,clock.Elapsed.TotalSeconds);
+        int input=session.CountFrames();
+        ReadHardware();
+        var camera=session.Input;
+        double original,enhanced;
+        double cost=session.MeasureMilliseconds(out original,out enhanced);
+        string speed=cost>0?String.Format("{0:0.#} мс",cost):"без обработки";
+        telemetryRate=String.Format("вход {0:0.#}  ·  экран {1:0.#} к/с  ·  {2}",input/seconds,frames/seconds,speed);
+        RefreshTelemetry();
+        string scaling=new[]{"полное качество","снижена нагрузка","приоритет частоты"}[session.QualityTier];
+        string info="Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". Режим устройства "+
+            camera.Size.Width+" × "+camera.Size.Height+", "+camera.NegotiatedRate.ToString("0.#")+" к/с. "+
+            "Обработка кадра "+speed+" · "+scaling+".";
+        if(improve.Checked)info+=" Коррекция на "+(session.CpuActive?"CPU.":"GPU.");
+        if(original>0 && enhanced>0)
+            info+=" До "+original.ToString("0.#")+" мс, после "+enhanced.ToString("0.#")+" мс.";
+        hint.SetToolTip(stats,info);
+        hint.SetToolTip(compare,"Удерживайте для сравнения с исходным светом и цветом. Фон сохраняется. "+info);
+        frames=0;clock.Restart();
+    }
+    void Disconnect()
+    {
+        CancelQualitySnapshot();
+        if (session==null) return;
+        generation++;
+        fpsTimer.Stop();
+        var old=session;
+        session=null;
+        report=new QualityReport();
+        telemetryRate="";
+        StopStudio();
+        StopBroadcast();
+        OutputControls();
+        if (mailbox!=null) { mailbox.Dispose();mailbox=null; }
+        hidden=false;
+        preview.Black=false;
+        preview.Present(null);
+        preview.Placeholder=empty;
+        start.Text="Включить";
+        privacy.Text=PrivacyTitle();
+        privacy.Enabled=shot.Enabled=false;
+        devices.Enabled=size.Enabled=rate.Enabled=refresh.Enabled=true;
+        ClearHardware();
+        RefreshTelemetry();
+        hint.SetToolTip(stats,"");
+        State("Камера выключена.");
+        try { old.Dispose(); }
+        catch(Exception ex) { State("Не удалось остановить устройство. "+ex.Message); }
+    }
+    void Gesture(Pose pose)
+    {
+        if (hidden) return;
+        if (pose==Pose.Palm && palm.Checked) Black();
+        else if (pose==Pose.Wave && wave.Checked) Snapshot(false);
+        else if (pose==Pose.Victory && victory.Checked) Command(1);
+        else if (pose==Pose.Fist && fist.Checked) Command(2);
+    }
+    async void Command(byte code)
+    {
+        int id=generation;
+        try
+        {
+            int result=await Task.Run(()=>MediaPeer.Exchange("studio",new[]{code}));
+            if (generation!=id) return;
+            if (result==1) State(code==1?"Идёт отсчёт перед записью основного экрана.":"Запись приостановлена.");
+            else State(code==1?"Студия уже занята.":"Нет активной записи для паузы.");
+        }
+        catch(Exception e)
+        {
+            if (generation==id) State("Включите «Студию записи» в каталоге. "+e.GetBaseException().Message);
+        }
+    }
+    internal static byte[] Packet(Bitmap frame)
+    {
+        using (var buffer=new MemoryStream())
+        {
+            frame.Save(buffer,ImageFormat.Png);
+            if (buffer.Length>32*1024*1024) throw new InvalidDataException("Снимок больше 32 МБ.");
+            int length=(int)buffer.Length;
+            var packet=new byte[length+4];
+            Buffer.BlockCopy(BitConverter.GetBytes(length),0,packet,0,4);
+            Buffer.BlockCopy(buffer.GetBuffer(),0,packet,4,length);
+            return packet;
+        }
+    }
+    async void Snapshot(bool manual)
+    {
+        if (session==null || hidden || sending || preview.Frame==null) return;
+        sending=true;shot.Enabled=false;
+        int id=generation;
+        try
+        {
+            using (var frame=await EnhanceSnapshot((Bitmap)preview.Frame.Clone()))
+            {
+                if(frame==null || id!=generation || hidden)return;
+                try
+                {
+                    int result=await Task.Run(()=>MediaPeer.Exchange("capture",Packet(frame)));
+                    if (result!=1) throw new IOException("Редактор не принял снимок.");
+                    if (generation==id) State("Снимок открыт в редакторе.");
+                }
+                catch(Exception e)
+                {
+                    if (generation!=id || hidden) return;
+                    State("Включите модуль «Снимки» для редактора. "+e.GetBaseException().Message);
+                    if (manual) SavePicture(frame);
+                }
+            }
+        }
+        catch(Exception ex) { if (generation==id) State(ex.Message); }
+        finally
+        {
+            sending=false;
+            if (!IsDisposed) shot.Enabled=session!=null && !hidden && preview.Frame!=null;
+        }
+    }
+    void SavePicture(Bitmap frame)
+    {
+        using (var dialog=new SaveFileDialog{Filter="PNG|*.png",DefaultExt="png",
+               FileName="sTools-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".png",Title="Сохранить кадр без редактора"})
+        {
+            if (dialog.ShowDialog(this)==DialogResult.OK)
+            {
+                frame.Save(dialog.FileName,ImageFormat.Png);
+                State("Снимок сохранён в "+dialog.FileName);
+            }
+        }
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { CloseSession();DisposeResolution();fpsTimer.Dispose();saveTimer.Dispose();hint.Dispose(); }
+        base.Dispose(disposing);
     }
 }

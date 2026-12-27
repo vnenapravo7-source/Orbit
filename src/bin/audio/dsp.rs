@@ -1,41 +1,28 @@
 use hub::core::Profile;
+use hub::equalizer::{coefficients, Coefficients};
 use nnnoiseless::DenoiseState;
-use std::f32::consts::TAU;
-
 pub const BLOCK: usize = DenoiseState::FRAME_SIZE;
-const RATE: f32 = 48000.;
-
-#[derive(Clone, Copy, Default)]
-struct Peak {
-    b: [f32; 3],
-    a: [f32; 2],
-    mem: [[f32; 2]; 2],
+#[derive(Clone)]
+struct Section {
+    coeff: Coefficients,
+    mem: [[f64; 2]; 2],
 }
-impl Peak {
-    // Normalized RBJ peaking biquad, transposed direct form II.
-    fn new(db: i32, hz: i32, q: i32) -> Self {
-        let w = TAU * hz.clamp(20, 20000) as f32 / RATE;
-        let g = 10f32.powf(db.clamp(-12, 12) as f32 / 40.);
-        let alpha = w.sin() * 5. / q.clamp(3, 50) as f32;
-        let norm = 1. / (1. + alpha / g);
-        let b1 = -2. * w.cos() * norm;
-        Self {
-            b: [(1. + alpha * g) * norm, b1, (1. - alpha * g) * norm],
-            a: [b1, (1. - alpha / g) * norm],
-            mem: Default::default(),
-        }
-    }
-    fn next(&mut self, c: usize, x: f32) -> f32 {
+impl Section {
+    fn next(&mut self, c: usize, x: f64) -> f64 {
         let z = &mut self.mem[c];
-        let y = x * self.b[0] + z[0];
-        z[0] = x * self.b[1] - self.a[0] * y + z[1];
-        z[1] = x * self.b[2] - self.a[1] * y;
+        let f = &self.coeff;
+        let y = x * f.b[0] + z[0];
+        z[0] = x * f.b[1] - f.a[0] * y + z[1];
+        z[1] = x * f.b[2] - f.a[1] * y;
+        if z[0].abs() < 1e-32 && z[1].abs() < 1e-32 {
+            *z = [0.; 2];
+        }
         y
     }
 }
 #[derive(Clone)]
 pub struct Equalizer {
-    filters: [Peak; 10],
+    filters: Vec<Section>,
     gain: f32,
     bypass: bool,
     gate: f32,
@@ -46,7 +33,12 @@ pub struct Equalizer {
 impl Equalizer {
     fn new(p: &Profile, mic: bool) -> Self {
         Self {
-            filters: std::array::from_fn(|i| Peak::new(p.bands[i], p.hz[i], p.q[i])),
+            filters: coefficients(p)
+                .map(|coeff| Section {
+                    coeff,
+                    mem: [[0.; 2]; 2],
+                })
+                .collect(),
             gain: 10f32.powf(p.preamp.clamp(-24, 6) as f32 / 20.),
             bypass: p.bypass,
             level: 0.,
@@ -65,10 +57,11 @@ impl Equalizer {
                 *v = 0.;
             }
             if !self.bypass {
-                *v *= self.gain;
+                let mut sample = (*v * self.gain) as f64;
                 for f in &mut self.filters {
-                    *v = f.next(c, *v);
+                    sample = f.next(c, sample);
                 }
+                *v = sample as f32;
             }
         }
         // Linked stereo peak follower. Smooth gate transitions keep pauses click-free.
@@ -137,10 +130,27 @@ impl Processor {
             &mut self.eq,
             Equalizer::new(p, self.noise.is_some()),
         ));
-        self.wet = Self::amount(p);
+        let wet = Self::amount(p);
+        if self.noise.is_some() && self.wet == 0. && wet > 0. {
+            let mut fresh = DenoiseState::new();
+            fresh.process_frame(&mut [0.; BLOCK], &self.delayed);
+            self.noise = Some(fresh);
+        }
+        self.wet = wet;
     }
     pub fn process(&mut self, frames: &mut [[f32; 2]; BLOCK]) {
-        if let Some(state) = self.noise.as_mut() {
+        if self.noise.is_some() && self.wet == 0. {
+            // Keep the dry channel time aligned without running the speech network.
+            for (s, prev) in frames.iter_mut().zip(self.delayed.iter_mut()) {
+                let mono = (s[0] + s[1]) * 0.5;
+                *s = [*prev / 32767.; 2];
+                *prev = if mono.is_finite() {
+                    mono.clamp(-1., 1.) * 32767.
+                } else {
+                    0.
+                };
+            }
+        } else if let Some(state) = self.noise.as_mut() {
             let input: [f32; BLOCK] = std::array::from_fn(|i| {
                 let s = (frames[i][0] + frames[i][1]) * 0.5;
                 if s.is_finite() {
@@ -202,6 +212,8 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
+    const RATE: f32 = 48000.;
     #[test]
     fn dynamics() {
         let mut p = Profile {
@@ -226,7 +238,7 @@ mod tests {
     fn response() {
         for n in 0..10 {
             let mut p = Profile::default();
-            p.bands[n] = 6;
+            p.bands[n] = 6.;
             let mut eq = Equalizer::new(&p, false);
             let (mut a, mut b) = (0., 0.);
             for i in 0..24000 {

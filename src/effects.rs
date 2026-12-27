@@ -1,17 +1,21 @@
 use super::*;
 use std::io::{BufRead, Write};
 
-fn values(list: slint::ModelRc<i32>) -> [i32; 10] {
+use hub::equalizer::{self, HIGH_PASS, NOTCH, PEAK, SLOTS};
+
+fn values<const N: usize>(list: slint::ModelRc<i32>) -> [i32; N] {
     std::array::from_fn(|i| list.row_data(i).unwrap_or_default())
 }
-fn array(input: [i32; 10]) -> slint::ModelRc<i32> {
+fn array<const N: usize>(input: [i32; N]) -> slint::ModelRc<i32> {
     Rc::new(VecModel::from(input.to_vec())).into()
 }
 fn profile(ui: &Hub) -> Profile {
     Profile {
-        bands: values(ui.get_gains()),
-        hz: values(ui.get_freqs()),
+        bands: values::<10>(ui.get_gains()).map(|g| g as f64 / 10.),
+        hz: values::<10>(ui.get_freqs()).map(|n| n as f64 / 10.),
         q: values(ui.get_widths()),
+        shape: values::<10>(ui.get_shapes()).map(|k| k.clamp(0, 6) as u8),
+        quick: values(ui.get_quick()),
         denoise: ui.get_noise(),
         compression: ui.get_compression(),
         gate: ui.get_gate(),
@@ -19,26 +23,152 @@ fn profile(ui: &Hub) -> Profile {
         bypass: ui.get_bypass(),
     }
 }
+// Render just the transfer curve when a filter changes. Both the GPU and
+// Slint's software renderer support alpha images. The software renderer on
+// Windows does not render dynamic SVG path commands.
+fn draw_response(p: &Profile) -> slint::Image {
+    let db = equalizer::curve(p);
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1152, 360);
+    let mut pixels = tiny_skia::PixmapMut::from_bytes(buffer.make_mut_bytes(), 1152, 360).unwrap();
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    let mut line = tiny_skia::PathBuilder::new();
+    line.move_to(0., 180. - db[0] * 14.8);
+    for (i, v) in db.iter().enumerate().skip(1) {
+        line.line_to(3. * i as f32, 180. - v * 14.8);
+    }
+    if let Some(path) = line.finish() {
+        let stroke = tiny_skia::Stroke {
+            width: 3.5,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        pixels.stroke_path(
+            &path,
+            &paint,
+            &stroke,
+            tiny_skia::Transform::identity(),
+            None,
+        );
+    }
+    slint::Image::from_rgba8_premultiplied(buffer)
+}
 fn apply(ui: &Hub, p: Profile) {
-    ui.set_gains(array(p.bands));
-    ui.set_freqs(array(p.hz));
+    ui.set_gains(array(p.bands.map(|v| (v * 10.).round() as i32)));
+    ui.set_freqs(array(p.hz.map(|v| (v * 10.).round() as i32)));
     ui.set_widths(array(p.q));
+    ui.set_shapes(array(p.shape.map(i32::from)));
+    ui.set_quick(array(p.quick));
     ui.set_noise(p.denoise);
     ui.set_compression(p.compression);
     ui.set_gate(p.gate);
     ui.set_preamp(p.preamp);
     ui.set_bypass(p.bypass);
+    ui.set_response(draw_response(&p));
+    ui.set_point_count(p.shape.iter().filter(|&&k| k > 0).count() as i32);
+    ui.set_selected_band(
+        p.shape
+            .iter()
+            .enumerate()
+            .min_by_key(|(i, k)| if **k > 0 { i.abs_diff(5) } else { 100 })
+            .map_or(0, |(i, _)| i) as i32,
+    );
+}
+fn preset(n: i32) -> Profile {
+    let bands = match n {
+        1 => [4, 6, 5, 3, 1, 0, -1, -1, 1, 1],
+        2 => [-8, -5, -4, -2, 0, 2, 3, 4, 1, 0],
+        3 => [-5, -3, -1, 0, 1, 2, 3, 4, 3, 2],
+        4 => [3, 4, 2, 0, -1, 1, 3, 2, 1, 2],
+        5 => [-6, -4, -2, 0, 2, 3, 2, 0, -1, -2],
+        _ => [0; 10],
+    };
+    Profile {
+        bands: bands.map(f64::from),
+        compression: if n == 5 { 80 } else { 0 },
+        preamp: -*bands.iter().max().unwrap(),
+        shape: if n == 0 {
+            [1, 0, 1, 0, 1, 1, 0, 1, 0, 1]
+        } else {
+            [PEAK; 10]
+        },
+        ..Default::default()
+    }
+}
+fn preset_index(p: &Profile, saved: Option<&Profile>) -> i32 {
+    if saved.is_some_and(|s| {
+        let mut current = p.clone();
+        current.bypass = s.bypass;
+        &current == s
+    }) {
+        return 6;
+    }
+    (0..6)
+        .find(|n| {
+            let template = preset(*n);
+            template.bands == p.bands
+                && template.shape == p.shape
+                && template.hz == p.hz
+                && template.q == p.q
+                && template.quick == p.quick
+                && template.preamp == p.preamp
+                && template.compression == p.compression
+        })
+        .unwrap_or(-1)
+}
+fn band(key: &str) -> Result<usize, String> {
+    key.parse::<usize>()
+        .ok()
+        .filter(|&i| i < SLOTS)
+        .ok_or_else(|| "Неизвестная точка".into())
 }
 impl State {
     pub fn eq_status(&self, ui: &Hub) {
-        ui.set_status(
-            if ui.get_mic() {
-                "Шумодав и EQ действуют в записи sTools. Системный микрофон не меняется."
+        let active = &self.router.status.active;
+        let message = if ui.get_bypass() {
+            "Обработка отключена. Настройки сохранены."
+        } else if self.router.status.attached && ui.get_mic() {
+            if active[2] == self.eq || self.selected_bus() == Some(2) {
+                "Выберите sTools Microphone в приложении для звонков, чтобы передавать обработанный голос."
             } else {
-                "Обработанный микс звучит на втором выходе. Исходный звук остаётся на первом."
+                "Микрофон сохранён в профиле. Выберите его первым в маршруте «Микрофон»."
             }
-            .into(),
-        );
+        } else if self.router.status.attached {
+            if self.eq == "global"
+                || active.iter().take(2).any(|k| k == &self.eq)
+                || self.selected_bus().is_some()
+            {
+                "EQ действует в Gaming и Chat на выбранных выходах. Назначьте приложения в микшере."
+            } else {
+                "Чтобы применить EQ, выберите этот выход в Gaming или Chat."
+            }
+        } else if ui.get_mic() {
+            "Сравнение работает здесь. Для звонков включите виртуальный микрофон в разделе «Маршруты»."
+        } else {
+            "Профиль сохранится автоматически. Для обработки звука включите виртуальные устройства в «Маршрутах»."
+        };
+        ui.set_status(message.into());
+    }
+    fn selected_bus(&self) -> Option<usize> {
+        self.cache
+            .get("audio")?
+            .iter()
+            .find(|r| r.0 == self.eq)
+            .and_then(|r| hub::routes::virtual_id(&r.1))
+    }
+    fn saved_preset(&self) -> Result<Option<Profile>, String> {
+        let id = format!("user:{}", self.eq);
+        let raw: Option<String> = self
+            .db
+            .0
+            .query_row(
+                "SELECT (SELECT data FROM profiles WHERE device=?)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(err))
+            .transpose()
     }
     pub fn flush_profile(&mut self) -> Status {
         if let Some((id, json, _)) = &self.last_profile {
@@ -47,35 +177,20 @@ impl State {
                 .execute("INSERT OR REPLACE INTO profiles VALUES(?,?)", [id, json])
                 .map_err(err)?;
             self.last_profile = None;
+            if self.router.plan.virtual_devices {
+                if let Some(control) = &self.router.control {
+                    let settings = self.route_settings()?;
+                    control
+                        .send(serde_json::to_string(&settings).map_err(err)?)
+                        .map_err(err)?;
+                }
+            }
         }
-        Ok(())
-    }
-    pub fn hardware(&mut self, ui: &Hub, control: &str, value: i32) -> Status {
-        if ui.get_driver_busy() || self.eq.is_empty() || !self.active("audio") {
-            return Ok(());
-        }
-        if ui.get_page() != "hardware" {
-            self.go(ui, "hardware")?;
-            rows(ui, &[], &self.db, &self.manual);
-        }
-        ui.set_driver_busy(true);
-        ui.set_status("Проверяю возможности драйвера…".into());
-        let key = self.eq.clone();
-        let req = Request {
-            action: format!("hw:{control}"),
-            key: key.clone(),
-            value,
-        };
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let result = packages::query("audio", req);
-            let _ = tx.send(Event::Hardware(key, result));
-        });
         Ok(())
     }
     pub fn edit(&mut self, ui: &Hub, key: &str) -> Status {
-        if self.workers.contains_key("stream") && self.eq != key {
-            return Err("Сначала остановите текущую обработку вверху окна.".into());
+        if self.workers.contains_key("stream") {
+            self.stop_stream(ui);
         }
         let current = ui.get_devices();
         let global = key == "global";
@@ -102,53 +217,87 @@ impl State {
             .map_err(err)?;
         let p = match cfg {
             Some(json) => serde_json::from_str(&json).map_err(err)?,
-            None => Profile {
-                bands: std::array::from_fn(|i| {
-                    if i % 2 == 1 {
-                        self.pref(&format!("{key}/{}", i / 2), 0)
-                    } else {
-                        0
+            None => {
+                let mut initial = preset(0);
+                for i in 0..5 {
+                    let gain = self.pref(&format!("{key}/{i}"), 0);
+                    if gain != 0 {
+                        initial.shape[2 * i + 1] = PEAK;
+                        initial.bands[2 * i + 1] = gain.clamp(-12, 12) as f64;
                     }
-                }),
-                ..Default::default()
-            },
+                }
+                initial
+            }
         };
+        self.eq_saved = self.saved_preset()?;
+        ui.set_personal_preset(self.eq_saved.is_some());
+        ui.set_preset_index(preset_index(&p, self.eq_saved.as_ref()));
         apply(ui, p);
-        ui.set_global_eq(global);
         ui.set_eq_title(if global {
-            "Общий микс Windows".into()
+            "Общий EQ · Gaming и Chat".into()
         } else {
             device.title
         });
         ui.set_mic(key.starts_with("in:"));
-        ui.set_selected_band(5);
+
         ui.set_eq_details(false);
-        ui.set_routes(
-            Rc::new(VecModel::from(
-                current
-                    .iter()
-                    .filter(|d| d.output && d.key != device.key)
-                    .collect::<Vec<_>>(),
-            ))
-            .into(),
-        );
-        ui.set_route_index(0);
         self.go(ui, "eq")?;
         self.eq_status(ui);
         Ok(())
     }
     pub fn adjust(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
         match action {
-            "gain" | "freq" | "width" => {
-                let i = key.parse::<usize>().map_err(err)?;
-                if i >= 10 {
-                    return Err("Неизвестная полоса".into());
-                }
+            "gain" | "freq" | "width" | "shape" => {
+                let i = band(key)?;
                 match action {
-                    "gain" => ui.get_gains().set_row_data(i, value.clamp(-12, 12)),
-                    "freq" => ui.get_freqs().set_row_data(i, value.clamp(20, 20000)),
-                    _ => ui.get_widths().set_row_data(i, value.clamp(3, 50)),
+                    "gain" => ui.get_gains().set_row_data(i, value.clamp(-120, 120)),
+                    "freq" => ui.get_freqs().set_row_data(i, value.clamp(200, 200000)),
+                    "width" => ui.get_widths().set_row_data(i, value.clamp(1, 200)),
+                    _ => {
+                        let kind = value.clamp(1, NOTCH as i32);
+                        ui.get_shapes().set_row_data(i, kind);
+                        if kind >= HIGH_PASS as i32 {
+                            ui.get_gains().set_row_data(i, 0);
+                        }
+                    }
                 }
+            }
+            "quick" => {
+                let i = band(key)?;
+                if i >= 3 {
+                    return Err("Нет такой настройки".into());
+                }
+                ui.get_quick().set_row_data(i, value.clamp(-12, 12));
+            }
+            "point-add" | "point-move" => {
+                let freq = key.parse::<i32>().map_err(err)?.clamp(200, 200000);
+                let mut i = ui.get_selected_band() as usize;
+                if action == "point-add" {
+                    i = ui
+                        .get_shapes()
+                        .iter()
+                        .position(|k| k == 0)
+                        .ok_or("Доступно 10 точек. Удалите ненужную правой кнопкой мыши.")?;
+                    ui.get_shapes().set_row_data(i, PEAK as i32);
+                    ui.get_widths().set_row_data(i, 10);
+                    ui.set_selected_band(i as i32);
+                    self.eq_status(ui);
+                }
+                if i >= SLOTS {
+                    return Err("Выберите точку".into());
+                }
+                ui.get_freqs().set_row_data(i, freq);
+                if ui.get_shapes().row_data(i).unwrap_or_default() < HIGH_PASS as i32 {
+                    ui.get_gains().set_row_data(i, value.clamp(-120, 120));
+                }
+            }
+            "point-del" => {
+                let i = band(key)?;
+                ui.get_shapes().set_row_data(i, 0);
+                ui.set_selected_band(
+                    ui.get_shapes().iter().position(|k| k != 0).unwrap_or(0) as i32
+                );
+                self.eq_status(ui);
             }
             "compression" => ui.set_compression(value.clamp(0, 100)),
             "gate" => ui.set_gate(value.clamp(0, 60)),
@@ -156,29 +305,48 @@ impl State {
             "preamp" => ui.set_preamp(value.clamp(-24, 6)),
             "bypass" => ui.set_bypass(!ui.get_bypass()),
             "preset" => {
-                let bands = match key {
-                    "bass" => [4, 6, 5, 3, 1, 0, -1, -1, 1, 1],
-                    "speech" => [-8, -5, -4, -2, 0, 2, 3, 4, 1, 0],
-                    "game" => [-5, -3, -1, 0, 1, 2, 3, 4, 3, 2],
-                    "film" => [3, 4, 2, 0, -1, 1, 3, 2, 1, 2],
-                    "night" => [-6, -4, -2, 0, 2, 3, 2, 0, -1, -2],
-                    _ => [0; 10],
+                let mut p = match value {
+                    0..=5 => preset(value),
+                    6 if ui.get_personal_preset() => {
+                        self.saved_preset()?.ok_or("Пресет больше не доступен")?
+                    }
+                    6 | 7 => {
+                        let key = format!("user:{}", self.eq);
+                        let raw = serde_json::to_string(&profile(ui)).map_err(err)?;
+                        self.db
+                            .0
+                            .execute(
+                                "INSERT OR REPLACE INTO profiles(device,data) VALUES(?,?)",
+                                [key, raw],
+                            )
+                            .map_err(err)?;
+                        self.eq_saved = Some(profile(ui));
+                        ui.set_personal_preset(true);
+                        ui.set_preset_index(6);
+                        ui.set_status("Ваш пресет сохранён для этого устройства.".into());
+                        return Ok(());
+                    }
+                    _ => return Err("Нет такого пресета".into()),
                 };
-                apply(
-                    ui,
-                    Profile {
-                        bands,
-                        denoise: ui.get_noise(),
-                        compression: if key == "night" { 80 } else { 0 },
-                        gate: ui.get_gate(),
-                        preamp: -*bands.iter().max().unwrap(),
-                        ..Default::default()
-                    },
-                );
+                if value != 6 {
+                    p.denoise = ui.get_noise();
+                    p.gate = ui.get_gate();
+                }
+                // Choosing a curve must not turn a bypassed processor back on.
+                p.bypass = ui.get_bypass();
+                apply(ui, p);
+                self.eq_status(ui);
             }
             _ => return Err("Нет такой настройки".into()),
         }
-        let json = serde_json::to_string(&profile(ui)).map_err(err)?;
+        let p = profile(ui);
+        if matches!(action, "bypass" | "preset") {
+            self.eq_status(ui);
+        }
+        ui.set_preset_index(preset_index(&p, self.eq_saved.as_ref()));
+        ui.set_response(draw_response(&p));
+        ui.set_point_count(p.shape.iter().filter(|&&k| k > 0).count() as i32);
+        let json = serde_json::to_string(&p).map_err(err)?;
         self.last_profile = Some((self.eq.clone(), json.clone(), std::time::Instant::now()));
         if let Some(stdin) = self
             .workers
@@ -191,43 +359,58 @@ impl State {
     }
     pub fn stop_stream(&mut self, ui: &Hub) {
         self.serial = self.serial.wrapping_add(1);
-        ui.set_streaming(false);
-        ui.set_stream_label("".into());
+        ui.set_mic_phase(0);
+        ui.set_mic_time(0);
+        ui.set_mic_level(0);
         if let Some(child) = self.workers.remove("stream") {
             packages::stop(child);
         }
     }
+    pub fn sample_message(&self, ui: &Hub, text: &str) {
+        if let Some(rest) = text.strip_prefix("mic ") {
+            let mut values = rest.split_ascii_whitespace().map(|x| x.parse::<i32>());
+            if let (Some(Ok(phase)), Some(Ok(time)), Some(Ok(level))) =
+                (values.next(), values.next(), values.next())
+            {
+                ui.set_mic_phase(phase.clamp(1, 4));
+                ui.set_mic_time(time.clamp(0, 150));
+                ui.set_mic_level(level.clamp(0, 100));
+            }
+        } else {
+            ui.set_status(text.into());
+        }
+    }
     pub fn stream(&mut self, ui: &Hub, mode: &str) -> Status {
-        if self.workers.contains_key("stream") {
+        if mode == "discard" {
             self.stop_stream(ui);
+            self.eq_status(ui);
             return Ok(());
         }
-        if !self.active("audio") || ui.get_page() != "eq" {
-            return Err("Сначала выберите устройство".into());
+        if !self.active("audio") || ui.get_page() != "eq" || !ui.get_mic() {
+            return Err("Сначала выберите микрофон".into());
         }
-        let mut source = self.eq.clone();
-        let mut target = if ui.get_mic() {
-            String::new()
+        if let Some(worker) = self.workers.get_mut("stream") {
+            if !matches!(mode, "finish" | "wet" | "dry" | "pause") {
+                return Ok(());
+            }
+            let stdin = worker.stdin.as_mut().ok_or("Запись недоступна")?;
+            writeln!(stdin, "\"{mode}\"").map_err(err)?;
+            return Ok(());
+        }
+        if mode != "record" {
+            return Err("Сначала запишите фразу".into());
+        }
+        let source = if self.selected_bus() == Some(2) {
+            self.router
+                .plan
+                .target(2, self.cache.get("audio").map_or(&[], Vec::as_slice))
+                .ok_or("Подключите микрофон")?
         } else {
             self.eq.clone()
         };
-        if mode == "route" {
-            source = ui
-                .get_routes()
-                .row_data(ui.get_route_index() as usize)
-                .ok_or("Нужен второй активный выход")?
-                .key
-                .to_string();
-        }
-        if self.eq == "global" {
-            target = source;
-            source = String::new();
-        }
         let config = Stream {
             source,
-            target,
             profile: profile(ui),
-            mode: mode.into(),
         };
         let mut c = packages::command("audio")?
             .arg("stream")
@@ -250,16 +433,33 @@ impl State {
             let _ = tx.send(Event::Stream(token, None));
         });
         self.workers.insert("stream".into(), c);
-        ui.set_streaming(true);
-        ui.set_stream_label(
-            match mode {
-                "record" => "Стоп · запись",
-                "route" => "Стоп · EQ",
-                _ => "Стоп · тест",
-            }
-            .into(),
+        ui.set_mic_phase(1);
+        ui.set_mic_time(0);
+        ui.set_status(
+            "Говорите до 15 секунд. Запись хранится в памяти до выхода из эквалайзера.".into(),
         );
-        ui.set_status("Открываю аудиопоток…".into());
         Ok(())
     }
+}
+
+#[test]
+fn preset_roundtrip_and_slots() {
+    for index in 0..6 {
+        let p = preset(index);
+        assert_eq!(preset_index(&p, None), index);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(p, serde_json::from_str::<Profile>(&json).unwrap());
+    }
+    assert!(preset(0).shape.contains(&0));
+    assert!(band("10").is_err() && band("-1").is_err());
+    let mut p = preset(3);
+    p.hz[3] = 185.3;
+    p.bands[3] = 1.7;
+    p.shape[0] = 0;
+    assert_eq!(preset_index(&p, None), -1);
+    let mut copy = p.clone();
+    copy.bypass = !copy.bypass;
+    assert_eq!(preset_index(&copy, Some(&p)), 6);
+    copy.gate = 57;
+    assert_eq!(preset_index(&copy, Some(&p)), -1);
 }

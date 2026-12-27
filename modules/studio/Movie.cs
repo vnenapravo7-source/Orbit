@@ -257,6 +257,7 @@ sealed class Movie : IDisposable
 sealed class Project : IDisposable
 {
     readonly FileStream file;
+    readonly bool repeatedFrames;
     readonly List<Frame> entries = new List<Frame>();
     public struct Frame
     {
@@ -285,13 +286,16 @@ sealed class Project : IDisposable
     }
     public Project(string path, int width, int height, int fps)
     {
-        file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+        if (width<16 || width>3840 || height<16 || height>2160 || fps<1 || fps>60)
+            throw new ArgumentOutOfRangeException();
+        file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read,65536);
+        repeatedFrames=true;
         Width = width;
         Height = height;
         Fps = fps;
         using (var w = new BinaryWriter(file, Encoding.UTF8, true))
         {
-            w.Write(0x31525453);
+            w.Write(0x32525453); // STR2 stores unchanged desktop samples as length 0.
             w.Write(width);
             w.Write(height);
             w.Write(fps);
@@ -304,7 +308,9 @@ sealed class Project : IDisposable
         {
             using (var r = new BinaryReader(file, Encoding.UTF8, true))
             {
-                if (r.ReadInt32() != 0x31525453)
+                int magic=r.ReadInt32();
+                repeatedFrames=magic==0x32525453;
+                if (!repeatedFrames && magic!=0x31525453)
                     throw new InvalidDataException("Неизвестный проект");
                 Width = r.ReadInt32();
                 Height = r.ReadInt32();
@@ -315,11 +321,16 @@ sealed class Project : IDisposable
                 {
                     var e = new Frame { Index = r.ReadInt32(), X = r.ReadInt32(),      Y = r.ReadInt32(),
                                         Click = r.ReadInt32(), Length = r.ReadInt32(), Start = file.Position };
-                    if (e.Index < Duration || e.Index > Fps * 3600 * 4 || e.Length < 1 || e.Length > 24000000 ||
-                        e.Start + e.Length > file.Length)
-                        break;
+                    if (e.Index < Duration || e.Index > Fps * 3600 * 4 || e.Length < 0 || e.Length > 24000000 ||
+                        e.Start + e.Length > file.Length) break;
+                    if (e.Length==0)
+                    {
+                        if (!repeatedFrames || Count==0) break;
+                        e.Start=entries[Count-1].Start;
+                        e.Length=entries[Count-1].Length;
+                    }
+                    else file.Position+=e.Length;
                     entries.Add(e);
-                    file.Position += e.Length;
                 }
             }
         }
@@ -339,20 +350,27 @@ sealed class Project : IDisposable
     }
     public bool Add(int index, Point pointer, int click, byte[] jpeg)
     {
-        if (index < Duration)
-            return true;
-        if (file.Position + jpeg.Length > Movie.MaxBytes)
+        return Append(index,pointer,click,jpeg,jpeg==null?0:jpeg.Length);
+    }
+    // Projects use 64-bit stream offsets, independent of the AVI 1.0 export cap.
+    public bool Append(int index, Point pointer, int click, byte[] jpeg,int length)
+    {
+        if (index<Duration || index>Fps*3600*4 || length<0 || length>24000000 ||
+            length>0 && (jpeg==null || length>jpeg.Length) || length==0 && (!repeatedFrames || Count==0))
             return false;
         using (var w = new BinaryWriter(file, Encoding.UTF8, true))
         {
-            w.Write(index);
-            w.Write(pointer.X);
-            w.Write(pointer.Y);
-            w.Write(click);
-            w.Write(jpeg.Length);
-            entries.Add(new Frame { Index = index, X = pointer.X, Y = pointer.Y, Click = click, Length = jpeg.Length,
-                                    Start = file.Position });
-            w.Write(jpeg);
+            w.Write(index); w.Write(pointer.X); w.Write(pointer.Y); w.Write(click);
+            w.Write(length);
+            var entry=new Frame{Index=index,X=pointer.X,Y=pointer.Y,Click=click,
+                Length=length,Start=file.Position};
+            if (length==0)
+            {
+                entry.Length=entries[Count-1].Length;
+                entry.Start=entries[Count-1].Start;
+            }
+            else w.Write(jpeg,0,length);
+            entries.Add(entry);
         }
         return true;
     }
@@ -369,90 +387,84 @@ sealed class Project : IDisposable
         }
         return entries[l];
     }
+    public int NextClick(int index,int direction)
+    {
+        int current=-1;
+        foreach(var frame in entries)
+        {
+            if (frame.Click<0 || frame.Click>frame.Index || frame.Click==current) continue;
+            if (direction>0 && frame.Click>index) return frame.Click;
+            if (direction<0 && frame.Click>=index) break;
+            current=frame.Click;
+        }
+        return direction<0?current:-1;
+    }
     byte[] Read(Frame e)
     {
-        file.Position = e.Start;
-        using (var r = new BinaryReader(file, Encoding.UTF8, true)) return r.ReadBytes(e.Length);
-    }
-    public Bitmap Render(int index, int zoom, bool pointer, bool border)
-    {
-        Frame frame = Find(index);
-        using (var stream = new MemoryStream(Read(frame))) using (var src = new Bitmap(stream))
+        lock(file)
         {
-            if (src.Width != Width || src.Height != Height)
-                throw new InvalidDataException("Размер кадра изменился.");
-            double delta = (index - frame.Click) / (double)Fps;
-            double ease = delta >= 0 && delta < 1.6 ? Math.Min(1, Math.Min(delta * 4, (1.6 - delta) * 3)) : 0;
-            double scale = 1 + (zoom / 100.0 - 1) * ease * ease * (3 - 2 * ease);
-            int w = (int)(Width / scale), h = (int)(Height / scale);
-            Frame focus = Find(Math.Max(0, frame.Click));
-            int x = Math.Max(0, Math.Min(Width - w, focus.X - w / 2)),
-                y = Math.Max(0, Math.Min(Height - h, focus.Y - h / 2));
-            if (pointer && frame.X >= 0 && frame.Y >= 0 && frame.X < Width && frame.Y < Height)
-                using (var g = Graphics.FromImage(src))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    int rad = Math.Max(8, Width / 85);
-                    using (var fill = new SolidBrush(Color.FromArgb(110, 255, 109, 59)))
-                        g.FillEllipse(fill, frame.X - rad, frame.Y - rad, 2 * rad, 2 * rad);
-                    g.FillEllipse(Brushes.White, frame.X - 4, frame.Y - 4, 8, 8);
-                    if (delta >= 0 && delta < 0.45)
-                    {
-                        int k = (int)(rad * (1 + 3 * delta));
-                        using (var ring = new Pen(Color.Coral, 3))
-                            g.DrawEllipse(ring, frame.X - k, frame.Y - k, 2 * k, 2 * k);
-                    }
-                }
-            var output = new Bitmap(Width, Height);
-            using (var g = Graphics.FromImage(output))
+            file.Position=e.Start;
+            using(var r=new BinaryReader(file,Encoding.UTF8,true))
             {
-                int pad = border ? Math.Min(Width, Height) / 24 : 0;
-                g.Clear(Color.FromArgb(32, 34, 41));
-                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.DrawImage(src, new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2), x, y, w, h,
-                            GraphicsUnit.Pixel);
+                var image=r.ReadBytes(e.Length);
+                if (image.Length!=e.Length) throw new EndOfStreamException("Неполный кадр.");
+                return image;
             }
-            return output;
         }
     }
-    public void Export(string dest, int first, int last, int zoom, bool pointer, bool border, Action<int> progress,
+    internal Edition Plan(int first,int last,int zoom,bool pointer,bool border)
+    {
+        return new Edition{First=first,Last=last,Zoom=zoom,Cursor=pointer?1:0,Padding=border?4:0};
+    }
+    public Bitmap Render(int index,int zoom,bool pointer,bool border)
+    {
+        return Render(index,Plan(0,Duration,zoom,pointer,border));
+    }
+    public Bitmap Render(int index,Edition plan)
+    {
+        if (index<0 || index>=Duration) throw new ArgumentOutOfRangeException();
+        using (var stream=new MemoryStream(Read(Find(index))))
+        using (var source=new Bitmap(stream))
+        {
+            if (source.Width!=Width || source.Height!=Height || source.RawFormat.Guid!=ImageFormat.Jpeg.Guid)
+                throw new InvalidDataException("Размер или формат кадра изменился.");
+            return plan.Render(this,source,index);
+        }
+    }
+    public void Export(string dest,int first,int last,int zoom,bool pointer,bool border,Action<int> progress,
                        Func<bool> cancel)
     {
-        if (first < 0 || last <= first || last > Duration)
-            throw new ArgumentException("Уточните начало и конец отрезка");
-        string audio = Path.ChangeExtension(Name, ".wav");
-        string part = dest + "." + Guid.NewGuid().ToString("N") + ".part";
+        Export(dest,Plan(first,last,zoom,pointer,border),progress,cancel);
+    }
+    public void Export(string dest,Edition plan,Action<int> progress,Func<bool> cancel)
+    {
+        int[] timeline=plan.Timeline(this);
+        string part=dest+"."+Guid.NewGuid().ToString("N")+".part";
         try
         {
-            using (var pcm = File.Exists(audio) ? File.OpenRead(audio) : null) using (
-                var stream = File.Open(part, FileMode.CreateNew, FileAccess.Write,
-                                       FileShare.None)) using (var avi =
-                                                                   new Movie(stream, Width, Height, Fps, pcm != null))
+            using(var pcm=EditedPcm.Open(this,plan,timeline.Length))
+            using(var stream=File.Open(part,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            using(var avi=new Movie(stream,Width,Height,Fps,pcm!=null))
             {
-                if (pcm != null)
-                    Movie.SeekPcm(pcm, 2 * ((long)first * Movie.AudioRate / Fps));
-                for (int i = first; i < last; i++)
+                for(int i=0;i<timeline.Length;i++)
                 {
-                    if (cancel())
-                        throw new OperationCanceledException();
-                    if (zoom == 100 && !pointer && !border)
-                        avi.Add(Read(Find(i)), pcm);
-                    else
-                        using (var img = Render(i, zoom, pointer, border)) avi.Add(Jpeg(img), pcm);
-                    if ((i - first) % Fps == 0)
-                        progress((i - first) * 100 / (last - first));
+                    if(cancel()) throw new OperationCanceledException();
+                    int index=timeline[i];
+                    using(var audio=pcm==null?null:new MemoryStream(pcm.Block,0,pcm.Read(i,index),false))
+                    {
+                        if (plan.Direct) avi.Add(Read(Find(index)),audio);
+                        else using(var img=Render(index,plan)) avi.Add(Jpeg(img),audio);
+                    }
+                    if(i%Math.Max(1,Fps/2)==0) progress(i*100/timeline.Length);
                 }
             }
-            File.Move(part, dest);
+            if(cancel()) throw new OperationCanceledException();
+            File.Move(part,dest);
         }
-        finally
-        {
-            if (File.Exists(part))
-                File.Delete(part);
-        }
+        finally { if(File.Exists(part)) File.Delete(part); }
     }
     public void Dispose()
     {
-        file.Dispose();
+        lock(file) file.Dispose();
     }
 }

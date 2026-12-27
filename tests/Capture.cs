@@ -75,5 +75,67 @@ class CaptureChecks
                 Check(doc.CanRedo && doc.View==new Rectangle(8,7,234,172),"empty crop ignored");
             }
         }
+        using (var original=new Bitmap(96,96))
+        {
+            using (var g=Graphics.FromImage(original))
+            {
+                g.Clear(Color.Blue);
+                g.FillRectangle(Brushes.Yellow,24,24,48,48);
+                g.FillRectangle(Brushes.Red,32,32,32,32);
+                g.FillRectangle(Brushes.Green,41,41,14,14);
+            }
+            using (var doc=new ShotDocument(original))
+            {
+                doc.Commit(Draw(Instrument.Rectangle,80,80,16,16));
+                Check(doc.Canvas.GetPixel(16,53).R>180 && doc.Canvas.GetPixel(20,50).B>200,"empty rectangular stroke");
+                doc.Undo();
+                var brush=Draw(Instrument.Brush,12,16,12,16);
+                brush.MoveTo(new Point(18,18));
+                brush.MoveTo(new Point(20,30));
+                doc.Commit(brush);
+                Check(doc.Canvas.GetPixel(18,18).R>180,"freehand stroke");
+                doc.Undo();
+                var lens=Draw(Instrument.Lens,24,24,72,72);
+                lens.Color=Color.Black;
+                lens.Power=3;
+                doc.Commit(lens);
+                Check(doc.Canvas.GetPixel(34,48).G>90 && doc.Canvas.GetPixel(24,24).R==255 &&
+                    doc.Canvas.GetPixel(24,24).G==255 && original.GetPixel(34,48).R==255,"round magnifier and original");
+                doc.Undo();
+                var square=Draw(Instrument.Lens,72,72,24,24);
+                square.Color=Color.Black;
+                square.RoundLens=false;
+                square.Power=4;
+                doc.Commit(square);
+                Check(doc.Canvas.GetPixel(29,29).G>90 && doc.Canvas.GetPixel(29,29).R<10,"square magnifier reverse drag");
+                doc.Undo();
+                doc.Commit(Draw(Instrument.Crop,24,24,72,72));
+                doc.Commit(Draw(Instrument.Extend,15,4,120,164));
+                Check(doc.Canvas.Size==new Size(105,160) && doc.View.Location.IsEmpty &&
+                      doc.Canvas.GetPixel(9,20).ToArgb()==Color.Yellow.ToArgb() &&
+                      doc.Canvas.GetPixel(0,0).ToArgb()==Color.White.ToArgb() &&
+                      doc.Canvas.GetPixel(9,68).ToArgb()==Color.White.ToArgb(),"white extension in all directions after crop");
+                doc.Undo();
+                Check(doc.View==new Rectangle(24,24,48,48) && doc.Canvas.Size==original.Size,"undo after extending");
+                doc.Redo();
+                Check(doc.Canvas.GetPixel(104,159).ToArgb()==Color.White.ToArgb(),"redo after extending");
+                doc.Undo();
+                var fill=Draw(Instrument.Extend,-74,-74,170,170);
+                fill.Mirror=true;
+                doc.Commit(fill);
+                bool concealed=true;
+                for(int y=0;y<doc.View.Height;y++) for(int x=0;x<doc.View.Width;x++)
+                    if(doc.Canvas.GetPixel(x,y).B!=0) concealed=false;
+                Check(concealed && doc.Canvas.GetPixel(97,97).ToArgb()==Color.Yellow.ToArgb() &&
+                    doc.Canvas.GetPixel(85,85).ToArgb()==Color.Red.ToArgb(),"mirrored extension never leaks cropped pixels");
+                doc.Commit(Draw(Instrument.Crop,40,30,88,78));
+                doc.Commit(Draw(Instrument.Extend,32,30,120,78));
+                using(var output=doc.Export()) Check(output.Size==new Size(88,48),"repeated resizing");
+                doc.Undo();doc.Undo();doc.Undo();doc.Undo();
+                Check(!Different(original,doc.Canvas,doc.View),"rollback to original");
+                Check(!ShotDocument.Fits(new Rectangle(0,0,20000,20000)) &&
+                    !ShotDocument.Fits(new Rectangle(0,0,32768,2)),"reject excessive canvas");
+            }
+        }
     }
 }

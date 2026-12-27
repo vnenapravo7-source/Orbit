@@ -78,78 +78,92 @@ class Tool : Orbit
         public Graph() { DoubleBuffered = true; ResizeRedraw = true; }
     }
     readonly string config = Path.Combine(Root, "cooling-settings.json");
-    readonly Graph chart = new Graph { Height = 158, Dock = DockStyle.Fill };
-    static NumericUpDown Number(int min, int max)
+    readonly Graph chart = new Graph { Dock = DockStyle.Fill, Cursor = Cursors.Hand, AccessibleName = "Кривая скорости" };
+    readonly MediaSlider low = new MediaSlider("40 °C",20,100,35,135,"%"),
+        mid = new MediaSlider("65 °C",20,100,60,135,"%"), high = new MediaSlider("80 °C",20,100,90,135,"%"),
+        band = new MediaSlider("Допуск",0,15,3,155," °C"), delay = new MediaSlider("Спад",0,180,15,150," с"),
+        temp = new MediaSlider("Тест",0,120,60,180," °C");
+    readonly MediaCheck manual = new MediaCheck("Тест кривой",155);
+    readonly MediaChoice profiles = new MediaChoice("Профиль",211,
+        "Только датчики", "Тихий", "Сбалансированный", "Усиленный", "Свой профиль");
+    readonly Label count = Caption(32), result = Caption(32), curve = Caption(34), empty = Caption(110);
+    static Label Caption(int height)
     {
-        return new NumericUpDown { Minimum = min, Maximum = max, Width = 70, ForeColor = Ink, BackColor = Surface };
+        return new Label { ForeColor=MediaStyle.Sub, Dock=DockStyle.Top, Height=height, AutoEllipsis=true,
+            TextAlign=ContentAlignment.MiddleLeft, UseMnemonic=false };
     }
-    readonly NumericUpDown low = Number(20,100), mid = Number(20,100), high = Number(20,100),
-        band = Number(0,15), delay = Number(0,180);
+    readonly ListBox list = new ListBox { Dock=DockStyle.Fill, ForeColor=Ink, BackColor=MediaStyle.Field,
+        SelectionMode=SelectionMode.MultiSimple, IntegralHeight=false, DrawMode=DrawMode.OwnerDrawFixed,
+        ItemHeight=32, BorderStyle=BorderStyle.None, AccessibleName="Датчики температур и оборотов" };
     double? current;
-    bool filling;
+    bool filling,stopped;
     sealed class Sensor
     {
         public string Id, Name;
         public bool Fan;
         public double Value;
-        public override string ToString()
-        {
-            return Name + "   " + Value.ToString(Fan ? "F0" : "F1") + (Fan ? " RPM" : " °C");
-        }
+        public string Reading { get { return Value.ToString(Fan?"F0":"F1")+(Fan?" об/мин":" °C"); } }
+        public override string ToString() { return Name+"   "+Reading; }
     }
-
-    readonly ListBox list = new ListBox { Dock = DockStyle.Fill, ForeColor = Ink, BackColor = Surface,
-        SelectionMode = SelectionMode.MultiSimple, HorizontalScrollbar = true, IntegralHeight = false };
-    readonly ComboBox profiles = new ComboBox { Width = 190, DropDownStyle = ComboBoxStyle.DropDownList,
-        ForeColor = Ink, BackColor = Surface };
-    readonly CheckBox manual = new CheckBox { Text = "Тест, °C", AutoSize = true, Anchor = AnchorStyles.Left };
-    readonly NumericUpDown temp = new NumericUpDown { Minimum = 0, Maximum = 120, Value = 60,
-        Width = 76, Enabled = false, BackColor = Surface, ForeColor = Ink };
-    readonly Label curve = new Label { AutoSize = true, Margin = new Padding(3, 8, 3, 8) };
-    readonly Label result = new Label { AutoSize = true, Margin = new Padding(3, 8, 3, 8) };
     readonly HashSet<string> selected = new HashSet<string>();
     readonly FanPreview preview = new FanPreview();
+    readonly FanControlPackage fanControl = new FanControlPackage(Root);
     readonly Stopwatch clock = Stopwatch.StartNew();
     long last = -1;
     bool busy, refreshing;
+    MediaButton open;
     protected override void StartModule()
     {
-        Text = "Охлаждение · только чтение";
+        Text = "Охлаждение";
         Padding = new Padding(18);
-        MinimumSize = new Size(770, 585);
-        Size = new Size(920, 700);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, AutoScroll = true };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 7; i++)
-            layout.RowStyles.Add(i == 1 ? new RowStyle(SizeType.Percent, 100) : i == 3 ?
-                new RowStyle(SizeType.Absolute, 158) : new RowStyle(SizeType.AutoSize));
-        list.MinimumSize = new Size(0, 68);
-        layout.Controls.Add(new Label { AutoSize = true, Text = "Выберите температуры для расчёта максимума. Без выбора учитываются все.",
-            Margin = new Padding(3, 0, 3, 10) });
-        layout.Controls.Add(list);
-        var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, 6, 0, 0) };
-        profiles.Items.AddRange(new[] { "Только датчики", "Тихий", "Сбалансированный", "Усиленный", "Свой профиль" });
-        profiles.SelectedIndex = 0;
-        options.Controls.AddRange(new Control[] { profiles, manual, temp,
-            ButtonFor("Все датчики", delegate { selected.Clear(); list.ClearSelected(); Reset(); }) });
-        layout.Controls.Add(options);
-        chart.Paint += DrawChart;
-        layout.Controls.Add(chart);
-        var fields = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        var labels = new[] { "40 °C, %", "65 °C, %", "80 °C, %", "Δ °C", "Спад, с" };
-        int index = 0;
-        foreach (var box in new[] { low, mid, high, band, delay })
+        MinimumSize = new Size(776,476);
+        Size = new Size(962,586);
+
+        var actions=MediaStyle.Row();
+        open=new MediaButton(fanControl.Title,224,OpenControl,true);
+        actions.Controls.AddRange(new Control[]{open,new MediaButton("Обновить",124,Poll),
+            new MediaButton("Все датчики",154,delegate { selected.Clear(); list.ClearSelected(); Reset(); }),
+            new MediaButton("Сохранить профиль",194,delegate { try { Save(); } catch(Exception e) { Warn(e.Message); } })});
+        var note=Caption(36);
+        note.Text="Здесь можно проверить кривую без изменения оборотов. Для управления откройте FanControl.";
+        var layout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        var sources=new Panel { Dock=DockStyle.Fill, Margin=new Padding(0,0,10,0) };
+        empty.Dock=DockStyle.Fill;
+        empty.TextAlign=ContentAlignment.MiddleCenter;
+        empty.Padding=new Padding(22);
+        empty.BackColor=MediaStyle.Field;
+        list.DrawItem+=PaintSensor;
+        list.FontChanged+=delegate { list.ItemHeight=Math.Max(30,Font.Height*2); };
+        sources.Controls.AddRange(new Control[]{list,empty,count});
+        var graph=new Panel { Dock=DockStyle.Fill, Margin=Padding.Empty };
+        result.ForeColor=Ink;
+        graph.Controls.AddRange(new Control[]{chart,result});
+        chart.Paint+=DrawChart;
+        chart.MouseDown+=StartDrag;
+        chart.MouseMove+=DragPoint;
+        chart.MouseUp+=delegate { dragging=-1; chart.Capture=false; };
+        chart.MouseCaptureChanged+=delegate { if(!chart.Capture)dragging=-1; };
+        layout.Controls.Add(sources,0,0);
+        layout.Controls.Add(graph,1,0);
+
+        var profileRow=MediaStyle.Row();
+        profileRow.Controls.AddRange(new Control[]{profiles,manual,temp});
+        var adjustments=new TableLayoutPanel { Dock=DockStyle.Bottom,Height=58,ColumnCount=5,RowCount=1,Margin=Padding.Empty };
+        foreach(var control in new[]{low,mid,high,band,delay})
         {
-            fields.Controls.Add(new Label { Text = labels[index++], Anchor = AnchorStyles.Left, AutoSize = true });
-            fields.Controls.Add(box);
-            box.ValueChanged += delegate { if (!filling) Edit(); };
+            adjustments.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
+            control.Dock=DockStyle.Fill;
+            adjustments.Controls.Add(control);
+            control.ValueChanged+=delegate(object sender,EventArgs args) { if(!filling) Edit((MediaSlider)sender); };
         }
-        fields.Controls.Add(ButtonFor("Сохранить", Save));
-        layout.Controls.Add(fields);
-        layout.Controls.Add(curve);
-        layout.Controls.Add(result);
+        curve.Dock=DockStyle.Bottom;
+        Controls.AddRange(new Control[]{layout,curve,adjustments,profileRow,note,actions});
         var cfg = new Settings();
-        if (File.Exists(config))
+        bool saved=File.Exists(config);
+        if (saved)
         {
             try
             {
@@ -159,22 +173,32 @@ class Tool : Orbit
                 parsed.Validate();
                 cfg = parsed;
             }
-            catch (Exception e) { Warn(e.Message); }
+            catch (Exception e) { saved=false; Warn(e.Message); }
         }
         FanPreview.Points[3,0] = cfg.Low; FanPreview.Points[3,1] = cfg.Middle; FanPreview.Points[3,2] = cfg.High;
         selected.UnionWith(cfg.Sensors);
         filling = true;
         band.Value = cfg.Hysteresis; delay.Value = cfg.Delay;
+        profiles.SelectedIndex=saved?4:2;
         filling = false;
-        Controls.Add(layout);
         profiles.SelectedIndexChanged += delegate { Reset(); };
         manual.CheckedChanged += delegate { Reset(); };
         temp.ValueChanged += delegate { Render(); };
         list.SelectedIndexChanged += delegate {
             if (refreshing) return;
-            selected.Clear();
-            foreach (Sensor s in list.SelectedItems.OfType<Sensor>().Where(s => !s.Fan))
-                selected.Add(s.Id);
+            refreshing=true;
+            try
+            {
+                selected.Clear();
+                for(int i=0;i<list.Items.Count;i++)
+                {
+                    if(!list.GetSelected(i))continue;
+                    var s=(Sensor)list.Items[i];
+                    if(s.Fan)list.SetSelected(i,false);
+                    else selected.Add(s.Id);
+                }
+            }
+            finally { refreshing=false; }
             Reset();
         };
         ShowSensors(new List<Sensor>(), "Поиск датчиков…");
@@ -183,35 +207,97 @@ class Tool : Orbit
         Every(1000, delegate { if (Visible) Render(); });
         Open();
     }
+    async void OpenControl()
+    {
+        try { await fanControl.Open(this,open); }
+        catch(Exception e) { if(!stopped && !IsDisposed)Warn(e.Message); }
+    }
+    protected override void StopModule()
+    {
+        stopped=true;
+        fanControl.Dispose();
+        base.StopModule();
+    }
     protected override void Open()
     {
         Reveal();
         Render();
         Poll();
     }
-    void Edit()
+    void PaintSensor(object sender,DrawItemEventArgs e)
     {
-        if (low.Value > mid.Value || mid.Value > high.Value)
-        {
-            result.Text = "Проценты не должны убывать при нагреве. Исправьте значения.";
-            preview.Reset(); current = null; chart.Invalidate();
-            return;
-        }
-        FanPreview.Points[3,0] = (int)low.Value; FanPreview.Points[3,1] = (int)mid.Value;
-        FanPreview.Points[3,2] = (int)high.Value;
-        if (profiles.SelectedIndex != 4) profiles.SelectedIndex = 4;
+        if(e.Index<0 || e.Index>=list.Items.Count)return;
+        var source=(Sensor)list.Items[e.Index];
+        bool active=(e.State&DrawItemState.Selected)!=0 && !source.Fan;
+        var r=e.Bounds;
+        using(var fill=new SolidBrush(active?Color.FromArgb(42,Accent):MediaStyle.Field))
+            e.Graphics.FillRectangle(fill,r);
+        int right=TextRenderer.MeasureText(source.Reading,list.Font).Width+10;
+        int offset=Font.Height+7;
+        using(var brush=new SolidBrush(active?Accent:source.Fan?MediaStyle.Sub:MediaStyle.Edge))
+            e.Graphics.FillEllipse(brush,r.X+8,r.Y+r.Height/2-4,8,8);
+        MediaStyle.Draw(e.Graphics,source.Name,Font,new Rectangle(r.X+offset,r.Y,r.Width-offset-right-5,r.Height),Ink);
+        MediaStyle.Draw(e.Graphics,source.Reading,Font,new Rectangle(r.Right-right-9,r.Y,right,r.Height),
+            active?Accent:MediaStyle.Sub,TextFormatFlags.Right);
+        if((e.State&DrawItemState.Focus)!=0)e.DrawFocusRectangle();
+    }
+    // Updating one point adjusts adjacent values so the curve never goes
+    // backwards. Changing hysteresis alone should preserve the active preset.
+    void Edit(MediaSlider sender)
+    {
+        if(sender==band || sender==delay) { Reset(); return; }
+        filling=true;
+        if(sender==low && mid.Value<low.Value)mid.Value=low.Value;
+        if(sender==high && mid.Value>high.Value)mid.Value=high.Value;
+        low.Value=Math.Min(low.Value,mid.Value);
+        high.Value=Math.Max(high.Value,mid.Value);
+        filling=false;
+        FanPreview.Points[3,0] = low.Value; FanPreview.Points[3,1] = mid.Value; FanPreview.Points[3,2] = high.Value;
+        if(profiles.SelectedIndex!=4)profiles.SelectedIndex=4;
         else Reset();
     }
     void Save()
     {
-        var cfg = new Settings { Low = (int)low.Value, Middle = (int)mid.Value, High = (int)high.Value,
-            Hysteresis = (int)band.Value, Delay = (int)delay.Value, Sensors = selected.ToArray() };
+        var cfg=new Settings { Low=low.Value, Middle=mid.Value, High=high.Value,
+            Hysteresis=band.Value, Delay=delay.Value, Sensors=selected.ToArray() };
         cfg.Validate();
-        string tempPath = config + ".new";
-        File.WriteAllText(tempPath, new JavaScriptSerializer().Serialize(cfg));
-        if (File.Exists(config)) File.Replace(tempPath,config,null); else File.Move(tempPath,config);
-        Edit();
-        curve.Text = "Свой профиль и выбор датчиков сохранены. Управление остаётся у системы.";
+        string tempPath=config+"."+Guid.NewGuid().ToString("N")+".new";
+        try
+        {
+            File.WriteAllText(tempPath,new JavaScriptSerializer().Serialize(cfg));
+            if(File.Exists(config))File.Replace(tempPath,config,null);else File.Move(tempPath,config);
+        }
+        finally { if(File.Exists(tempPath))File.Delete(tempPath); }
+        Edit(low);
+        curve.Text="Свой профиль и выбор датчиков сохранены.";
+    }
+    int dragging=-1;
+    static readonly int[] editTemps={40,65,80};
+    float AtTemperature(double t)
+    {
+        return (float)(48+(chart.ClientSize.Width-84)*(t-20)/80);
+    }
+    float AtLevel(double level)
+    {
+        return (float)(15+(100-level)*(chart.ClientSize.Height-53)/100);
+    }
+    void StartDrag(object sender,MouseEventArgs e)
+    {
+        if(e.Button!=MouseButtons.Left || profiles.SelectedIndex==0 || chart.Height<100)return;
+        for(int i=0;i<editTemps.Length;i++)
+            if(Math.Abs(e.X-AtTemperature(editTemps[i]))<=15)
+            {
+                dragging=i;
+                chart.Capture=true;
+                DragPoint(sender,e);
+                return;
+            }
+    }
+    void DragPoint(object sender,MouseEventArgs e)
+    {
+        if(dragging<0 || e.Button!=MouseButtons.Left || chart.Height<100)return;
+        var slider=new[]{low,mid,high}[dragging];
+        slider.Value=(int)Math.Round(100.0*(AtLevel(0)-e.Y)/(AtLevel(0)-AtLevel(100)));
     }
     void DrawChart(object sender, PaintEventArgs e)
     {
@@ -220,8 +306,8 @@ class Tool : Orbit
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         int w = chart.ClientSize.Width, h = chart.ClientSize.Height;
         if (w < 180 || h < 90) return;
-        Func<double,float> x = t => (float)(64 + (w - 108) * (t - 20) / 80);
-        Func<double,float> y = level => (float)(12 + (100 - level) * (h - 48) / 100);
+        Func<double,float> x=AtTemperature;
+        Func<double,float> y=AtLevel;
         using (var label = new SolidBrush(Ink))
         using (var grid = new Pen(Color.FromArgb(48,Ink)))
         using (var line = new Pen(Accent,3))
@@ -232,12 +318,17 @@ class Tool : Orbit
                 g.DrawLine(grid,x(20),y(value),x(100),y(value));
                 g.DrawString(value + "%",Font,label,0,y(value)-10);
             }
-            foreach (int t in new[] { 20,40,65,80,90,100 })
-                g.DrawString(t + " °C",Font,label,x(t)-20,h-27);
+            foreach (int t in new[] { 20,40,65,80,100 })
+                MediaStyle.Draw(g,t+" °C",Font,new Rectangle((int)x(t)-36,h-31,72,29),MediaStyle.Sub,TextFormatFlags.HorizontalCenter);
             if (p < 0 || low.Value > mid.Value || mid.Value > high.Value) return;
             var pts = new[] { 20,40,65,80,90,100 }.Select(t => new PointF(x(t),y(FanPreview.Curve(p,t)))).ToArray();
             g.DrawLines(line,pts);
-            foreach (var point in pts) g.FillEllipse(dot,point.X-4,point.Y-4,8,8);
+            foreach(int t in editTemps)
+            {
+                float px=x(t),py=y(FanPreview.Curve(p,t));
+                g.FillEllipse(dot,px-7,py-7,14,14);
+                g.FillEllipse(label,px-3,py-3,6,6);
+            }
             if (current.HasValue)
             {
                 float px = x(Math.Max(20,Math.Min(100,current.Value)));
@@ -260,14 +351,18 @@ class Tool : Orbit
         current = null;
         chart.Invalidate();
         manual.Enabled = p >= 0;
+        chart.Cursor=p<0?Cursors.Default:Cursors.Hand;
+        CountSources();
         temp.Enabled = manual.Enabled && manual.Checked;
         curve.Text = p < 0 ? "Для предпросмотра кривой выберите профиль." :
-            "Точка — расчёт с гистерезисом. При 90 °C сразу 100%. Изменения открывают свой профиль.";
+            "Можно перетаскивать точки. При 90 °C расчёт всегда даёт 100%.";
         preview.Reset();
         Render();
     }
     void Render()
     {
+        if(stopped || IsDisposed)return;
+        if(!fanControl.Working && open.Text!=fanControl.Title) open.Text=fanControl.Title;
         int p = profiles.SelectedIndex - 1;
         if (low.Value > mid.Value || mid.Value > high.Value) return;
         long now = clock.ElapsedMilliseconds;
@@ -279,7 +374,7 @@ class Tool : Orbit
         }
         if (p < 0)
         {
-            result.Text = "Управление вентиляторами остаётся у системы.";
+            result.Text = "Управление в FanControl";
             return;
         }
         var values = list.Items.OfType<Sensor>().Where(s => !s.Fan && (selected.Count == 0 || selected.Contains(s.Id))).ToList();
@@ -288,95 +383,118 @@ class Tool : Orbit
             preview.Reset();
             current = null;
             chart.Invalidate();
-            result.Text = "Предпросмотр остановлен · нет актуальных показаний выбранных датчиков.";
+            result.Text = "Для проверки включите тест кривой.";
             return;
         }
         double t = manual.Checked ? (double)temp.Value : values.Max(s => s.Value);
         int prior = preview.Output;
         int level = preview.Step(p, t, now);
         if (current != t || prior != level) { current = t; chart.Invalidate(); }
-        result.Text = String.Format("{0} · {1:F1} °C → {2}%   ·   Без записи в контроллер",
+        result.Text = String.Format("{0} · {1:F1} °C → {2}%",
             manual.Checked ? "Тест" : "Предпросмотр", t, level);
     }
-    static List<Sensor> Read()
+    // All providers are optional. A denied ACPI namespace must not hide
+    // healthy sensor readings obtained from another namespace.
+    sealed class Sample
     {
-        var data = new List<Sensor>();
-        int denied = 0;
-        foreach (string ns in new[] { "LibreHardwareMonitor", "OpenHardwareMonitor", "WMI" })
+        internal readonly List<Sensor> data=new List<Sensor>();
+        internal string note="Нет доступных показаний. Проверьте кривую в тесте или откройте FanControl.";
+        internal void Query(string provider,string query,Func<ManagementObject,Sensor> parse)
         {
             try
             {
-                bool acpi = ns == "WMI";
-                using (var search = new ManagementObjectSearcher("root\\" + ns, acpi
-                    ? "SELECT * FROM MSAcpi_ThermalZoneTemperature"
-                    : "SELECT * FROM Sensor WHERE SensorType='Temperature' OR SensorType='Fan'"))
+                using(var search=new ManagementObjectSearcher("root\\"+provider,query))
                 {
-                    search.Options.Timeout = TimeSpan.FromSeconds(2);
-                    using (var hits = search.Get())
-                    foreach (ManagementObject m in hits) using (m)
+                    search.Options.Timeout=TimeSpan.FromSeconds(2);
+                    using(var hits=search.Get())
+                    foreach(ManagementObject m in hits)using(m)
                     {
-                        object raw = m[acpi ? "CurrentTemperature" : "Value"];
-                        if (raw == null) continue;
-                        bool fan = !acpi && (string)m["SensorType"] == "Fan";
-                        double v = Convert.ToDouble(raw);
-                        if (acpi) v = v / 10 - 273.15;
-                        if (Double.IsNaN(v) || (fan ? v < 0 || v > 100000 : v < -50 || v > 150)) continue;
-                        string id = ns + ":" + m[acpi ? "InstanceName" : "Identifier"];
-                        string name = acpi ? "ACPI · " + m["InstanceName"] : m["Name"] + " · " + m["Parent"];
-                        data.Add(new Sensor { Id = id, Name = name, Fan = fan, Value = v });
+                        if(data.Count>=512)return;
+                        var s=parse(m);
+                        if(s==null || String.IsNullOrWhiteSpace(s.Id) || s.Id.Length>512 || Double.IsNaN(s.Value) ||
+                           (s.Fan ? s.Value<0 || s.Value>100000 : s.Value< -50 || s.Value>150) ||
+                           data.Any(item=>item.Id==s.Id))continue;
+                        data.Add(s);
                     }
                 }
             }
-            catch (ManagementException e)
+            catch(ManagementException e)
             {
-                if (e.ErrorCode == ManagementStatus.AccessDenied) denied++;
-                else if (e.ErrorCode != ManagementStatus.InvalidNamespace && e.ErrorCode != ManagementStatus.InvalidClass) throw;
+                if(e.ErrorCode==ManagementStatus.AccessDenied)note="Нет доступа к показаниям Windows. Можно включить тест кривой.";
+                else if(e.ErrorCode!=ManagementStatus.InvalidClass && e.ErrorCode!=ManagementStatus.InvalidNamespace)
+                    note="Датчики Windows недоступны. "+e.Message;
             }
-            catch (UnauthorizedAccessException) { denied++; }
+            catch(UnauthorizedAccessException) { note="Нет доступа к показаниям Windows. Можно включить тест кривой."; }
+            catch(System.Runtime.InteropServices.COMException e) { note="Не удалось прочитать датчики. "+e.Message; }
         }
-        if (data.Count == 0 && denied > 0) throw new UnauthorizedAccessException("Нет доступа к датчикам WMI.");
-        return data;
     }
-    void ShowSensors(List<Sensor> data, string message)
+    static Sample Read()
     {
-        refreshing = true;
+        var sample=new Sample();
+        foreach(string ns in new[]{"LibreHardwareMonitor","OpenHardwareMonitor"})
+            sample.Query(ns,"SELECT * FROM Sensor WHERE SensorType='Temperature' OR SensorType='Fan'",m=>
+                m["Value"]==null?null:new Sensor{ Id=ns+":"+m["Identifier"], Name=m["Name"]+" · "+m["Parent"],
+                    Fan=(string)m["SensorType"]=="Fan",Value=Convert.ToDouble(m["Value"]) });
+        sample.Query("WMI","SELECT InstanceName,CurrentTemperature FROM MSAcpi_ThermalZoneTemperature",m=>
+            m["CurrentTemperature"]==null?null:new Sensor{ Id="WMI:"+m["InstanceName"],Name="ACPI · "+m["InstanceName"],
+                Value=Convert.ToDouble(m["CurrentTemperature"])/10-273.15 });
+        if(!sample.data.Any(s=>s.Id.StartsWith("WMI:",StringComparison.Ordinal)))
+            sample.Query("CIMV2","SELECT Name,Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation",m=>
+                m["Temperature"]==null?null:new Sensor{ Id="Zone:"+m["Name"],Name="Зона · "+m["Name"],
+                    Value=Convert.ToDouble(m["Temperature"])-273.15 });
+        sample.Query(@"Microsoft\Windows\Storage","SELECT DeviceId,Temperature FROM MSFT_StorageReliabilityCounter",m=>
+            m["Temperature"]==null || Convert.ToInt32(m["Temperature"])<=0 ? null:
+                new Sensor { Id="Disk:"+m["DeviceId"],Name="Накопитель "+m["DeviceId"],Value=Convert.ToDouble(m["Temperature"]) });
+        sample.data.Sort((left,right)=>left.Fan.CompareTo(right.Fan)!=0?left.Fan.CompareTo(right.Fan):String.Compare(left.Name,right.Name,StringComparison.CurrentCulture));
+        return sample;
+    }
+    void CountSources()
+    {
+        count.Text="Датчики   ·   "+list.Items.Count+(selected.Count==0?"   /   максимум всех":"   /   выбрано "+selected.Count);
+    }
+    void ShowSensors(List<Sensor> data,string message)
+    {
+        refreshing=true;
         list.BeginUpdate();
         try
         {
-            int scroll = list.TopIndex;
+            int scroll=list.TopIndex;
             list.Items.Clear();
-            foreach (Sensor s in data)
+            foreach(Sensor s in data)
             {
-                int i = list.Items.Add(s);
-                if (selected.Contains(s.Id)) list.SetSelected(i, true);
+                int i=list.Items.Add(s);
+                if(!s.Fan && selected.Contains(s.Id))list.SetSelected(i,true);
             }
-            if (data.Count == 0) list.Items.Add(message);
-            if (scroll >= 0 && scroll < list.Items.Count) list.TopIndex = scroll;
+            empty.Text=message;
+            list.Visible=data.Count!=0;
+            empty.Visible=!list.Visible;
+            if(scroll>=0 && scroll<list.Items.Count)list.TopIndex=scroll;
+            CountSources();
         }
-        finally { list.EndUpdate(); refreshing = false; }
+        finally { list.EndUpdate(); refreshing=false; }
     }
     async void Poll()
     {
-        if (!Visible || busy) return;
-        busy = true;
-        long start = clock.ElapsedMilliseconds;
-        if (last < 0) last = start;
+        if(!Visible || busy || stopped)return;
+        busy=true;
+        long start=clock.ElapsedMilliseconds;
+        if(last<0)last=start;
         try
         {
-            var data = await Task.Run((Func<List<Sensor>>)Read);
-            if (IsDisposed) return;
-            last = start;
-            ShowSensors(data, "Нет датчиков. Запустите LibreHardwareMonitor с WMI.");
+            var sample=await Task.Run((Func<Sample>)Read);
+            if(IsDisposed || stopped)return;
+            last=start;
+            ShowSensors(sample.data,sample.note);
         }
-        catch (Exception e)
+        catch(Exception e)
         {
-            if (IsDisposed) return;
-            last = -1;
-            ShowSensors(new List<Sensor>(), e is NotImplementedException
-                ? "Системный интерфейс WMI недоступен. Для проверки выберите профиль и включите тест."
-                : "Ошибка опроса датчиков: " + e.Message);
+            if(IsDisposed || stopped)return;
+            last=-1;
+            ShowSensors(new List<Sensor>(), e is NotImplementedException || e is PlatformNotSupportedException
+                ? "Системный интерфейс WMI недоступен. Для проверки включите тест кривой."
+                : "Не удалось получить показания. "+e.Message);
         }
-        finally { busy = false; }
+        finally { busy=false; }
         Render();
     }
 }

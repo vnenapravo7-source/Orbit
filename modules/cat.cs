@@ -4,12 +4,9 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
-using System.Windows.Media.Imaging;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
-using Media = System.Windows.Media;
-using M = System.Windows.Media.Media3D;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 using System.Net;
@@ -94,7 +91,7 @@ static class Wardrobe
 #endif
 }
 
-class Tool : Orbit
+partial class Tool : Orbit
 {
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
@@ -130,8 +127,7 @@ class Tool : Orbit
         TopMost = true;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        DoubleBuffered = true;
-        BackColor = TransparencyKey = Color.Magenta;
+        AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.Manual;
         var area = Screen.PrimaryScreen.WorkingArea;
         options = new Options { X = area.Right - 340, Y = area.Bottom - 460 };
@@ -151,7 +147,7 @@ class Tool : Orbit
         Apply();
         MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { origin = e.Location; dragging = true; } };
         MouseMove += (s, e) => {
-            if (e.Button == MouseButtons.Left) Location = new Point(Left + e.X - origin.X, Top + e.Y - origin.Y);
+            if (dragging && e.Button == MouseButtons.Left) Location = new Point(Left + e.X - origin.X, Top + e.Y - origin.Y);
         };
         MouseCaptureChanged += delegate { if (!Capture) dragging = false; };
         MouseUp += (s,e) => {
@@ -161,7 +157,7 @@ class Tool : Orbit
         };
         MouseDoubleClick += (s,e) => { if (e.Button == MouseButtons.Left) Import(); };
         MouseWheel += (s, e) => { options.Width += Math.Sign(e.Delta) * 25; Apply(); Save(); };
-        Every(65, Tick);
+        animation=Every(32,Tick);
         Show();
         string path = Path.Combine(Root, options.Preset);
         BeginInvoke((Action)delegate { Install(File.Exists(path) ? path : null); });
@@ -181,9 +177,9 @@ class Tool : Orbit
     void Apply()
     {
         options.Alpha = Math.Min(100, Math.Max(30, options.Alpha));
-        Opacity = options.Alpha / 100.0;
+
         int style = GetWindowLong(Handle, -20);
-        SetWindowLong(Handle, -20, options.Through ? style | 0x80020 : style & ~0x20);
+        SetWindowLong(Handle, -20, options.Through ? style | 0x80020 : (style | 0x80000) & ~0x20);
         var r = Screen.FromRectangle(Bounds).WorkingArea;
         double ratio = sprite == null ? .65 : Num(sprite,"canvasHeight", 800) / Num(sprite,"canvasWidth", 1000);
         if (options.Model && model != null) ratio = model.Aspect;
@@ -194,62 +190,13 @@ class Tool : Orbit
         bodyHeight = (int)(options.Width * ratio);
         ClientSize = new Size(options.Width, bodyHeight + (int)(options.Width * keyboard));
         Clamp();
-        Invalidate();
-    }
-    void Add(string name, Action change)
-    {
-        menu.Items.Add(name, null, delegate {
-            try { change(); Apply(); Save(); }
-            catch (Exception e) { Warn(e.Message); }
-        });
-    }
-    protected override void Open()
-    {
-        if (!Visible) Show();
-        foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
-        if (loading) { menu.Items.Add("Загрузка…").Enabled = false; menu.Show(Cursor.Position); return; }
-        Add("Восстановить 5 вариантов", () => Install(null));
-        foreach (var pack in Wardrobe.Packs)
-        {
-            string local = Path.Combine(Root, pack.Local);
-            if (!File.Exists(local)) continue;
-            Add(pack.Title + " · 2D", delegate { LoadSkin(local, false, false); });
-            if (pack.Model) Add(pack.Title + " · 3D", delegate { LoadSkin(local, true, false); });
-        }
-        Add("Импорт JSON…", Import);
-        if (original != null) Add("Экспорт копии…", Export);
-        foreach (var path in Directory.GetFiles(Root, "sphynx-*.json").Where(f => f != config && !Wardrobe.Packs.Any(p => p.Local == Path.GetFileName(f))).Take(12))
-            Add(Path.GetFileNameWithoutExtension(path).Substring(7), delegate {
-                LoadSkin(path, false, false);
-            });
-        if (model != null && layers.Count > 0) Add(options.Model ? "Режим 2D" : "Режим 3D", delegate { options.Model = !options.Model; });
-        var modes = new ToolStripMenuItem("Занятие");
-        string[] labels = { "Печать", "Прогулка", "Вязание" };
-        for (int i = 0; i < labels.Length; ++i)
-        {
-            int mode = i;
-            var item = new ToolStripMenuItem(labels[i]) { Checked = options.Motion == i };
-            item.Click += delegate {
-                try { options.Motion = mode; options.Paused = false; tick = 0; Apply(); Save(); }
-                catch (Exception e) { Warn(e.Message); }
-            };
-            modes.DropDownItems.Add(item);
-        }
-        menu.Items.Add(modes);
-        Add(options.Paused ? "Продолжить" : "Пауза", delegate { options.Paused = !options.Paused; });
-        if (options.Motion == 0) Add(options.Keyboard ? "Скрыть клавиатуру" : "Показать клавиатуру", delegate { options.Keyboard = !options.Keyboard; });
-        Add(options.Through ? "Принимать клики" : "Пропускать клики", delegate { options.Through = !options.Through; });
-        Add("Крупнее", delegate { options.Width += 40; });
-        Add("Мельче", delegate { options.Width -= 40; });
-        foreach (int opacity in new[] { 50, 75, 100 }) Add("Непрозрачность " + opacity + "%", delegate { options.Alpha = opacity; });
-        Add("Скрыть", Hide);
-        menu.Show(Cursor.Position);
+        Present();
     }
     async void Install(string previous)
     {
         if (loading || stopping) return;
         loading = true;
-        Invalidate();
+        Present();
         try
         {
             foreach (var pack in Wardrobe.Packs)
@@ -260,10 +207,10 @@ class Tool : Orbit
         }
         catch (Exception e)
         {
-            if (!stopping) Warn("Не удалось открыть встроенные пресеты. Доступен импорт JSON. " + e.Message);
+            failed=true; if (!stopping) Warn("Не удалось открыть встроенные пресеты. Доступен импорт JSON. " + e.Message);
             return;
         }
-        finally { loading = false; if (!stopping) Invalidate(); }
+        finally { loading = false; if (!stopping) Present(); }
         if (!stopping) LoadSkin(previous ?? Path.Combine(Root, Wardrobe.Packs[1].Local), previous != null && options.Model, false);
     }
     void Import()
@@ -298,16 +245,6 @@ class Tool : Orbit
             throw new InvalidDataException("Допустимы только встроенные данные.");
         return Convert.FromBase64String(uri.Substring(comma + 1));
     }
-    static Bitmap Pixels(BitmapSource frame)
-    {
-        if (frame.Format != Media.PixelFormats.Pbgra32)
-            frame = new FormatConvertedBitmap(frame, Media.PixelFormats.Pbgra32, null, 0);
-        var bitmap = new Bitmap(frame.PixelWidth, frame.PixelHeight, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-        var data = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-        try { frame.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0, data.Stride * bitmap.Height, data.Stride); }
-        finally { bitmap.UnlockBits(data); }
-        return bitmap;
-    }
     static Bitmap DecodeLayer(string uri)
     {
         byte[] bytes = Inline(uri);
@@ -324,7 +261,7 @@ class Tool : Orbit
     {
         if (loading || stopping) return;
         loading = true;
-        Invalidate();
+        Present();
         try
         {
             await ReadSkin(path, preferModel);
@@ -344,11 +281,11 @@ class Tool : Orbit
             Apply();
             Save();
         }
-        catch (Exception ex) { if (!stopping && !IsDisposed) Warn(ex.Message); }
+        catch (Exception ex) { if (!stopping && !IsDisposed) {failed=true;Console.Error.WriteLine(ex.ToString());Warn(ex.Message);} }
         finally
         {
             loading = false;
-            if (!stopping && !IsDisposed) Invalidate();
+            if (!stopping && !IsDisposed) Present();
         }
     }
     async Task ReadSkin(string path, bool preferModel)
@@ -373,8 +310,8 @@ class Tool : Orbit
         if (preferModel && data.ContainsKey("glb3d"))
         {
             try {
-                nextModel = new Model(Inline((string)((Map)data["glb3d"])["dataUrl"]), json);
-                nextModel.Frame(false,false,false);
+                nextModel = await Task.Run(()=>new Model(Inline((string)((Map)data["glb3d"])["dataUrl"]),
+                    new JavaScriptSerializer {MaxJsonLength=12000000,RecursionLimit=32},()=>stopping));
             }
             catch (Exception ex) {
                 if (nextModel != null) nextModel.Dispose();
@@ -393,6 +330,7 @@ class Tool : Orbit
         {
             await Task.Run(() => {
                 long pixels = 0;
+                if(nextModel!=null)return;
                 foreach (var kv in source)
                 {
                     if (stopping) throw new OperationCanceledException();
@@ -402,7 +340,7 @@ class Tool : Orbit
                     if (frame.Width > 2048 || frame.Height > 2048 || pixels > 24000000)
                         throw new IOException("Слишком большие слои");
                 }
-                if (!next.ContainsKey("base")) throw new IOException("Нет слоя base");
+                if (nextModel==null && !next.ContainsKey("base")) throw new IOException("Нет слоя base");
             });
             if (stopping || IsDisposed) throw new OperationCanceledException();
         }
@@ -410,12 +348,15 @@ class Tool : Orbit
         {
             foreach (var bmp in next.Values) bmp.Dispose();
             next.Clear();
-            if (nextModel == null || stopping || IsDisposed) throw;
+            if (nextModel == null || stopping || IsDisposed) {if(nextModel!=null) nextModel.Dispose();throw;}
             Warn("2D недоступен. " + ex.Message);
         }
         foreach (var bitmap in layers.Values) bitmap.Dispose();
         if (model != null) model.Dispose();
         layers = next;
+        ClearFrames();
+        foreach(var spec in source.Values)((Map)spec).Remove("dataUrl");
+        failed=false;
         sprite = nextSprite;
         model = nextModel;
         original = raw;
@@ -430,7 +371,7 @@ class Tool : Orbit
             {
                 active = "";
                 left = right = mouse = false;
-                Invalidate();
+                Present();
             }
             return;
         }
@@ -445,22 +386,22 @@ class Tool : Orbit
         {
             active = "";
             mouse = false;
-            blink = tick % 75 < 3;
+            blink = tick % 152 < 5;
             int cycle = options.Motion == 1 ? 12 : 16;
             left = tick % cycle < cycle / 2 - 1;
             right = tick % cycle >= cycle / 2 && tick % cycle < cycle - 1;
             if (options.Motion == 1 && !dragging)
             {
                 var area = Screen.FromRectangle(Bounds).WorkingArea;
-                Left = Wardrobe.Walk(Left, area.Left, area.Right - Width, Math.Max(2, Width / 64), ref direction);
+                Left = Wardrobe.Walk(Left, area.Left, area.Right - Width, Math.Max(1, Width / 117), ref direction);
             }
-            Invalidate();
+            Present();
             return;
         }
         if (tick % 8 == 0)
         {
             int value = (int)(GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero)).ToInt64() & 1023);
-            if (value != language) { language = value; Invalidate(); }
+            if (value != language) { language = value; Present(); }
         }
         // Current physical key state only. No hooks, input history or typed strings.
         string pressed = "";
@@ -470,14 +411,14 @@ class Tool : Orbit
         bool r = pressed.Any(c => "YUIOPHJKLNM".Contains(c)) || Down(Keys.Enter) || Down(Keys.Back) ||
             Down(Keys.RShiftKey) || Down(Keys.RControlKey) || Down(Keys.D6) || Down(Keys.D7) || Down(Keys.D8) || Down(Keys.D9) || Down(Keys.D0);
         bool m = Down(Keys.LButton) || Down(Keys.RButton);
-        bool closed = tick % 75 < 3;
+        bool closed = tick % 152 < 5;
         bool changed = pressed != active || l != left || r != right || m != mouse || blink != closed;
         active = pressed;
         left = l;
         right = r;
         mouse = m;
         blink = closed;
-        if (changed || (!options.Model && breath > 0 && tick % 2 == 0)) Invalidate();
+        if (changed || (breath>0 && LastBreath!=Breath)) Present();
     }
     void Layer(Graphics g, string name, Rectangle rect, bool tapped)
     {
@@ -526,208 +467,15 @@ class Tool : Orbit
         }
         g.Restore(save);
     }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        if (original == null)
-        {
-            e.Graphics.Clear(Surface);
-            TextRenderer.DrawText(e.Graphics, loading ? "Загрузка…" : "Правый клик · 5 вариантов\nДвойной клик · импорт JSON", Font, ClientRectangle, Ink,
-                                  TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
-            return;
-        }
-        var pose = e.Graphics.Save();
-        if (options.Motion == 1)
-        {
-            float lift = (float)Math.Abs(Math.Sin(tick * Math.PI / 6));
-            e.Graphics.TranslateTransform(Width * .5f, bodyHeight * .96f - lift * bodyHeight * .018f);
-            e.Graphics.RotateTransform((float)Math.Sin(tick * Math.PI / 6) * 2);
-            e.Graphics.ScaleTransform(direction * .92f, .92f);
-            e.Graphics.TranslateTransform(-Width * .5f, -bodyHeight);
-        }
-        if (options.Model && model != null)
-            e.Graphics.DrawImage(model.Frame(blink, left || mouse, right), new Rectangle(0,0,Width,bodyHeight));
-        else
-        {
-            int delta = (int)(bodyHeight * breath * (.5 + .5 * Math.Sin(tick * .1)));
-            var rect = new Rectangle(0,delta,Width,bodyHeight - delta);
-            Layer(e.Graphics, "tail", rect, false);
-            Layer(e.Graphics, "base", rect, false);
-            Layer(e.Graphics, blink ? "blink" : left && right ? "happy" : "eyes", rect, false);
-            string paw = mouse && layers.ContainsKey("leftPawMouse") ? "leftPawMouse" :
-                left && layers.ContainsKey("leftPawDown") ? "leftPawDown" : "leftPaw";
-            Layer(e.Graphics, paw, rect, (left || mouse) && paw == "leftPaw");
-            Layer(e.Graphics, right && layers.ContainsKey("rightPawDown") ? "rightPawDown" : "rightPaw",
-                  rect, right && !layers.ContainsKey("rightPawDown"));
-            Layer(e.Graphics, "overlay", rect, false);
-        }
-        e.Graphics.Restore(pose);
-        if (options.Motion == 2) Knit(e.Graphics);
-        if (!KeyboardVisible) return;
-        int cell = Width / 11;
-        using (var face = new Font("Segoe UI", Math.Max(8, cell * .52f), GraphicsUnit.Pixel))
-        using (var pressed = new SolidBrush(Accent))
-        using (var normal = new SolidBrush(Surface))
-        for (int row = 0; row < keys.Length; row++)
-        {
-            string word = keys[row];
-            for (int i = 0; i < word.Length; i++)
-            {
-                var box = new Rectangle((Width - word.Length * cell)/2 + i*cell, bodyHeight + row*cell, cell-2,cell-2);
-                bool hit = active.Contains(word[i]);
-                e.Graphics.FillRectangle(hit ? pressed : normal, box);
-                TextRenderer.DrawText(e.Graphics, word[i].ToString(), face, box, hit ? Color.Black : Ink,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            }
-        }
-        TextRenderer.DrawText(e.Graphics, language == 25 ? "RU" : language == 9 ? "EN" : "·", Font,
-                              new Point(0, bodyHeight + cell*2), Ink, Surface);
-    }
     protected override void StopModule()
     {
         stopping = true;
         try { Save(); } catch (IOException e) { System.Diagnostics.Trace.WriteLine(e.Message); }
+        if(animation!=null)animation.Dispose();
+        if(layer!=null)layer.Dispose();
+        ClearFrames();
         menu.Dispose();
         if (model != null) model.Dispose();
         foreach (var b in layers.Values) b.Dispose();
-    }
-    // KuroCat GLB 2.0 subset. Only embedded, tightly packed triangle meshes and JPEG textures.
-    sealed class Model : IDisposable
-    {
-        readonly M.Model3DGroup group = new M.Model3DGroup();
-        readonly M.Viewport3DVisual viewport = new M.Viewport3DVisual();
-        readonly Dictionary<int, Bitmap> poses = new Dictionary<int, Bitmap>();
-        readonly Dictionary<string, M.GeometryModel3D> parts = new Dictionary<string, M.GeometryModel3D>();
-        readonly byte[] binary;
-        readonly int offset;
-        readonly Map data;
-        readonly int width, height;
-        public readonly double Aspect;
-        static Map At(Map map, string name, int i) { return (Map)((object[])map[name])[i]; }
-        static int Value(Map map, string name) { return Convert.ToInt32(map[name]); }
-        int View(int index, int minimum)
-        {
-            var view = At(data, "bufferViews", index);
-            int start = Value(view, "byteOffset"), length = Value(view, "byteLength");
-            if (start < 0 || length < minimum || (long)offset + start + length > binary.Length)
-                throw new InvalidDataException("Границы GLB");
-            return offset + start;
-        }
-        int Access(int i, int bytes, int component, out int count)
-        {
-            var accessor = At(data, "accessors", i);
-            count = Value(accessor, "count");
-            if (Value(accessor, "componentType") != component || count < 1 || count > 180000)
-                throw new InvalidDataException("Формат данных GLB");
-            return View(Value(accessor, "bufferView"), count * bytes);
-        }
-        float Float(int pos)
-        {
-            float value = BitConverter.ToSingle(binary, pos);
-            if (!(Math.Abs(value) <= 100)) throw new InvalidDataException("Координата GLB");
-            return value;
-        }
-        public Model(byte[] bytes, JavaScriptSerializer json)
-        {
-            binary = bytes;
-            if (bytes.Length < 32 || BitConverter.ToUInt32(bytes,0) != 0x46546c67 || BitConverter.ToUInt32(bytes,4) != 2)
-                throw new InvalidDataException("Требуется GLB 2");
-            int length = BitConverter.ToInt32(bytes,12);
-            if (length <= 0 || length > 500000 || length + 28 > bytes.Length) throw new InvalidDataException();
-            data = (Map)json.DeserializeObject(System.Text.Encoding.UTF8.GetString(bytes,20,length));
-            offset = 28 + length;
-            var materials = new M.Material[3];
-            for (int i = 0; i < materials.Length; i++)
-            {
-                var info = At(data, "images", i);
-                int view = Value(info, "bufferView");
-                int size = Value(At(data, "bufferViews", view), "byteLength");
-                using (var stream = new MemoryStream(bytes, View(view,1), size, false))
-                {
-                    var image = new JpegBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad).Frames[0];
-                    if (image.PixelWidth > 4096 || image.PixelHeight > 4096) throw new InvalidDataException();
-                    var brush = new Media.ImageBrush(image) { ViewportUnits = Media.BrushMappingMode.Absolute,
-                        Viewport = new System.Windows.Rect(0,0,1,1) };
-                    materials[i] = new M.EmissiveMaterial(brush);
-                    materials[i].Freeze();
-                }
-            }
-            var nodes = (object[])data["nodes"];
-            if (nodes.Length != 18) throw new InvalidDataException("Неизвестный скелет Sphynx");
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                var node = (Map)nodes[i];
-                if (!node.ContainsKey("mesh")) continue;
-                var primitive = At(At(data,"meshes",Value(node,"mesh")), "primitives", 0);
-                var attr = (Map)primitive["attributes"];
-                int count, uvCount, indices;
-                int pos = Access(Value(attr,"POSITION"),12,5126,out count);
-                int uv = Access(Value(attr,"TEXCOORD_0"),8,5126,out uvCount);
-                int idx = Access(Value(primitive,"indices"),2,5123,out indices);
-                if (uvCount != count || count > 25000 || indices % 3 != 0) throw new InvalidDataException();
-                var mesh = new M.MeshGeometry3D();
-                for (int j = 0; j < count; j++, pos += 12, uv += 8)
-                {
-                    mesh.Positions.Add(new M.Point3D(Float(pos),Float(pos+4),Float(pos+8)));
-                    mesh.TextureCoordinates.Add(new System.Windows.Point(Float(uv),Float(uv+4)));
-                }
-                for (int j = 0; j < indices; j++, idx += 2)
-                {
-                    int n = BitConverter.ToUInt16(bytes,idx);
-                    if (n >= count) throw new InvalidDataException();
-                    mesh.TriangleIndices.Add(n);
-                }
-                mesh.Freeze();
-                var material = materials[Value(primitive,"material")];
-                var part = new M.GeometryModel3D(mesh,material) { BackMaterial = material };
-                var transform = new M.Transform3DGroup();
-                AddTransform(transform,node);
-                if (i >= 3 && i <= 7) AddTransform(transform, (Map)nodes[2]);
-                part.Transform = transform;
-                parts.Add((string)node["name"],part);
-                group.Children.Add(part);
-            }
-            if (!new[] { "ClosedLids", "LeftForeleg", "RightForeleg" }.All(parts.ContainsKey)) throw new InvalidDataException();
-            var box = group.Bounds;
-            double span = Math.Max(box.SizeX, .15) * 1.15;
-            Aspect = Math.Max(.5,Math.Min(2.5,box.SizeY * 1.14 / span));
-            height = 540;
-            width = (int)(height / Aspect);
-            viewport.Viewport = new System.Windows.Rect(0,0,width,height);
-            viewport.Camera = new M.OrthographicCamera(new M.Point3D(box.X + box.SizeX*.5,box.Y + box.SizeY*.5,8),
-                new M.Vector3D(0,0,-1),new M.Vector3D(0,1,0),span);
-            viewport.Children.Add(new M.ModelVisual3D { Content = group });
-        }
-        static void AddTransform(M.Transform3DGroup t, Map node)
-        {
-            if (node.ContainsKey("rotation"))
-            {
-                var q = ((object[])node["rotation"]).Select(Convert.ToDouble).ToArray();
-                t.Children.Add(new M.RotateTransform3D(new M.QuaternionRotation3D(new M.Quaternion(q[0],q[1],q[2],q[3]))));
-            }
-            if (node.ContainsKey("translation"))
-            {
-                var v = ((object[])node["translation"]).Select(Convert.ToDouble).ToArray();
-                t.Children.Add(new M.TranslateTransform3D(v[0],v[1],v[2]));
-            }
-        }
-        public Bitmap Frame(bool blink, bool left, bool right)
-        {
-            int state = (blink ? 1 : 0) | (left ? 2 : 0) | (right ? 4 : 0);
-            Bitmap frame;
-            if (poses.TryGetValue(state,out frame)) return frame;
-            var lids = parts["ClosedLids"];
-            group.Children.Remove(lids);
-            if (blink) group.Children.Add(lids);
-            parts["LeftForeleg"].Transform = new M.RotateTransform3D(
-                new M.AxisAngleRotation3D(new M.Vector3D(1,0,0), left ? 8 : 0), 0,1,.1);
-            parts["RightForeleg"].Transform = new M.RotateTransform3D(
-                new M.AxisAngleRotation3D(new M.Vector3D(1,0,0), right ? 8 : 0), 0,1,.1);
-            var target = new RenderTargetBitmap(width,height,96,96,Media.PixelFormats.Pbgra32);
-            target.Render(viewport);
-            frame = Pixels(target);
-            poses.Add(state,frame);
-            return frame;
-        }
-        public void Dispose() { foreach (var frame in poses.Values) frame.Dispose(); }
     }
 }

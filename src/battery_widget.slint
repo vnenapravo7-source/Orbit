@@ -1,102 +1,129 @@
-import { LineEdit, Button, CheckBox } from "std-widgets.slint";
-
 export struct Meter { key: string, title: string, level: int, icon:int }
+
+component Symbol inherits Image {
+    in property<int> index;
+    source:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][index];
+}
 
 export component ChargeWindow inherits Window {
     title: "sTools · Заряд";
-    no-frame: true;
-    always-on-top: true;
-    background: transparent;
-    in property <[Meter]> meters;
-    preferred-width: max(1, root.meters.length) * 120px;
-    preferred-height: 50px;
+    no-frame:true; always-on-top:true; default-font-family:"Segoe UI";
+    in property<bool> night;
+    in property<float> factor:1;
+    in property<[Meter]> meters;
+    preferred-width:max(1,root.meters.length) * 67px * factor;
+    preferred-height:26px * factor;
+    private property<length> u:root.height / 26;
+    private property<color> ink:night ? #f3f5f6 : #232428;
+    private property<color> outline:night ? #b7bec3 : #696a70;
+    background:night ? #1b1d21 : #f1efed;
     callback drag(int);
     callback edit(string);
     callback cycle(int);
     Rectangle {
-        background: #191c21;
-        border-width: 1px;
-        border-color: #3c4249;
-        border-radius: 16px;
-        if root.meters.length == 0: Text {
-            text: "Нет данных";
-            color: #c4cbd0;
-            font-size: 15px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        border-width:1px;
+        border-color:root.outline.with-alpha(0.23);
+        border-radius:root.u * 9;
+        if root.meters.length==0:Text {
+            text:"Пусто";color:root.outline;font-size:12 * root.u;
+            horizontal-alignment:center;vertical-alignment:center;
         }
-        for m[i] in root.meters: Rectangle {
-            x: i * 120px;
-            width: 120px;
-            height: 50px;
-            accessible-role: text;
-            accessible-label: m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
-            if m.icon>0:Image{x:1px;width:18px;height:18px;colorize:#efefef;source:[@image-url("../assets/mouse.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][m.icon];}
-            if i > 0: Rectangle { x: 0; y: 13px; width: 1px; height: 24px; background: #45494e; }
-            Rectangle {
-                x: 21px; y: 16px; width: 31px; height: 18px;
-                border-radius: 4px; border-width: 1.5px; border-color: #a4abb2;
-                if m.level > 0: Rectangle {
-                    x: 3px; y: 3px; width: max(1px, 25px * m.level / 100); height: 12px;
-                    border-radius: 2px; background: #36dec9;
+        for m[i] in root.meters:Rectangle {
+            x:i * self.width;
+            width:parent.width / max(1,root.meters.length);
+            height:parent.height;
+            accessible-role:text;
+            accessible-label:m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
+            if i>0:Rectangle{x:0;width:1px;height:root.u * 14;background:root.outline.with-alpha(0.3);}
+            if m.icon>0:Symbol{x:6 * root.u;width:16 * root.u;height:self.width;index:m.icon;colorize:m.level>=0 && m.level<=20 ? #f15a31 : root.ink;}
+            if m.icon==0:Rectangle {
+                x:5 * root.u;width:17 * root.u;height:10 * root.u;
+                border-radius:2.5 * root.u;border-width:max(1px,root.u);border-color:root.outline;
+                if m.level>0:Rectangle {
+                    x:2 * root.u;y:2 * root.u;width:max(root.u,13 * root.u * m.level / 100);height:6 * root.u;
+                    border-radius:root.u;background:m.level<=20 ? #f15a31 : root.night ? #40dbb1 : #0e9a80;
                 }
+                Rectangle{x:18 * root.u;width:1.5 * root.u;height:4 * root.u;border-radius:root.u;background:root.outline;}
             }
-            Rectangle { x: 53px; y: 22px; width: 2px; height: 6px; border-radius: 1px; background: #a4abb2; }
             Text {
-                x: 60px; width: 56px; height: 50px;
-                color: m.level == -1 ? #a4abb2 : #f9fbfc;
-                text: m.level == -2 ? "Заряд" : m.level < 0 ? "—" : m.level + "%";
-                font-size: m.level == -2 ? 15px : 19px;
-                font-weight: 600;
-                vertical-alignment: center;
+                x:25 * root.u;width:parent.width - self.x - 3 * root.u;
+                color:m.level == -1 ? root.outline : root.ink;
+                text:m.level == -2 ? "Заряд" : m.level < 0 ? "—" : m.level+"%";
+                font-size:(m.level == -2 ? 10 : 12) * root.u;font-weight:600;
+                horizontal-alignment:center;vertical-alignment:center;
             }
         }
         TouchArea {
-            mouse-cursor: grab;
-            pointer-event(event) => {
-                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.drag(0); }
-                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.drag(2); }
-                if event.button == PointerEventButton.right && event.kind == PointerEventKind.up && root.meters.length > 0 {
-                    root.edit(root.meters[max(0,min(root.meters.length - 1, floor(self.mouse-x / 120px)))].key);
+            mouse-cursor:grab;
+            pointer-event(event)=>{
+                if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.drag(0);}
+                if event.button==PointerEventButton.left && event.kind==PointerEventKind.up {root.drag(2);}
+                if event.button==PointerEventButton.right && event.kind==PointerEventKind.up && root.meters.length>0 {
+                    root.edit(root.meters[max(0,min(root.meters.length - 1,floor(root.meters.length * self.mouse-x / self.width)))].key);
                 }
             }
-            moved => { if self.pressed { root.drag(1); } }
-            scroll-event(event) => {
-                if event.delta-y != 0px { root.cycle(event.delta-y > 0px ? -1 : 1); return accept; }
+            moved=>{if self.pressed {root.drag(1);}}
+            scroll-event(event)=>{
+                if event.delta-y!=0px {root.cycle(event.delta-y>0px ? -1 : 1);return accept;}
                 return reject;
             }
         }
     }
 }
 
+component OptionButton inherits Rectangle {
+    in property<string> label;
+    in property<bool> selected;
+    in property<bool> night;
+    in property<int> symbol:-1;
+    callback hit();
+    height:32px;border-radius:12px;
+    background:selected ? #da4518 : (night ? #292d33 : #faf9f7);
+    border-width:1px;
+    border-color:focus.has-focus || area.has-hover ? #ff794e : (night ? #41444a : #d1cfca);
+    accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
+    private property<color> ink:night || selected ? #f9f8f6 : #242426;
+    if root.symbol<0:Text{text:root.label;vertical-alignment:center;horizontal-alignment:center;font-size:13px;font-weight:600;color:root.ink;}
+    if root.symbol>=0:Symbol{width:18px;height:18px;index:root.symbol;colorize:root.ink;}
+    focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
+    area:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+
 export component ChargeEditor inherits Window {
-    title: "sTools · Настройки заряда";
-    preferred-width: 440px;
-    no-frame:true;background:#1b1d21;preferred-height: 252px;
-    min-width: 390px;
-    min-height: 252px;
+    title:"sTools · Устройство";
+    width:306px;height:root.message=="" ? 181px:213px;
+    no-frame:true;always-on-top:true;default-font-family:"Segoe UI";
+    in property<bool> night;
+    background:night ? #1b1d21 : #e9e6e2;
+    private property<color> fg:night ? #f9f8f6 : #232429;
     in property<string> device;
     in-out property<string> alias;
     in-out property<bool> included;
-    in-out property<int> symbol;in-out property<bool> icons;
+    in-out property<int> symbol;
+    in-out property<bool> icons;
     in property<string> message;
     callback save();
     callback cancel();
     VerticalLayout {
-        padding: 18px; spacing: 10px;
-        Text { color:white;text: root.device; overflow: elide; font-weight: 600; font-size: 16px; height: 24px; }
-        if !root.icons:LineEdit {
-            text <=> root.alias;
-            placeholder-text: "Название устройства по умолчанию";
-            accepted => { root.save(); }
+        padding:14px;spacing:9px;
+        Text {color:root.fg;text:root.device;overflow:elide;font-weight:600;font-size:15px;height:23px;}
+        if !root.icons:Rectangle{
+            height:34px;background:root.night ? #111317 : #f6f5f4;border-radius:10px;
+            border-width:1px;border-color:name.has-focus ? #f2774d : transparent;
+            if root.alias=="" && !name.has-focus:Text{x:10px;color:root.fg.with-alpha(0.65);text:"Исходное название";font-size:13px;vertical-alignment:center;}
+            name:=TextInput{x:10px;width:parent.width - 20px;single-line:true;color:root.fg;text<=>root.alias;vertical-alignment:center;font-size:14px;
+                accepted=>{root.save();}}
         }
-        if root.icons:HorizontalLayout{spacing:6px;for name[i] in ["Нет","Мышь","Клав.","Аудио","Геймпад"]:Button{text:name;primary:root.symbol==i;clicked=>{root.symbol=i;}}}
-        Button{text:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";clicked=>{root.included=!root.included;}}
-        Text { color:#ff7248;text: root.message; min-height: 36px; wrap: word-wrap; font-size: 13px; }
-        HorizontalLayout {
-            spacing: 12px;
-            Button { text: "Отмена"; clicked => { root.cancel(); } }
-            Button { text: "Сохранить"; primary: true; clicked => { root.save(); } }
+        if root.icons:HorizontalLayout{spacing:8px;
+            for title[i] in ["Батарея","Мышь","Клавиатура","Наушники","Геймпад"]:OptionButton{
+                night:root.night;symbol:i;label:title;selected:root.symbol==i;hit=>{root.symbol=i;}
+            }
+        }
+        OptionButton{night:root.night;label:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";hit=>{root.included=!root.included;}}
+        if root.message!="":Text{color:root.night ? #ff794e : #bb3a11;text:root.message;wrap:word-wrap;font-size:12px;height:24px;}
+        HorizontalLayout{spacing:10px;
+            OptionButton{night:root.night;label:"Отмена";hit=>{root.cancel();}}
+            OptionButton{night:root.night;label:"Сохранить";selected:true;hit=>{root.save();}}
         }
     }
 }

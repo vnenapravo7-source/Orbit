@@ -12,15 +12,48 @@ pub fn wide(data: &[u16]) -> String {
         .to_owned()
 }
 
+// DisplayConfig and EnumDisplayDevices can use different namespace
+// prefixes. Keep the complete instance (including UID and port) and strip
+// only the interface GUID. An adapter name such as \\.\DISPLAY2 is not an ID.
 pub fn instance(path: &str) -> String {
-    path.trim_start_matches(r"\\?\")
-        .split('#')
-        .take(3)
-        .collect::<Vec<_>>()
-        .join("\\")
-        .to_ascii_uppercase()
+    let path = path.trim().to_ascii_uppercase();
+    let mut fields = path
+        .split(['#', '\\'])
+        .skip_while(|part| *part != "DISPLAY");
+    let (Some("DISPLAY"), Some(code), Some(id)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return String::new();
+    };
+    if [code, id].iter().any(|part| {
+        part.is_empty()
+            || matches!(*part, "." | "..")
+            || part.contains([':', '/', '|'])
+            || part.chars().any(char::is_control)
+    }) {
+        return String::new();
+    }
+    format!(r"DISPLAY\{code}\{id}")
 }
 
+pub fn generic(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let short = name.trim_start_matches(r"\\.\");
+    matches!(
+        short,
+        "" | "generic pnp monitor"
+            | "generic non-pnp monitor"
+            | "monitor"
+            | "монитор"
+            | "универсальный монитор pnp"
+            | "стандартный монитор pnp"
+            | "монитор pnp"
+            | "универсальный монитор без поддержки pnp"
+            | "default monitor"
+            | "default_monitor"
+    ) || short
+        .strip_prefix("display")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+}
 #[derive(Clone, Default)]
 pub struct Screen {
     pub source: String,
@@ -28,6 +61,8 @@ pub struct Screen {
     pub model: String,
     pub serial: Option<String>,
     pub connector: &'static str,
+    pub interface: String,
+    pub internal: bool,
 }
 
 fn edid(data: &[u8]) -> Option<(String, Option<String>)> {
@@ -64,6 +99,10 @@ fn edid(data: &[u8]) -> Option<(String, Option<String>)> {
     Some((text(0xfc), serial))
 }
 
+pub fn model_name(bytes: &[u8]) -> Option<String> {
+    edid(bytes).map(|p| p.0)
+}
+
 impl Screen {
     pub fn new(source: String, id: String, friendly: String) -> Self {
         let key = HSTRING::from(format!(
@@ -88,19 +127,23 @@ impl Screen {
         } else {
             Default::default()
         };
-        let model = if !name.is_empty() { name } else { friendly };
+        let model = if !generic(&name) { name } else { friendly };
         Self {
             source,
             id,
             model,
             serial,
-            connector: "",
+            ..Default::default()
         }
     }
     fn code(&self) -> &str {
         self.id.split('\\').nth(1).unwrap_or_default()
     }
     pub fn key(&self, all: &[Screen]) -> String {
+        if self.id.is_empty() {
+            return format!("ddc:{}:0", self.source);
+        }
+
         if let Some(serial) = &self.serial {
             if !self.code().is_empty()
                 && all
@@ -115,26 +158,48 @@ impl Screen {
         format!("ddc:{}", self.id)
     }
     pub fn label(&self, fallback: &str) -> String {
-        let model = if !self.model.is_empty() {
-            &self.model
-        } else if !self.code().is_empty() {
-            self.code()
+        let mut label = if !generic(&self.model) {
+            self.model.clone()
+        } else if !generic(fallback) && fallback != "Встроенный экран" {
+            fallback.to_owned()
+        } else if !self.connector.is_empty() {
+            self.connector.to_owned()
+        } else if !generic(self.code())
+            && !self
+                .code()
+                .to_ascii_uppercase()
+                .starts_with("DEFAULT_MONITOR")
+        {
+            self.code().to_owned()
+        } else if self.internal || fallback == "Встроенный экран" {
+            "Встроенный экран".to_owned()
         } else {
-            fallback
+            String::new()
         };
-        let port = self
-            .source
-            .trim_start_matches(r"\\.\")
-            .trim_start_matches("DISPLAY");
-        let mut label = model.to_owned();
-        if !self.connector.is_empty() && !model.eq_ignore_ascii_case(self.connector) {
+        let normalized = self.source.to_ascii_uppercase();
+        let port = normalized
+            .strip_prefix(r"\\.\DISPLAY")
+            .filter(|p| p.bytes().all(|c| c.is_ascii_digit()))
+            .unwrap_or("");
+        if !self.connector.is_empty() && !label.eq_ignore_ascii_case(self.connector) {
             label.push_str(" · ");
             label.push_str(self.connector);
         }
         if !port.is_empty() {
-            label.push_str(&format!(" · Экран {port}"));
+            if matches!(label.as_str(), "Встроенный экран" | "Виртуальный экран")
+            {
+                return format!("{label} {port}");
+            }
+            if !label.is_empty() {
+                label.push_str(" · ");
+            }
+            label.push_str(&format!("Экран {port}"));
         }
-        label
+        if label.is_empty() {
+            "Монитор".to_owned()
+        } else {
+            label
+        }
     }
 }
 
@@ -174,7 +239,11 @@ pub unsafe fn topology() -> Vec<Screen> {
     for _ in 0..3 {
         let flags = QDC_ONLY_ACTIVE_PATHS;
         let (mut n, mut m) = (0, 0);
-        if GetDisplayConfigBufferSizes(flags, &mut n, &mut m) != ERROR_SUCCESS {
+        if GetDisplayConfigBufferSizes(flags, &mut n, &mut m) != ERROR_SUCCESS
+            || n == 0
+            || n > 512
+            || m > 4096
+        {
             break;
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize];
@@ -192,7 +261,7 @@ pub unsafe fn topology() -> Vec<Screen> {
             _ => break,
         }
         let mut all = vec![];
-        for p in &paths[..n as usize] {
+        for p in paths.iter().take(n as usize) {
             let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
             src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
                 r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
@@ -207,66 +276,159 @@ pub unsafe fn topology() -> Vec<Screen> {
                 adapterId: p.targetInfo.adapterId,
                 id: p.targetInfo.id,
             };
-            if DisplayConfigGetDeviceInfo(&mut src.header) != 0
-                || DisplayConfigGetDeviceInfo(&mut dst.header) != 0
+            if DisplayConfigGetDeviceInfo(std::ptr::addr_of_mut!(src).cast()) != 0
+                || DisplayConfigGetDeviceInfo(std::ptr::addr_of_mut!(dst).cast()) != 0
             {
                 continue;
             }
+            let source = wide(&src.viewGdiDeviceName);
+            if source.is_empty() {
+                continue;
+            }
+            let interface = wide(&dst.monitorDevicePath);
             let mut display = Screen::new(
-                wide(&src.viewGdiDeviceName),
-                instance(&wide(&dst.monitorDevicePath)),
+                source,
+                instance(&interface),
                 wide(&dst.monitorFriendlyDeviceName),
             );
-            display.connector = match dst.outputTechnology {
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => "HDMI",
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => "DP",
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => "DVI",
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => "VGA",
-                _ => "",
+            display.interface = interface;
+            (display.connector, display.internal) = match dst.outputTechnology {
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => ("HDMI", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => ("DP", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_USB_TUNNEL => ("DP · USB", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => ("DVI", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => ("VGA", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED => ("eDP", true),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS => ("LVDS", true),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => ("Встроенный экран", true),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST => ("Miracast", false),
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL => ("Виртуальный экран", false),
+                _ => ("", false),
             };
             all.push(display);
         }
-        if !all.is_empty() {
-            return all;
-        }
-        break;
+        return all;
     }
-    gdi_topology()
+    vec![]
 }
-unsafe fn gdi_topology() -> Vec<Screen> {
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub id: String,
+    pub description: String,
+    pub interface: String,
+}
+fn active(monitor: &DISPLAY_DEVICEW) -> Option<Target> {
+    if monitor.StateFlags.0 & DISPLAY_DEVICE_ACTIVE.0 == 0 {
+        return None;
+    }
+    let interface = wide(&monitor.DeviceID);
+    Some(Target {
+        id: instance(&interface),
+        description: wide(&monitor.DeviceString),
+        interface,
+    })
+}
+
+// DXVA numbers *active* physical monitors under a GDI source. A removed
+// monitor may still occupy index 0 in EnumDisplayDevicesW.
+pub unsafe fn targets(source: &str) -> Vec<Target> {
+    let source = HSTRING::from(source);
+    let mut result = vec![];
+    for index in 0..32 {
+        let mut monitor = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if !EnumDisplayDevicesW(&source, index, &mut monitor, EDD_GET_DEVICE_INTERFACE_NAME)
+            .as_bool()
+        {
+            break;
+        }
+        if let Some(target) = active(&monitor) {
+            result.push(target)
+        }
+    }
+    result
+}
+pub unsafe fn gdi_topology() -> Vec<Screen> {
     let mut all = Vec::new();
     for index in 0..64 {
         let mut adapter = DISPLAY_DEVICEW {
             cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
             ..Default::default()
         };
-        if !EnumDisplayDevicesW(None, index, &mut adapter, 0).as_bool() {
+        if !EnumDisplayDevicesW(None, index, &mut adapter, EDD_GET_DEVICE_INTERFACE_NAME).as_bool()
+        {
             break;
         }
-        if adapter.StateFlags.0 & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP.0 == 0 {
+        if adapter.StateFlags.0 & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP.0 == 0
+            || adapter.StateFlags.0 & DISPLAY_DEVICE_MIRRORING_DRIVER.0 != 0
+        {
             continue;
         }
         let source = wide(&adapter.DeviceName);
-        for target in 0..32 {
-            let mut monitor = DISPLAY_DEVICEW {
-                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
-                ..Default::default()
-            };
-            if !EnumDisplayDevicesW(
-                windows::core::PCWSTR(adapter.DeviceName.as_ptr()),
-                target,
-                &mut monitor,
-                EDD_GET_DEVICE_INTERFACE_NAME,
-            )
-            .as_bool()
-            {
-                break;
-            }
-            let id = instance(&wide(&monitor.DeviceID));
-            if !id.is_empty() && !all.iter().any(|s: &Screen| s.id == id) {
-                all.push(Screen::new(source.clone(), id, wide(&monitor.DeviceString)));
-            }
+        if source.is_empty() {
+            continue;
         }
+        for target in targets(&source) {
+            let mut screen = Screen::new(source.clone(), target.id, target.description);
+            screen.interface = target.interface;
+            all.push(screen);
+        }
+    }
+    all
+}
+
+// Keep the richer path data, adding any active monitors omitted from one
+// provider. Never pair two nonempty but different device-instance IDs.
+pub fn merge(mut config: Vec<Screen>, gdi: Vec<Screen>) -> Vec<Screen> {
+    // A dock can move the same PnP path from DISPLAY1 to DISPLAY3 between
+    // calls. A single ID must not create two write targets or poison the
+    // duplicate-serial cache. Revalidate the association before writing.
+    config.retain(|d| {
+        d.id.is_empty()
+            || !gdi
+                .iter()
+                .any(|s| s.id == d.id && !s.source.eq_ignore_ascii_case(&d.source))
+    });
+
+    let mut all = Vec::<Screen>::new();
+    for item in config.into_iter().chain(gdi) {
+        let matches = |s: &&Screen| s.source.eq_ignore_ascii_case(&item.source);
+        let same = all
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.source.eq_ignore_ascii_case(&item.source) && s.id == item.id)
+            .map(|(index, _)| index);
+        let single = if same.is_none() && all.iter().filter(matches).count() == 1 {
+            all.iter().position(|s| {
+                s.source.eq_ignore_ascii_case(&item.source)
+                    && (s.id.is_empty() || item.id.is_empty())
+            })
+        } else {
+            None
+        };
+        let Some(index) = same.or(single) else {
+            all.push(item);
+            continue;
+        };
+        let old = &mut all[index];
+        if old.id.is_empty() && !item.id.is_empty() {
+            old.id = item.id;
+            old.interface = item.interface
+        }
+        if old.serial.is_none() {
+            old.serial = item.serial
+        }
+        if generic(&old.model) && !generic(&item.model) {
+            old.model = item.model
+        }
+        if old.connector.is_empty() {
+            old.connector = item.connector
+        }
+        old.internal |= item.internal;
     }
     all
 }
@@ -284,4 +446,59 @@ fn validates_edid_before_reading_descriptors() {
     block[12] = 1;
     assert_eq!(edid(&block), None);
     assert_eq!(edid(&block[..89]), None);
+}
+
+#[test]
+fn normalize_display_paths_skip_inactive_targets() {
+    let expected = r"DISPLAY\ABC0123\5&112&0&UID777";
+    for path in [
+        r"\\?\DISPLAY#abc0123#5&112&0&UID777#{guid}",
+        r"\??\display#ABC0123#5&112&0&uid777#{guid}",
+        expected,
+    ] {
+        assert_eq!(instance(path), expected);
+    }
+    for path in [
+        r"\\.\DISPLAY2",
+        r"\\?\DISPLAY#ABC#",
+        r"DISPLAY#..#UID1",
+        r"USB#FOO#BAR",
+    ] {
+        assert!(instance(path).is_empty());
+    }
+    let test = |flag, path: &str| {
+        let mut m = DISPLAY_DEVICEW {
+            StateFlags: flag,
+            ..Default::default()
+        };
+        for (field, word) in m.DeviceID.iter_mut().zip(path.encode_utf16()) {
+            *field = word
+        }
+        m
+    };
+    let list = [
+        test(DISPLAY_DEVICE_STATE_FLAGS(0), r"DISPLAY#OTHER#UID1"),
+        test(DISPLAY_DEVICE_ACTIVE, r"DISPLAY#ABC0123#5&112&0&UID777"),
+    ];
+    let targets = list.iter().filter_map(active).collect::<Vec<_>>();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].id, expected);
+}
+
+#[test]
+fn topology_does_not_duplicate_a_moved_monitor() {
+    let previous = Screen {
+        id: r"DISPLAY\ABC\UID3".into(),
+        source: r"\\.\DISPLAY1".into(),
+        serial: Some("Unique".into()),
+        ..Default::default()
+    };
+    let moved = Screen {
+        source: r"\\.\DISPLAY4".into(),
+        ..previous.clone()
+    };
+    let all = merge(vec![previous], vec![moved]);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].source, r"\\.\DISPLAY4");
+    assert_eq!(all[0].key(&all), "ddc:ABC:Unique");
 }

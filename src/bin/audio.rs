@@ -1,9 +1,15 @@
 #[path = "audio/dsp.rs"]
 mod dsp;
-#[path = "audio/hardware.rs"]
-mod hardware;
+#[path = "audio/identity.rs"]
+mod identity;
+#[path = "audio/policy.rs"]
+mod policy;
+#[path = "audio/router.rs"]
+mod router;
 #[path = "audio/stream.rs"]
 mod stream;
+#[path = "audio/virtualbus/mod.rs"]
+mod virtualbus;
 use hub::core::*;
 use windows::{
     core::{Interface, PWSTR},
@@ -19,7 +25,7 @@ unsafe fn owned(p: PWSTR) -> String {
     CoTaskMemFree(Some(p.0.cast()));
     name
 }
-unsafe fn process_name(pid: u32) -> String {
+unsafe fn process_path(pid: u32) -> Option<String> {
     use windows::Win32::System::Threading::*;
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
@@ -28,14 +34,31 @@ unsafe fn process_name(pid: u32) -> String {
             QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
         let _ = CloseHandle(h);
         if res.is_ok() {
-            return String::from_utf16_lossy(&buf[..len as usize])
-                .rsplit('\\')
-                .next()
-                .unwrap_or_default()
-                .into();
+            return Some(String::from_utf16_lossy(&buf[..len as usize]));
         }
     }
-    format!("PID {pid}")
+    None
+}
+unsafe fn process_name(pid: u32) -> String {
+    process_path(pid)
+        .and_then(|path| path.rsplit('\\').next().map(str::to_owned))
+        .unwrap_or_else(|| format!("PID {pid}"))
+}
+unsafe fn our_stream(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    if pid == 0 {
+        return false;
+    }
+    static SELF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let path = SELF.get_or_init(|| {
+        std::env::current_exe()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+    !path.is_empty() && process_path(pid).is_some_and(|p| path.eq_ignore_ascii_case(&p))
 }
 use std::{
     collections::{HashMap, HashSet},
@@ -43,14 +66,6 @@ use std::{
     time::Duration,
 };
 use windows::core::Result as Win;
-unsafe fn friendly(d: &IMMDevice) -> Win<String> {
-    let mut prop = d
-        .OpenPropertyStore(STGM_READ)?
-        .GetValue(&PKEY_Device_FriendlyName)?;
-    let value = PropVariantToStringAlloc(&prop);
-    PropVariantClear(&mut prop)?;
-    Ok(owned(value?))
-}
 fn pct(v: f32) -> i32 {
     (v * 100.).round() as i32
 }
@@ -66,9 +81,10 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
         let all = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..all.GetCount()? {
             let Ok(d) = all.Item(i) else { continue };
-            let id = owned(d.GetId()?);
+            let Ok(raw_id) = d.GetId() else { continue };
+            let id = owned(raw_id);
             let key = format!("{prefix}:{id}");
-            let name = friendly(&d).unwrap_or_else(|_| format!("{label} {}", i + 1));
+            let name = identity::label(e, &d).unwrap_or_else(|_| format!("{label} {}", i + 1));
             let title = format!(
                 "{} · {name}",
                 if id == default {
@@ -77,28 +93,31 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
                     label.into()
                 }
             );
-            let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
-                rows.push(Item(key, title, -1, false));
-                continue;
-            };
-            if r.key == key {
-                match r.action.as_str() {
-                    "mute" => v.SetMute(!v.GetMute()?.as_bool(), null())?,
-                    "set" => v.SetMasterVolumeLevelScalar(gain, null())?,
-                    _ => {}
+            let (level, muted) = if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            {
+                if r.key == key {
+                    match r.action.as_str() {
+                        "mute" => v.SetMute(!v.GetMute()?.as_bool(), null())?,
+                        "set" => v.SetMasterVolumeLevelScalar(gain, null())?,
+                        _ => {}
+                    }
                 }
-            }
-            rows.push(Item(
-                key,
-                title,
-                pct(v.GetMasterVolumeLevelScalar()?),
-                v.GetMute()?.as_bool(),
-            ));
+                (
+                    v.GetMasterVolumeLevelScalar().map_or(-1, pct),
+                    v.GetMute().is_ok_and(|v| v.as_bool()),
+                )
+            } else {
+                (-1, false)
+            };
+            rows.push(Item(key, title, level, muted));
             if flow == eCapture {
                 continue;
             }
             let Ok(sessions) = sessions(&d) else { continue };
             for (key, vol, _, pid) in sessions {
+                if our_stream(pid) {
+                    continue;
+                }
                 if r.key == key {
                     match r.action.as_str() {
                         "mute" => vol.SetMute(!vol.GetMute()?.as_bool(), null())?,
@@ -111,18 +130,25 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
                 } else {
                     process_name(pid)
                 };
-                rows.push(Item(
-                    key,
-                    format!("{app}\n{name}"),
-                    pct(vol.GetMasterVolume()?),
-                    vol.GetMute()?.as_bool(),
-                ));
+                if let (Ok(level), Ok(mute)) = (vol.GetMasterVolume(), vol.GetMute()) {
+                    rows.push(Item(
+                        key,
+                        format!("{app}\n{name}"),
+                        pct(level),
+                        mute.as_bool(),
+                    ));
+                }
             }
         }
     }
     Ok(rows)
 }
-type Session = (String, ISimpleAudioVolume, IAudioMeterInformation, u32);
+type Session = (
+    String,
+    ISimpleAudioVolume,
+    Option<IAudioMeterInformation>,
+    u32,
+);
 unsafe fn sessions(d: &IMMDevice) -> Win<Vec<Session>> {
     let mgr: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
     let all = mgr.GetSessionEnumerator()?;
@@ -132,13 +158,16 @@ unsafe fn sessions(d: &IMMDevice) -> Win<Vec<Session>> {
         let Ok(c) = s.cast::<IAudioSessionControl2>() else {
             continue;
         };
-        if let (Ok(id), Ok(v), Ok(m), Ok(pid)) = (
-            c.GetSessionInstanceIdentifier(),
+        if c.GetState().is_ok_and(|s| s == AudioSessionStateExpired) {
+            continue;
+        }
+        if let (Ok(id), Ok(v), m, Ok(pid)) = (
+            c.GetSessionInstanceIdentifier().map(|id| owned(id)),
             c.cast::<ISimpleAudioVolume>(),
-            c.cast::<IAudioMeterInformation>(),
+            c.cast::<IAudioMeterInformation>().ok(),
             c.GetProcessId(),
         ) {
-            list.push((format!("app:{}", owned(id)), v, m, pid))
+            list.push((format!("app:{id}|{pid}"), v, m, pid))
         }
     }
     Ok(list)
@@ -219,8 +248,11 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
                     peak: 0.,
                 });
                 let Ok(list) = sessions(&d) else { continue };
-                for (key, vol, meter, _) in list {
-                    if manual.contains(&key) {
+                for (key, vol, meter, pid) in list {
+                    // A missing meter only disables automatic limiting.
+                    // Such sessions are still adjustable in the mixer.
+                    let Some(meter) = meter else { continue };
+                    if manual.contains(&key) || our_stream(pid) {
                         continue;
                     }
                     let Ok(base) = vol.GetMasterVolume() else {
@@ -276,9 +308,6 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
 }
 unsafe fn run(r: Request) -> Win<Vec<Item>> {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-    if r.action.starts_with("hw:") {
-        return hardware::probe(&e, &r);
-    }
     if r.action == "guard" {
         guard(&e, r.value.clamp(5, 100) as f32 / 100.)?;
         Ok(vec![])
@@ -289,7 +318,81 @@ unsafe fn run(r: Request) -> Win<Vec<Item>> {
         enumerate(&e, &r)
     }
 }
+fn listen(
+    input: impl std::io::BufRead,
+    mut output: impl std::io::Write,
+    run: impl Fn(Request) -> Output,
+) -> std::io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        let result = serde_json::from_str::<Request>(&line)
+            .map_err(|e| e.to_string())
+            .and_then(|r| {
+                if matches!(r.action.as_str(), "" | "set" | "prefer" | "mute") {
+                    run(r)
+                } else {
+                    Err("Нет такой команды".to_owned())
+                }
+            });
+        serde_json::to_writer(&mut output, &result)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    Ok(())
+}
+#[test]
+fn endpoint_control_frames_stay_synchronized() {
+    let mut input = b"bad\n".to_vec();
+    for action in ["mute", "guard", "set", ""] {
+        let r = Request {
+            key: "Сеанс\nтест".into(),
+            action: action.into(),
+            value: 55,
+        };
+        serde_json::to_writer(&mut input, &r).unwrap();
+        input.push(b'\n');
+    }
+    let mut output = Vec::new();
+    listen(&input[..], &mut output, |r| {
+        Ok(vec![Item(r.key, r.action, r.value, false)])
+    })
+    .unwrap();
+    let data = String::from_utf8(output).unwrap();
+    let replies = data
+        .lines()
+        .map(|s| serde_json::from_str::<Output>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 5);
+    assert!(replies[0].is_err() && replies[2].is_err());
+    assert_eq!(replies[1].as_ref().unwrap()[0].1, "mute");
+    assert_eq!(replies[3].as_ref().unwrap()[0].0, "Сеанс\nтест");
+    assert!(replies[4].is_ok());
+}
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--listen") => unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                std::process::exit(2);
+            }
+            let result = listen(std::io::stdin().lock(), std::io::stdout().lock(), |r| {
+                run(r).map_err(|e| e.to_string())
+            });
+            CoUninitialize();
+            if let Err(e) = result {
+                eprintln!("Опрос звука: {e}");
+            }
+            return;
+        },
+        Some("--probe-virtual-audio") => std::process::exit(virtualbus::install::main(false)),
+        Some("--install-virtual-audio") => std::process::exit(virtualbus::install::main(true)),
+        _ => {}
+    }
+    if std::env::args().nth(1).as_deref() == Some("router") {
+        unsafe {
+            router::main();
+        }
+        return;
+    }
     let voice = std::env::args().nth(1).as_deref() == Some("voice");
     if voice || std::env::args().nth(1).as_deref() == Some("stream") {
         stream::main(&std::env::args().nth(2).unwrap_or_default(), voice);

@@ -6,7 +6,7 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 const MAX: u64 = 32 * 1024 * 1024;
@@ -17,6 +17,13 @@ pub fn size(id: &str) -> String {
         .find(|x| x.0 == id)
         .and_then(|(_, n)| n.parse::<u64>().ok())
         .unwrap_or_default();
+    let bytes = bytes
+        + match id {
+            "pets" => 62_243_681 + 59_118_123,
+            "timer" => 298_223,
+            "desktop" => 4_145_664,
+            _ => 0,
+        };
     if bytes >= 1048576 {
         format!("{:.2} МиБ", bytes as f32 / 1048576.)
     } else {
@@ -132,6 +139,48 @@ pub fn install(id: &str) -> Result<(), String> {
     }
     result
 }
+/// The catalog also downloads a portable program's pinned payload. Migration
+/// only installs the launcher so a network outage cannot block sTools startup.
+pub fn install_from_catalog(id: &str) -> Result<(), String> {
+    let was_installed = installed(id);
+    install(id)?;
+    if let Err(e) = preload(id) {
+        // A launcher without its requested payload is not a successful first
+        // install. Keep pre-existing launchers and all user configuration.
+        if !was_installed && verify(&module(id), id).is_ok() {
+            if let Err(why) = fs::remove_file(module(id)) {
+                return Err(format!("{e}. Не удалось удалить неполный пакет: {why}"));
+            }
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+fn preload(id: &str) -> Result<(), String> {
+    if matches!(id, "pets" | "timer" | "desktop") {
+        let result = command(id)?
+            .arg(std::process::id().to_string())
+            .arg("--download")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            let detail = String::from_utf8_lossy(&result.stderr)
+                .trim()
+                .chars()
+                .take(200)
+                .collect::<String>();
+            return Err(if detail.is_empty() {
+                format!("Не удалось получить файлы {id}")
+            } else {
+                detail
+            });
+        }
+    }
+    Ok(())
+}
 pub fn command(id: &str) -> Result<Command, String> {
     let path = module(id);
     verify(&path, id)?;
@@ -139,35 +188,22 @@ pub fn command(id: &str) -> Result<Command, String> {
     cmd.creation_flags(0x08000000).current_dir(root());
     Ok(cmd)
 }
-pub fn query(id: &str, r: Request) -> Output {
-    let mut c = command(id)?
-        .arg(serde_json::to_string(&r).unwrap())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let stream = c.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut b = vec![];
-        stream.take(1 << 20).read_to_end(&mut b).map(|_| b)
-    });
-    let start = Instant::now();
-    while c.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if start.elapsed() > Duration::from_secs(8) {
-            let _ = c.kill();
-            let _ = c.wait();
-            return Err("Устройство не ответило за 8 с. Опрос остановлен.".into());
-        }
-        std::thread::sleep(Duration::from_millis(30))
-    }
-    let b = reader
-        .join()
-        .map_err(|_| "Ошибка чтения")?
-        .map_err(|e| e.to_string())?;
-    serde_json::from_slice::<Output>(&b).map_err(|_| format!("{id} · нет ответа модуля"))?
-}
-pub fn start(id: &str, dark: bool, limit: i32, audio: bool, keys: &str) -> Result<Child, String> {
+pub fn start(
+    id: &str,
+    dark: bool,
+    limit: i32,
+    audio: bool,
+    keys: &str,
+    replace_shell: bool,
+) -> Result<Child, String> {
     let mut cmd = command(id)?;
     cmd.env("STOOLS_KEYS", keys);
+    if id == "desktop" {
+        cmd.env(
+            "STOOLS_SMOOTH_MODE",
+            if replace_shell { "full" } else { "try" },
+        );
+    }
     if id == "audio" {
         cmd.arg(
             serde_json::to_string(&Request {
@@ -206,6 +242,10 @@ pub fn exit_reason(id: &str, status: std::process::ExitStatus) -> String {
             .find(|line| !line.trim().is_empty())
             .map(|line| line.chars().take(240).collect::<String>())
     });
+    if status.success() {
+        let name = CATALOG.iter().find(|m| m.0 == id).map_or(id, |m| m.1);
+        return format!("{name} · выключено");
+    }
     let code = status.code().unwrap_or(-1) as u32;
     if let Some(details) = details {
         return format!("{id} · {details}");
@@ -218,11 +258,14 @@ pub fn exit_reason(id: &str, status: std::process::ExitStatus) -> String {
     }
 }
 pub fn show(pid: u32) -> Result<(), String> {
+    signal(pid, "open")
+}
+pub fn signal(pid: u32, kind: &str) -> Result<(), String> {
     use windows::{
         core::HSTRING,
         Win32::{Foundation::CloseHandle, System::Threading::*},
     };
-    let name = HSTRING::from(format!(r"Local\Orbit03-open-{pid}"));
+    let name = HSTRING::from(format!(r"Local\Orbit03-{kind}-{pid}"));
     unsafe {
         let event = OpenEventW(EVENT_MODIFY_STATE, false, &name).map_err(|e| e.to_string())?;
         let result = SetEvent(event).map_err(|e| e.to_string());
@@ -232,7 +275,7 @@ pub fn show(pid: u32) -> Result<(), String> {
 }
 pub fn stop(mut c: Child) {
     let mut needs_event = c.stdin.take().is_none();
-    for attempt in 0..100 {
+    for attempt in 0..500 {
         if let Ok(Some(_)) = c.try_wait() {
             return;
         }

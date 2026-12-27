@@ -3,17 +3,55 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Diagnostics;
 using System.Threading;
 
-// Direct3D 11 hardware or Windows WARP. Each instance has one private immediate context,
+// Direct3D 11 hardware. Each instance has one private immediate context,
 // used serially by the preview worker. No camera access or persistent storage here.
 sealed class GpuEnhance : IDisposable
 {
     // GDI+ BGRA bytes stay in their original order through the RGBA texture.
     const string Code = @"
 Texture2D<float4> video : register(t0);
+Texture2D<float> matte : register(t1);
+Texture2D<float4> background : register(t2);
+Texture2D<float4> history : register(t3);
+SamplerState edgeClamp : register(s0);
 RWTexture2D<unorm float4> result : register(u0);
+RWTexture2D<unorm float4> accumulated : register(u1);
+cbuffer Settings : register(b0)
+{
+    float4 levels;
+    float4 detail;
+    float4 stages;
+    float4 neutral;
+    float4 motion;
+    float4 flags;
+};
+float luminance(float3 c)
+{
+    return dot(c,float3(.07421875,.71484375,.2109375));
+}
+float3 tone(float3 c)
+{
+    if(stages.x<.5) return c;
+    float y=luminance(c);
+    float light=levels.x*y/(1.0+(levels.x-1.0)*y);
+    light+=2.0*light*(1.0-light)*lerp(detail.x,detail.y,y);
+    float adjusted=(light-.5)*levels.y+.5;
+    float high=max(adjusted-.76,0);
+    if(neutral.w>.5)adjusted+=high/(1+.65*high)-high;
+    float sat=levels.y*levels.z;
+    // Values are stored in B,G,R order, matching the DirectShow bitmap.
+    float skin=0;
+    if(flags.x>.5)
+    {
+        float warmth=c.z-c.x+y*(neutral.z-neutral.x);
+        skin=saturate((c.z-c.y)*85-1)*saturate((c.y-c.x)*85+1)*
+             saturate((warmth-.045)*28)*saturate((.67-warmth)*16)*saturate(c.x*32);
+    }
+    sat=lerp(sat,min(sat,1.05),skin);
+    return adjusted+(c-y)*sat+y*neutral.xyz*(1.0-.685*skin)+light*levels.w*float3(-1,0,1);
+}
 [numthreads(16,16,1)]
 void Enhance(uint3 id : SV_DispatchThreadID)
 {
@@ -21,34 +59,101 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     video.GetDimensions(width,height);
     if(id.x >= width || id.y >= height) return;
     int2 at = int2(id.xy);
-    float3 c = video.Load(int3(at,0)).rgb;
-    float3 sum = c * 2.0;
-    float3 mean = 0.0;
-    float weights = 2.0;
-    for(int j=-1;j<=1;j++)
-    for(int i=-1;i<=1;i++)
+    float2 dim = float2(width,height);
+    float2 uv = (float2(at)+.5)/dim;
+    float3 c=video.Load(int3(at,0)).rgb;
+    if(stages.w>0)
     {
-        int2 p = clamp(at+int2(i,j), int2(0,0), int2(width-1,height-1));
-        float3 v = video.Load(int3(p,0)).rgb;
-        float3 delta = v-c;
-        float w = 1.0 / (1.0 + 100.0*dot(delta,delta));
-        sum += w*v;
-        weights += w;
-        mean += v;
+        if(motion.x>.5)
+        {
+            float3 before=history.Load(int3(at,0)).rgb;
+            float3 delta=abs(before-c);
+            float diff=max(max(delta.x,delta.y),delta.z);
+            float t=saturate(2.0*diff/motion.y-1.0);
+            c=lerp(c,before,stages.w*(1.0-t*t*(3.0-2.0*t)));
+        }
+        // Never feed user effects, blur or a composited background into
+        // subsequent frames. Stationary areas retain only sensor history.
+        accumulated[id.xy]=float4(c,1);
     }
-    float3 clean = sum/weights;
-    float3 edge = clamp(clean-mean/9.0,-0.1,0.1);
-    // BGRA luminance, shadow recovery with protected highlights and vibrance.
-    float y = dot(clean,float3(.0722,.7152,.2126));
-    float3 lit = clean + .38 * clean * (1-clean) * (1-y);
-    float3 chroma = clean - y;
-    float vibrance = .18 * (1-saturate(length(chroma)*2));
-    result[id.xy] = float4(saturate((lit-.5)*1.06 + .5 + vibrance*chroma + .55*edge),1);
+    float edge=0;
+    if(stages.x>.5 && motion.w<1.5 && (detail.z>0 || detail.w>0))
+    {
+        float3 sum=c*2.0;
+        float3 mean=0.0;
+        float weights=2.0;
+        float total=0.0;
+        float highest=0.0;
+        float luma=luminance(c);
+        for(int j=-1;j<=1;j++)
+        for(int i=-1;i<=1;i++)
+        {
+            if(motion.w>.5 && i!=0 && j!=0)continue;
+            int2 p=clamp(at+int2(i,j),int2(0,0),int2(width-1,height-1));
+            float3 v=video.Load(int3(p,0)).rgb;
+            float3 delta=v-c;
+            float w=1.0/(1.0+120.0*dot(delta,delta));
+            sum+=w*v;
+            weights+=w;
+            mean+=v;
+            total+=1;
+            highest=max(highest,abs(luminance(v)-luma));
+        }
+        // Keep the temporal result on textured but stationary areas.
+        c=lerp(c,sum/weights,detail.z*(1.0-.7*stages.w));
+        float d=luminance(c-mean/total);
+        float support=saturate((.20-highest)*10.0);
+        float amount=max(abs(d)-motion.z,0.0)*1.3;
+        edge=clamp(amount*support*detail.w,0.0,.0353)*(d<0?-1.0:1.0);
+    }
+    float3 rgb=saturate(tone(c)+edge);
+    float alpha = 1;
+    if(stages.y>.5)
+    {
+        float a = matte.SampleLevel(edgeClamp,uv,0);
+        if(stages.y<1.5)
+        {
+            alpha = a;
+            if(a<.5/255.0) rgb = 0;
+        }
+        else if(a<1)
+        {
+            float3 bg;
+            if(stages.y>2.5) bg = background.Load(int3(at,0)).rgb;
+            else
+            {
+                // Trilinear downsampling uses the hardware mip chain.
+                // Four offsets soften transitions at large blur radii.
+                float2 d = stages.z/dim*.48;
+                float lod = log2(stages.z);
+                bg = video.SampleLevel(edgeClamp,uv+d,lod).rgb;
+                bg += video.SampleLevel(edgeClamp,uv-d,lod).rgb;
+                bg += video.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod).rgb;
+                bg += video.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod).rgb;
+                bg = saturate(tone(bg*.25));
+            }
+            rgb = lerp(bg,rgb,a);
+        }
+    }
+    result[id.xy] = float4(rgb,alpha);
 }";
+    [StructLayout(LayoutKind.Sequential)]
+    struct Uniforms
+    {
+        public int bytes, usage, bind, cpu, misc, stride;
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct Texture
     {
         public int width, height, levels, array, format, samples, quality, usage, bind, cpu, misc;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Sampling
+    {
+        public int filter,u,v,w;
+        public float bias;
+        public int anisotropy,comparison;
+        public float r,g,b,a,min,max;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct MapInfo
@@ -69,6 +174,10 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     delegate IntPtr BlobPtr(IntPtr blob);
     delegate UIntPtr BlobLength(IntPtr blob);
     delegate int MakeShader(IntPtr self, IntPtr code, UIntPtr length, IntPtr linkage, out IntPtr shader);
+    delegate int MakeSampler(IntPtr self,ref Sampling desc,out IntPtr sampler);
+    delegate void GenerateMips(IntPtr self,IntPtr resource);
+    delegate int MakeBuffer(IntPtr self,ref Uniforms desc,IntPtr data,out IntPtr buffer);
+    delegate int Enqueue(IntPtr self,IntPtr signal);
     delegate int MakeTexture(IntPtr self, ref Texture desc, IntPtr data, out IntPtr texture);
     delegate int MakeView(IntPtr self, IntPtr resource, IntPtr desc, out IntPtr view);
     delegate void SetShader(IntPtr self, IntPtr shader, IntPtr classes, int count);
@@ -81,7 +190,19 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     delegate void Unmap(IntPtr self, IntPtr texture, int subresource);
     delegate void Clear(IntPtr self);
 
-    IntPtr device, context, shader, input, output, stage, srv, uav;
+    IntPtr device, context, shader, input, output, stage, srv, uav, constants, dxgi;
+    IntPtr sampler,mask,maskView,photo,photoView;
+    readonly IntPtr[] history=new IntPtr[2],historyIn=new IntPtr[2],historyOut=new IntPtr[2];
+    int matteSize,read;
+    bool valid;
+    SetResources setResource;
+    SetOutputs setOutput;
+    string photoPath;
+    PersonMask lastMask;
+    Backdrop kind;
+    GenerateMips generate;
+    readonly AutoResetEvent done = new AutoResetEvent(false);
+    Enqueue enqueue;
     int width, height;
     Upload upload;
     Dispatch dispatch;
@@ -101,7 +222,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Marshal.Release(p);
         p = IntPtr.Zero;
     }
-    internal GpuEnhance(bool cpu = false)
+    internal GpuEnhance()
     {
         if (Environment.OSVersion.Platform != PlatformID.Win32NT)
             throw new PlatformNotSupportedException("Нужны Windows и Direct3D 11.");
@@ -109,7 +230,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         try
         {
             int feature;
-            Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, cpu ? 5 : 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device,
+            Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device,
                                                           out feature, out context));
             if (feature < 0xb000)
                 throw new NotSupportedException("Требуется Direct3D 11, уровень 11.0.");
@@ -121,6 +242,17 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             Marshal.ThrowExceptionForHR(hr);
             Marshal.ThrowExceptionForHR(Method<MakeShader>(device, 18)(
                 device, Method<BlobPtr>(code, 3)(code), Method<BlobLength>(code, 4)(code), IntPtr.Zero, out shader));
+            var iid=new Guid("05008617-fbfd-4051-a790-144884b4f6a9"); // IDXGIDevice2
+            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(device,ref iid,out dxgi));
+            enqueue=Method<Enqueue>(dxgi,16);
+            // D3D11_FILTER_MIN_MAG_MIP_LINEAR with clamp at all edges.
+            var options=new Sampling{filter=0x15,u=3,v=3,w=3,anisotropy=1,comparison=1,max=32};
+            Marshal.ThrowExceptionForHR(Method<MakeSampler>(device,23)(device,ref options,out sampler));
+            generate=Method<GenerateMips>(context,54);
+            setResource=Method<SetResources>(context,67);
+            setOutput=Method<SetOutputs>(context,68);
+            var uniformDesc=new Uniforms{bytes=96,bind=4};
+            Marshal.ThrowExceptionForHR(Method<MakeBuffer>(device,3)(device,ref uniformDesc,IntPtr.Zero,out constants));
             upload = Method<Upload>(context, 48);
             dispatch = Method<Dispatch>(context, 41);
             transfer = Method<Transfer>(context, 47);
@@ -138,17 +270,24 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             Release(ref code);
         }
     }
-    void Allocate(int w, int h)
+    void Allocate(int w,int h,Backdrop mode,int side)
     {
-        if (width == w && height == h)
+        if (width==w && height==h && mode==kind && matteSize==side)
             return;
         if (w < 1 || h < 1 || (long)w * h > 9000000)
             throw new NotSupportedException("Для фильтра требуется кадр до 9 Мп.");
         FreeFrames();
         var desc = new Texture { width = w, height = h, levels = 1, array = 1, format = 28, samples = 1, bind = 8 };
         var create = Method<MakeTexture>(device, 5);
+        kind=mode;matteSize=side;
+        if(mode==Backdrop.Blur)
+        {
+            desc.levels=0;
+            desc.bind=8|32; // SRV | RENDER_TARGET for GenerateMips
+            desc.misc=1;
+        }
         Marshal.ThrowExceptionForHR(create(device, ref desc, IntPtr.Zero, out input));
-        desc.bind = 128;
+        desc.bind=128;desc.levels=1;desc.misc=0;
         Marshal.ThrowExceptionForHR(create(device, ref desc, IntPtr.Zero, out output));
         desc.bind = 0;
         desc.usage = 3;
@@ -157,42 +296,146 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Marshal.ThrowExceptionForHR(Method<MakeView>(device, 7)(device, input, IntPtr.Zero, out srv));
         Marshal.ThrowExceptionForHR(Method<MakeView>(device, 8)(device, output, IntPtr.Zero, out uav));
         Method<SetShader>(context, 69)(context, shader, IntPtr.Zero, 0);
-        Method<SetResources>(context, 67)(context, 0, 1, ref srv);
+        Method<SetResources>(context, 71)(context,0,1,ref constants);
+        Method<SetResources>(context,70)(context,0,1,ref sampler);
+        var bind=Method<SetResources>(context,67);
+        bind(context,0,1,ref srv);
+        if(mode!=Backdrop.Off)
+        {
+            var matte=new Texture{width=side,height=side,levels=1,array=1,format=61,samples=1,bind=8};
+            Marshal.ThrowExceptionForHR(create(device,ref matte,IntPtr.Zero,out mask));
+            var view=Method<MakeView>(device,7);
+            Marshal.ThrowExceptionForHR(view(device,mask,IntPtr.Zero,out maskView));
+            bind(context,1,1,ref maskView);
+            if(mode==Backdrop.Picture)
+            {
+                desc.bind=8;desc.usage=0;desc.cpu=0;
+                Marshal.ThrowExceptionForHR(create(device,ref desc,IntPtr.Zero,out photo));
+                Marshal.ThrowExceptionForHR(view(device,photo,IntPtr.Zero,out photoView));
+                bind(context,2,1,ref photoView);
+            }
+        }
         Method<SetOutputs>(context, 68)(context, 0, 1, ref uav, IntPtr.Zero);
         width = w;
         height = h;
     }
-    internal void Apply(Bitmap image)
+    void Scene(PersonMask matte,string file)
     {
+        if(kind==Backdrop.Off)return;
+        if(matte==null || matte.Matte.Length!=matteSize*matteSize)
+            throw new InvalidOperationException("Маска фона недоступна.");
+        if(matte!=lastMask)
+        {
+            var data=GCHandle.Alloc(matte.Matte,GCHandleType.Pinned);
+            try{upload(context,mask,0,IntPtr.Zero,data.AddrOfPinnedObject(),matteSize,0);}
+            finally{data.Free();}
+            lastMask=matte;
+        }
+        if(kind==Backdrop.Picture && (photoPath==null || photoPath!=file))
+        {
+            using(var picture=BackdropMixer.Load(file,width,height))
+            {
+                var pixels=Pixels.Lock(picture,ImageLockMode.ReadOnly);
+                try{upload(context,photo,0,IntPtr.Zero,pixels.Scan0,pixels.Stride,0);}
+                finally{picture.UnlockBits(pixels);}
+            }
+            photoPath=file;
+        }
+    }
+    void PrepareHistory()
+    {
+        if(history[0]==IntPtr.Zero)
+        {
+            var desc=new Texture{width=width,height=height,levels=1,array=1,format=28,samples=1,bind=8|128};
+            for(int i=0;i<2;i++)
+            {
+                Marshal.ThrowExceptionForHR(Method<MakeTexture>(device,5)(device,ref desc,IntPtr.Zero,out history[i]));
+                Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,history[i],IntPtr.Zero,out historyIn[i]));
+                Marshal.ThrowExceptionForHR(Method<MakeView>(device,8)(device,history[i],IntPtr.Zero,out historyOut[i]));
+            }
+        }
+        setResource(context,3,1,ref historyIn[read]);
+        setOutput(context,1,1,ref historyOut[1-read],IntPtr.Zero);
+    }
+    void FinishHistory()
+    {
+        // Explicitly remove both bindings before swapping read and write.
+        IntPtr none=IntPtr.Zero;
+        setResource(context,3,1,ref none);
+        setOutput(context,1,1,ref none,IntPtr.Zero);
+        valid=true;read=1-read;
+    }
+    void FreeHistory()
+    {
+        for(int i=0;i<2;i++)
+        {
+            Release(ref historyIn[i]);Release(ref historyOut[i]);Release(ref history[i]);
+        }
+        read=0;valid=false;
+    }
+    internal void Apply(Bitmap image,Adjustment settings,int compensation,Backdrop mode,PersonMask matte,string file,int blur)
+    {
+        Apply(image,settings,new FrameTone{Compensation=compensation},mode,matte,file,blur);
+    }
+    internal void Apply(Bitmap image,Adjustment settings,FrameTone tone,Backdrop mode,PersonMask matte,string file,int blur)
+    {
+        int compensation=tone.Compensation;
         if (context == IntPtr.Zero)
             throw new ObjectDisposedException("GPU");
-        Allocate(image.Width, image.Height);
-        var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadWrite,
-                                  PixelFormat.Format32bppArgb);
+        Allocate(image.Width,image.Height,mode,mode==Backdrop.Off || matte==null?0:matte.Side);
+        Scene(matte,file);
+        bool temporal=settings!=null && settings.Temporal>0;
+        if(!temporal && valid)FreeHistory();
+        float[] parameters=new float[24];
+        if(settings!=null)
+        {
+            settings.Parameters(compensation).CopyTo(parameters,0);
+            parameters[8]=1;
+            parameters[11]=settings.Temporal*.00859375f;
+            parameters[12]=tone.Blue/256f;parameters[13]=tone.Green/256f;parameters[14]=tone.Red/256f;
+            parameters[15]=settings.Protect?1:0;
+            parameters[16]=valid && !tone.Reset?1:0;
+            parameters[17]=tone.MotionLimit/255f;
+            parameters[18]=tone.DetailFloor/255f;
+            parameters[19]=tone.Quality;
+            parameters[20]=settings.ProtectSkin?1:0;
+        }
+        parameters[9]=(int)mode;
+        parameters[10]=Math.Max(2,Math.Min(96,blur*height/2200f));
+        var values=GCHandle.Alloc(parameters,GCHandleType.Pinned);
+        try { upload(context,constants,0,IntPtr.Zero,values.AddrOfPinnedObject(),0,0); }
+        finally { values.Free(); }
+        var bits = Pixels.Lock(image,ImageLockMode.ReadWrite);
         try
         {
             if (bits.Stride < width * 4)
                 throw new NotSupportedException("Неподдерживаемая развёртка кадра.");
             upload(context, input, 0, IntPtr.Zero, bits.Scan0, bits.Stride, 0);
+            if(mode==Backdrop.Blur)generate(context,srv);
+            if(temporal)PrepareHistory();
             dispatch(context, (width + 15) / 16, (height + 15) / 16, 1);
+            if(temporal)FinishHistory();
             transfer(context, stage, output);
-            var time = Stopwatch.StartNew();
-            MapInfo view;
-            while (true)
+            // Signal as soon as the staging copy finishes. Sleeping one Windows
+            // timer tick for every readback used to cost up to 15.6 ms per frame.
+            // Some compatibility drivers expose IDXGIDevice2 but return
+            // E_NOTIMPL for EnqueueSetEvent. A blocking staging Map on this
+            // dedicated worker is the standard D3D11 synchronization path.
+            if(enqueue!=null)
             {
-                int hr = map(context, stage, 0, 1, 0x100000, out view);
-                if (hr != unchecked((int)0x887A000A))
+                int hr=enqueue(dxgi,done.SafeWaitHandle.DangerousGetHandle());
+                if(hr==unchecked((int)0x80004001))enqueue=null;
+                else
                 {
                     Marshal.ThrowExceptionForHR(hr);
-                    break;
+                    if(!done.WaitOne(350))throw new TimeoutException("Видеокарта не ответила за 350 мс.");
                 }
-                if (time.ElapsedMilliseconds >= 350)
-                    throw new TimeoutException("Видеокарта не ответила за 350 мс.");
-                Thread.Sleep(1);
             }
+            MapInfo view;
+            Marshal.ThrowExceptionForHR(map(context,stage,0,1,enqueue==null?0:0x100000,out view));
             try
             {
-                if (view.pointer == IntPtr.Zero || view.pitch < width * 4)
+                if (view.pointer == IntPtr.Zero || view.pitch < width * 4 || (long)view.pitch*height>Int32.MaxValue)
                     throw new InvalidOperationException("Пустой ответ GPU.");
                 for (int y = 0; y < height; y++)
                     Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), IntPtr.Add(view.pointer, y * view.pitch),
@@ -212,6 +455,10 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     {
         if (context != IntPtr.Zero)
             Method<Clear>(context, 110)(context);
+        FreeHistory();
+        lastMask=null;photoPath=null;
+        Release(ref maskView);Release(ref mask);
+        Release(ref photoView);Release(ref photo);
         Release(ref srv);
         Release(ref uav);
         Release(ref input);
@@ -222,8 +469,12 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     public void Dispose()
     {
         FreeFrames();
+        Release(ref sampler);
+        Release(ref dxgi);
+        Release(ref constants);
         Release(ref shader);
         Release(ref context);
         Release(ref device);
+        done.Dispose();
     }
 }

@@ -27,10 +27,14 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         });
         return LRESULT(0);
     }
-    if msg == WM_HOTKEY && wp.0 == 1 {
+    if msg == WM_HOTKEY && (1..=4).contains(&wp.0) {
         ROOT.with(|r| {
             if let Some(ui) = r.borrow().as_ref().and_then(|v| v.upgrade()) {
-                ui.invoke_action("guard".into(), "".into(), 0);
+                if wp.0 == 1 {
+                    ui.invoke_action("guard".into(), "".into(), 0);
+                } else {
+                    ui.invoke_action("route-cycle".into(), "".into(), wp.0 as i32 - 2);
+                }
             }
         });
         return LRESULT(0);
@@ -265,14 +269,17 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
     }
 }
 
-pub fn audio_hotkey(binding: Option<crate::shortcuts::Binding>) -> windows::core::Result<()> {
+pub fn audio_hotkey(
+    id: i32,
+    binding: Option<crate::shortcuts::Binding>,
+) -> windows::core::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
         let h = FindWindowW(w!("sTools_Tray_v031"), None)?;
         if let Some((m, k)) = binding {
-            RegisterHotKey(Some(h), 1, HOT_KEY_MODIFIERS(m) | MOD_NOREPEAT, k)
+            RegisterHotKey(Some(h), id, HOT_KEY_MODIFIERS(m) | MOD_NOREPEAT, k)
         } else {
-            UnregisterHotKey(Some(h), 1)
+            UnregisterHotKey(Some(h), id)
         }
     }
 }

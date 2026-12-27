@@ -33,12 +33,13 @@ class Tool : Orbit
     {
         double zoom = 1;
         Point position, anchor;
+        internal bool CanPan { get { return zoom > 1; } }
         internal Viewer()
         {
             Dock = DockStyle.Fill;
             DoubleBuffered = true;
             MouseWheel += (s,e) => Zoom(e.Delta > 0 ? 1.25 : .8);
-            MouseDoubleClick += delegate { Zoom(0); };
+            MouseDoubleClick += (s,e) => { if (e.Button==MouseButtons.Left) Zoom(0); };
             MouseDown += (s,e) => { anchor = e.Location; };
             MouseMove += (s,e) => {
                 if (zoom <= 1 || e.Button != MouseButtons.Left) return;
@@ -62,97 +63,147 @@ class Tool : Orbit
             int dx = Math.Max(0,(w-Width)/2), dy = Math.Max(0,(h-Height)/2);
             position.X = Math.Max(-dx,Math.Min(dx,position.X));
             position.Y = Math.Max(-dy,Math.Min(dy,position.Y));
-            e.Graphics.DrawImage(Image,new Rectangle((Width-w)/2+position.X,(Height-h)/2+position.Y,w,h));
+            if (w==Image.Width && h==Image.Height)
+                e.Graphics.DrawImageUnscaled(Image,(Width-w)/2+position.X,(Height-h)/2+position.Y);
+            else
+                e.Graphics.DrawImage(Image,new Rectangle((Width-w)/2+position.X,(Height-h)/2+position.Y,w,h));
         }
     }
     readonly Viewer picture = new Viewer();
-    readonly FlowLayoutPanel media = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Visible = false };
-    readonly FlowLayoutPanel zoomTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Visible = false };
-    Button pause;
-    bool paused;
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wp,IntPtr lp);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int key,ref int value,int size);
+
+    // Keep the content selectable without the native edit border, context
+    // menu, vertical scrollbar or a second window chrome.
+    sealed class DocumentText : TextBox
+    {
+        public DocumentText()
+        {
+            Dock=DockStyle.Fill;
+            Multiline=true;
+            ReadOnly=true;
+            BorderStyle=BorderStyle.None;
+            BackColor=Surface;
+            ForeColor=Ink;
+            ShortcutsEnabled=false;
+        }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            int lines=SystemInformation.MouseWheelScrollLines;
+            if(lines<0) lines=Math.Max(1,Height/Font.Height-1);
+            if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+                SendMessage(Handle,0xB6,IntPtr.Zero,(IntPtr)(-Math.Sign(e.Delta)*lines));
+            else base.OnMouseWheel(e);
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if(m.Msg!=0x7B) base.WndProc(ref m);
+        }
+    }
+    readonly DocumentText text = new DocumentText();
+    readonly Label hint = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter,
+        Padding=new Padding(28), Visible=false, UseMnemonic=false };
+    bool media, picking;
     void MediaCommand(char action)
     {
         if (decoder == null || decoder.HasExited) return;
-        decoder.StandardInput.BaseStream.WriteByte((byte)action);
-        decoder.StandardInput.BaseStream.Flush();
-        if (action == 'p')
+        try
         {
-            paused = !paused;
-            pause.Text = paused ? "Продолжить" : "Пауза";
+            decoder.StandardInput.BaseStream.WriteByte((byte)action);
+            decoder.StandardInput.BaseStream.Flush();
         }
+        catch (IOException e) { if (!decoder.HasExited) ShowMessage(e.Message); }
     }
 
-    readonly Label hint = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter,
-        Padding=new Padding(28), Visible=false };
-    Button openWith;
-    readonly TextBox text = new TextBox { Dock = DockStyle.Fill,
-                                          ReadOnly = true,
-                                          Multiline = true,
-                                          ScrollBars = ScrollBars.Vertical,
-                                          BackColor = Surface,
-                                          ForeColor = Ink,
-                                          BorderStyle = BorderStyle.None };
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int SHOpenWithDialog(IntPtr parent, ref OpenAs info);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct OpenAs { public string path, kind; public int flags; }
     Process decoder;
     int page, pages;
-    Button previous, next;
     bool held;
     int generation;
     int index;
     string[] files = {};
     object explorer;
     IntPtr origin;
-    protected override void StartModule()
+    void Dismiss()
     {
-        Padding = new Padding(16);
-        Size = new Size(720, 510);
-        KeyPreview = true;
-        Controls.Add(hint);
-        Controls.Add(text);
-        Controls.Add(picture);
-        zoomTools.Controls.Add(ButtonFor("−", () => picture.Zoom(.8)));
-        zoomTools.Controls.Add(ButtonFor("Вписать", () => picture.Zoom(0)));
-        zoomTools.Controls.Add(ButtonFor("+", () => picture.Zoom(1.25)));
-        zoomTools.Controls.Add(ButtonFor("Повернуть", delegate {
-            if (picture.Image == null) return;
-            picture.Image.RotateFlip(RotateFlipType.Rotate90FlipNone);
-            picture.Zoom(0);
-        }));
-        Controls.Add(zoomTools);
-        pause = ButtonFor("Пауза", () => MediaCommand('p'));
-        media.Controls.Add(ButtonFor("−10 с", () => MediaCommand('-')));
-        media.Controls.Add(pause);
-        media.Controls.Add(ButtonFor("+10 с", () => MediaCommand('+')));
-        media.Controls.Add(ButtonFor("Звук", () => MediaCommand('m')));
-        Controls.Add(media);
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-        bar.Controls.Add(ButtonFor("Выбрать файл", delegate {
-            using (var picker=new OpenFileDialog { Title="Быстрый просмотр", CheckFileExists=true })
+        held = true;
+        Hide();
+        if(origin!=IntPtr.Zero) SetForegroundWindow(origin);
+    }
+    void ShowMessage(string value)
+    {
+        picture.Visible=text.Visible=false;
+        hint.Text=value;
+        hint.Visible=true;
+        Padding=Padding.Empty;
+    }
+    void MoveOrDismiss(object sender,MouseEventArgs e)
+    {
+        if(e.Button==MouseButtons.Right) { Dismiss(); return; }
+        if(e.Button!=MouseButtons.Left || (sender==picture && picture.CanPan) ||
+            (sender==text && ModifierKeys!=Keys.Alt)) return;
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+        {
+            ReleaseCapture();
+            SendMessage(Handle,0x112,(IntPtr)0xF012,IntPtr.Zero);
+        }
+    }
+    void Fit(Size content)
+    {
+        var area=(origin!=IntPtr.Zero ? Screen.FromHandle(origin) : Screen.FromPoint(Cursor.Position)).WorkingArea;
+        int availableWidth=Math.Max(1,area.Width*4/5), availableHeight=Math.Max(1,area.Height*4/5);
+        var size=new Size(Math.Min(availableWidth,920),Math.Min(availableHeight,650));
+        if(!content.IsEmpty)
+        {
+            double ratio=Math.Min(availableWidth/(double)content.Width,availableHeight/(double)content.Height);
+            ratio=Math.Min(ratio, Math.Max(1,240d/Math.Max(content.Width,content.Height)));
+            size.Width=Math.Min(availableWidth,Math.Max(64,(int)Math.Round(content.Width*ratio)));
+            size.Height=Math.Min(availableHeight,Math.Max(64,(int)Math.Round(content.Height*ratio)));
+        }
+        Bounds=new Rectangle(area.Left+(area.Width-size.Width)/2,area.Top+(area.Height-size.Height)/2,size.Width,size.Height);
+    }
+    void Pick()
+    {
+        if(picking) return;
+        picking=true;
+        try
+        {
+            using (var picker=new OpenFileDialog { Title="Быстрый просмотр", CheckFileExists=true,RestoreDirectory=true })
             {
                 if (picker.ShowDialog(this)!=DialogResult.OK) return;
                 if (!Local(picker.FileName)) { Warn("Выберите локальный файл."); return; }
                 files=new[]{picker.FileName}; index=0; explorer=null;
                 LoadFile(files[0]);
             }
-        }));
-        bar.Controls.Add(openWith=ButtonFor("Открыть в…", delegate {
-            if (files.Length == 0) return;
-            var options = new OpenAs { path = files[index], flags = 4 };
-            int hr = SHOpenWithDialog(Handle, ref options);
-            if (hr != unchecked((int)0x800704C7)) Marshal.ThrowExceptionForHR(hr);
-        }));
-        var pin = ButtonFor("Поверх окон", delegate {});
-        pin.Click += delegate { TopMost = !TopMost; pin.Text = TopMost ? "Открепить" : "Поверх окон"; };
-        bar.Controls.Add(pin);
-        previous = ButtonFor("←", () => Turn(-1));
-        next = ButtonFor("→", () => Turn(1));
-        bar.Controls.Add(previous);
-        bar.Controls.Add(next);
-        Controls.Add(bar);
-        MinimumSize = new Size(540, 300);
+        }
+        catch(Exception e) { Warn(e.Message); }
+        finally { picking=false; }
+    }
+    protected override void StartModule()
+    {
+        AutoScaleMode=AutoScaleMode.None;
+        FormBorderStyle=FormBorderStyle.None;
+        StartPosition=FormStartPosition.Manual;
+        ShowInTaskbar=false;
+        TopMost=true;
+        DoubleBuffered=true;
+        KeyPreview=true;
+        Controls.Add(hint);
+        Controls.Add(text);
+        Controls.Add(picture);
+        MouseDown+=MoveOrDismiss;
+        hint.MouseDown+=MoveOrDismiss;
+        text.MouseDown+=MoveOrDismiss;
+        picture.MouseDown+=MoveOrDismiss;
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+        {
+            int round=2;
+            DwmSetWindowAttribute(Handle,33,ref round,sizeof(int));
+        }
         VisibleChanged += delegate
         {
             if (!Visible)
@@ -161,6 +212,7 @@ class Tool : Orbit
                 Clear();
                 explorer = null;
                 files = new string[0];
+                page=pages=0;
             }
         };
         Every(32, Tick);
@@ -171,10 +223,40 @@ class Tool : Orbit
         {
             // Ignore auto-repeat from the Space that opened the viewer.
             if (key != Keys.Escape && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
-            held = true;
-            Hide();
-            SetForegroundWindow(origin);
+            Dismiss();
             return true;
+        }
+        if(key==(Keys.Control|Keys.O)) { Pick(); return true; }
+        if(key==(Keys.Control|Keys.Enter) && files.Length>0)
+        {
+            var options=new OpenAs { path=files[index],flags=4 };
+            int hr=SHOpenWithDialog(Handle,ref options);
+            if (hr<0 && hr!=unchecked((int)0x800704C7)) Warn(Marshal.GetExceptionForHR(hr).Message);
+            return true;
+        }
+        if(text.Visible)
+        {
+            if (key==(Keys.Control|Keys.A)) { text.SelectAll(); return true; }
+            if (key==(Keys.Control|Keys.C)) { text.Copy(); return true; }
+        }
+        if(picture.Visible)
+        {
+            if(key==Keys.Add || key==Keys.Oemplus || key==(Keys.Shift|Keys.Oemplus)) { picture.Zoom(1.25); return true; }
+            if(key==Keys.Subtract || key==Keys.OemMinus) { picture.Zoom(.8); return true; }
+            if(key==Keys.D0 || key==Keys.NumPad0) { picture.Zoom(0); return true; }
+            if(key==Keys.R && !media && picture.Image!=null)
+            {
+                picture.Image.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                picture.Zoom(0);
+                Fit(picture.Image.Size);
+                return true;
+            }
+        }
+        if(media)
+        {
+            if(key==Keys.P) { MediaCommand('p'); return true; }
+            if(key==Keys.M) { MediaCommand('m'); return true; }
+            if(key==Keys.J || key==Keys.L) { MediaCommand(key==Keys.J ? '-' : '+'); return true; }
         }
         if (pages > 1 && (key == Keys.PageUp || key == Keys.PageDown))
         {
@@ -197,9 +279,9 @@ class Tool : Orbit
                 index = target;
                 LoadFile(files[index]);
             }
-            catch (COMException e) { Text = e.Message; }
-            catch (IOException e) { Text = e.Message; }
-            catch (UnauthorizedAccessException e) { Text = e.Message; }
+            catch (COMException e) { ShowMessage(e.Message); }
+            catch (IOException e) { ShowMessage(e.Message); }
+            catch (UnauthorizedAccessException e) { ShowMessage(e.Message); }
             return true;
         }
         return base.ProcessCmdKey(ref message, key);
@@ -216,9 +298,7 @@ class Tool : Orbit
         }
         if (picture.IsDisposed) return;
         picture.Zoom(0);
-        media.Visible = zoomTools.Visible = false;
-        paused = false;
-        pause.Text = "Пауза";
+        media=false;
         var prev = picture.Image;
         picture.Image = null;
         if (prev != null)
@@ -235,14 +315,11 @@ class Tool : Orbit
     {
         if (Visible) { Reveal(); return; }
         Text="sTools · Быстрый просмотр";
-        picture.Visible=false;
-        text.Visible=openWith.Visible=false;
-        hint.Visible=true;
-        previous.Visible=next.Visible=false;
-        hint.Text=EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
-            "Выделите файл в Проводнике и нажмите " + HotkeyLabel(Keys.Space) +
-            ".\r\n\r\n←  →     Соседние файлы\r\nPgUp  PgDn     Страницы документа\r\nEsc     Закрыть";
         origin=Environment.OSVersion.Platform==PlatformID.Win32NT ? GetForegroundWindow() : IntPtr.Zero;
+        Fit(new Size(600,180));
+        ShowMessage((EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
+            "В Проводнике выделите файл и нажмите " + HotkeyLabel(Keys.Space) + ".")+
+            "\r\n\r\nCtrl + O    Выбрать файл       Esc    Закрыть");
         Reveal();
     }
     void Tick()
@@ -250,7 +327,7 @@ class Tool : Orbit
         bool down = EffectiveKey(Keys.Space)!=Keys.None && Down(EffectiveKey(Keys.Space));
         bool start = down && !held;
         held = down;
-        if (!start || ContainsFocus || CurrentModifiers()!=EffectiveModifiers(Keys.Space))
+        if (!start || picking || ContainsFocus || CurrentModifiers()!=EffectiveModifiers(Keys.Space))
             return;
         IntPtr h = GetForegroundWindow();
         if (ClassOf(h) != "CabinetWClass")
@@ -260,7 +337,13 @@ class Tool : Orbit
             !new[] { "DirectUIHWND", "SysListView32" }.Contains(ClassOf(info.focus)))
             return;
         try { PreviewExplorer(h); }
-        catch (FileNotFoundException) { Text="Компонент UI Automation недоступен. Выберите файл вручную."; Reveal(); }
+        catch (FileNotFoundException)
+        {
+            origin=h;
+            Fit(new Size(540,180));
+            ShowMessage("Компонент UI Automation недоступен. Выберите файл по Ctrl + O.");
+            Reveal();
+        }
     }
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     void PreviewExplorer(IntPtr h)
@@ -336,18 +419,14 @@ class Tool : Orbit
     }
     async void LoadFile(string path, int number = 0)
     {
-        hint.Visible=false;
-        openWith.Visible=true;
         int version = ++generation;
         Clear();
         Text = Path.GetFileName(path) + "   ·   sTools";
-        picture.Visible = false;
-        text.Visible = true;
-        text.Text = "Открываю…";
+        ShowMessage("Открываю…");
+        if (!Visible) Fit(new Size(320,120));
         Reveal();
         page = number;
         pages = 0;
-        previous.Visible = next.Visible = false;
         Process child = null;
         bool done = false;
         try
@@ -356,13 +435,14 @@ class Tool : Orbit
             var start = new ProcessStartInfo(Application.ExecutablePath,
                 (Environment.GetCommandLineArgs().ElementAtOrDefault(1) ?? "0") + " --decode " + Process.GetCurrentProcess().Id + " " + number + " \"" + path + "\"") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true };
-            bool player = IsMedia(Path.GetExtension(path).ToLowerInvariant());
+            media = IsMedia(Path.GetExtension(path).ToLowerInvariant());
             decoder = child = Process.Start(start);
             bool first = true;
             using (var input = new BinaryReader(child.StandardOutput.BaseStream))
             {
                 while (generation == version)
                 {
+                    bool initial=first;
                     var read = Task.Run(() => Receive(input));
                     if (first)
                     {
@@ -386,28 +466,37 @@ class Tool : Orbit
                         return;
                     }
                     if (data == null) { done = true; break; }
-                    media.Visible = player;
                     if (data is string)
                     {
-                        text.Text = (string)data;
-                        picture.Visible = false;
-                        text.Visible = true;
+                        if(media)
+                        {
+                            if(initial || !hint.Visible) Fit(new Size(540,180));
+                            ShowMessage((string)data);
+                        }
+                        else
+                        {
+                            Fit(Size.Empty);
+                            Padding=new Padding(Math.Max(12,Font.Height));
+                            hint.Visible=picture.Visible=false;
+                            text.Text=(string)data;
+                            text.Visible=true;
+                            text.Focus();
+                            text.Select(0,0);
+                            text.ScrollToCaret();
+                        }
                         continue;
                     }
                     var frame = (Bitmap)data;
                     var old = picture.Image;
                     picture.Image = frame;
+                    if (old == null || old.Size!=frame.Size) Fit(frame.Size);
                     if (old != null) old.Dispose();
-                    zoomTools.Visible = !player;
-                    picture.Visible = true;
-                    text.Visible = false;
+                    text.Visible=hint.Visible=false;
+                    picture.Visible=true;
                     pages = (int)frame.Tag;
                     if (pages > 1)
                     {
                         Text = Path.GetFileName(path) + "   ·   " + (page + 1) + " / " + pages;
-                        previous.Visible = next.Visible = true;
-                        previous.Enabled = page > 0;
-                        next.Enabled = page + 1 < pages;
                     }
                 }
             }
@@ -416,9 +505,8 @@ class Tool : Orbit
         {
             if (version == generation)
             {
-                text.Visible = true;
-                picture.Visible = false;
-                text.Text = "Просмотр недоступен. " + e.Message;
+                Fit(new Size(560,210));
+                ShowMessage("Просмотр недоступен. " + e.Message);
             }
         }
         finally
@@ -426,7 +514,7 @@ class Tool : Orbit
             if (decoder == child && child != null)
             {
                 decoder = null;
-                if (!media.IsDisposed) media.Visible = false;
+                media=false;
                 if (!done && !child.HasExited)
                 {
                     try { child.Kill(); }
@@ -452,10 +540,12 @@ class Tool : Orbit
         {
             int length = input.ReadInt32();
             if (length < 0 || length > 1024 * 1024) throw new InvalidDataException();
-            return Encoding.UTF8.GetString(input.ReadBytes(length));
+            var bytes = input.ReadBytes(length);
+            if (bytes.Length!=length) throw new EndOfStreamException();
+            return Encoding.UTF8.GetString(bytes);
         }
         int height = input.ReadInt32(), count = input.ReadInt32();
-        if (width < 1 || height < 1 || (long)width * height > 32000000) throw new InvalidDataException();
+        if (width < 1 || height < 1 || (long)width * height > 32000000 || count < 0) throw new InvalidDataException();
         int size = width * height * 4;
         var pixels = input.ReadBytes(size);
         if (pixels.Length != size) throw new EndOfStreamException();
@@ -532,7 +622,7 @@ class Tool : Orbit
     {
         var extensions = Type.GetType("System.WindowsRuntimeSystemExtensions, System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089", true);
         var method = extensions.GetMethods().First(m => m.Name == "AsTask" && m.GetParameters().Length == 1 &&
-            m.GetGenericArguments().Length == (type == null ? 0 : 1));
+            m.GetParameters()[0].ParameterType.Name == (type==null ? "IAsyncAction" : "IAsyncOperation`1"));
         if (type != null) method = method.MakeGenericMethod(type);
         var task = (Task)method.Invoke(null, new[] { operation });
         task.GetAwaiter().GetResult();

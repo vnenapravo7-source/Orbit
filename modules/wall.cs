@@ -8,13 +8,16 @@ using System.Collections.Generic;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-class Tool : Orbit
+partial class Tool : Orbit
 {
     delegate bool EnumProc(IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string name);
     [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr prev, string cls, string title);
     [DllImport("user32.dll")] static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr child,int field);
+    [DllImport("user32.dll",EntryPoint="SetWindowLongW")] static extern int SetWindowLong(IntPtr child,int field,int value);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr child,IntPtr after,int x,int y,int width,int height,int flags);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr child);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref Point point);
@@ -35,7 +38,7 @@ class Tool : Orbit
         {
             if (Mode < 0 || Mode >= Modes.Length || Palette < 0 || Palette >= Colors.Length || Size < 10 || Size > 48 ||
                 Speed < 10 || Speed > 300 || Fps < 1 || Fps > 24 ||
-                String.IsNullOrWhiteSpace(FontName) || FontName.Length > 60 ||
+                String.IsNullOrWhiteSpace(FontName) || FontName.Length > 60 || FontName.Any(Char.IsControl) ||
                 String.IsNullOrWhiteSpace(Glyphs) || Glyphs.Length > 64 || Glyphs.Any(c => Char.IsControl(c) || Char.IsSurrogate(c)))
                 throw new InvalidDataException("Проверьте параметры сцены и набор символов.");
         }
@@ -69,7 +72,7 @@ class Tool : Orbit
         return (int)((Math.Max(-2, Math.Min(2, wave)) + 2) * (count - 1) / 4);
     }
 #if WALL_TEST
-    static void Main()
+    static void Main(string[] args)
     {
         for (int m=0;m<Modes.Length;m++) {
             new Scene { Mode=m }.Validate();
@@ -82,7 +85,18 @@ class Tool : Orbit
             if (bins.Count<2) throw new Exception(Modes[m]);
         }
         try { new Scene { Mode=Modes.Length }.Validate(); throw new Exception(); } catch(InvalidDataException) {}
-        Console.WriteLine("OK "+Modes.Length);
+        foreach(var invalid in new[]{new Scene{FontName="bad\nfont"},new Scene{Glyphs=" "},new Scene{Fps=0},new Scene{Speed=310},new Scene{Size=60}})
+            try{invalid.Validate();throw new Exception("Invalid settings");}catch(InvalidDataException){}
+        var data=new JavaScriptSerializer();
+        var original=new Scene{Mode=9,Palette=6,Size=28,Glyphs="..::"};
+        var saved=data.Deserialize<Scene>(data.Serialize(original));saved.Validate();
+        if(saved.Mode!=9 || saved.Palette!=6 || saved.Glyphs!="..::")throw new Exception("Scene storage");
+        if(args.Length>0)using(var package=new Portable())
+        {
+            if(!VerifyCatalog(args[0],package))throw new Exception("Catalog verification");
+            if(args.Length>1 && VerifyCatalog(args[1],package))throw new Exception("Modified catalog");
+        }
+        Console.WriteLine("Wallpaper scene tests passed · "+Modes.Length);
     }
 #endif
     sealed class Canvas : Form
@@ -135,256 +149,368 @@ class Tool : Orbit
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 8 };
     Dictionary<string, Scene> scenes = new Dictionary<string, Scene>();
     readonly Dictionary<string, Canvas> layers = new Dictionary<string, Canvas>();
-    readonly ComboBox display = List(), mode = List(), palette = List();
-    readonly TextBox font = new TextBox { Width = 145 }, symbols = new TextBox { Width = 165, MaxLength = 64 };
-    readonly NumericUpDown density = Number(10,48), speed = Number(10,300), fps = Number(1,24);
-    readonly CheckBox battery = new CheckBox { Text = "Пауза от батареи", AutoSize = true, Checked = true };
-    readonly CheckBox pause = new CheckBox { Text = "Пауза", AutoSize = true };
-    readonly Panel preview = new Panel { Dock = DockStyle.Fill };
-    readonly Label state = new Label { Dock = DockStyle.Bottom, Height = 32, AutoEllipsis = true };
+    sealed class PreviewPanel : Panel
+    {
+        public PreviewPanel(){DoubleBuffered=ResizeRedraw=true;Dock=DockStyle.Fill;AccessibleName="Предпросмотр сцены";}
+    }
+    readonly MediaChoice display=new MediaChoice("Монитор",270),
+        mode=new MediaChoice("Сцена",282,Modes),
+        palette=new MediaChoice("Палитра",282,"Коралл","Бирюза","Янтарь","Сирень","Лайм","Лазурь","Снег","Роза");
+    readonly TextBox font=new TextBox{Width=260,MaxLength=60,AccessibleName="Шрифт"},
+        symbols=new TextBox{Width=260,MaxLength=64,AccessibleName="Символы"};
+    readonly MediaSlider density=new MediaSlider("Размер",10,48,16,280," px"),
+        speed=new MediaSlider("Скорость",10,300,100,280," %"),
+        fps=new MediaSlider("Частота",1,24,10,280," к/с");
+    readonly MediaCheck battery=new MediaCheck("Пауза от батареи",275,true),
+        pause=new MediaCheck("Пауза",122);
+    readonly PreviewPanel preview=new PreviewPanel();
+    readonly Label state=new Label{Dock=DockStyle.Bottom,Height=46,AutoEllipsis=true,
+        ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,4,0),TextAlign=ContentAlignment.MiddleLeft};
+    readonly Panel local=new Panel{Dock=DockStyle.Fill};
+    readonly MediaButton quick=new MediaButton("Лёгкие · 20",152),original=new MediaButton("AsciiLive · 99",165);
+    readonly ToolTip hint=new ToolTip();
+    readonly bool native=Environment.OSVersion.Platform==PlatformID.Win32NT;
+    string[] monitors=new string[0];
+    Screen[] screens=new Screen[0];
+    string Monitor {get{return display.SelectedIndex<0?"":monitors[display.SelectedIndex];}}
     Canvas sample;
     Scene draft;
-    IntPtr shell, worker;
-    bool updating;
+    IntPtr shell, worker,below;
+    bool updating,offline;
     volatile bool locked, reset;
-    DateTime retry;
-    static ComboBox List() { return new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 156 }; }
-    static NumericUpDown Number(int min, int max) { return new NumericUpDown { Minimum = min, Maximum = max, Width = 76 }; }
-    static void Field(FlowLayoutPanel row, string label, Control control)
+    DateTime retry,nextPower;
+    Rectangle full;
+    Timer ticker;
+    public Tool()
     {
-        var group = new FlowLayoutPanel { AutoSize=true, WrapContents=false, Margin=Padding.Empty };
-        group.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(6,7,0,0) });
-        group.Controls.Add(control);
-        row.Controls.Add(group);
+        Text="sTools · ASCII-обои";
+        Size=new Size(918,688);MinimumSize=new Size(702,465);
+        var tabs=MediaStyle.Row();
+        tabs.Controls.AddRange(new Control[]{quick,original});
+        quick.Click+=delegate{ShowPage(false);};
+        original.Click+=delegate{ShowPage(true);};
+        var top=MediaStyle.Row();
+        top.Controls.AddRange(new Control[]{display,pause});
+        var tools=new MediaPage{Dock=DockStyle.Right,Width=320,Padding=new Padding(7,0,0,0)};
+        var fields=tools.Body.Controls;
+        fields.AddRange(new Control[]{
+            MediaStyle.Label("Сцена",280,21),mode,MediaStyle.Label("Цвет символов",280,21),palette,
+            MediaStyle.Label("Шрифт",280,21),new MediaInput(font),MediaStyle.Label("Символы",280,21),new MediaInput(symbols),
+            density,speed,fps,battery
+        });
+        var commands=MediaStyle.Row();
+        commands.Dock=DockStyle.Bottom;
+        commands.Padding=new Padding(1,7,0,0);
+        commands.Controls.AddRange(new Control[]{
+            new MediaButton("Применить",141,()=>Try(()=>Apply(false)),true),
+            new MediaButton("Убрать с экрана",166,()=>Try(()=>Apply(true))),
+            new MediaButton("Импорт JSON",134,()=>Try(Import)),
+            new MediaButton("Экспорт JSON",137,()=>Try(Export))
+        });
+        var view=new Panel{Dock=DockStyle.Fill,Padding=new Padding(4,8,7,5)};
+        view.Controls.Add(preview);
+        local.Controls.AddRange(new Control[]{view,tools,top,commands});
+        Controls.AddRange(new Control[]{local,catalog,state,tabs});
+        ConfigureCatalog();
+        ShowPage(false);
+        preview.Paint+=(s,e)=>{
+            if(sample==null || preview.Width<8 || preview.Height<8)return;
+            var g=e.Graphics;
+            using(var shape=MediaStyle.Round(new Rectangle(0,0,preview.Width-1,preview.Height-1),18))
+            {
+                var old=g.Save();g.SetClip(shape);
+                sample.Draw(g,preview.ClientSize);
+                g.Restore(old);
+            }
+        };
+        display.SelectedIndexChanged+=delegate{if(!updating)Populate(Current(Monitor));};
+        mode.SelectedIndexChanged+=Changed;palette.SelectedIndexChanged+=Changed;
+        font.TextChanged+=Changed;symbols.TextChanged+=Changed;
+        density.ValueChanged+=Changed;speed.ValueChanged+=Changed;fps.ValueChanged+=Changed;
+        battery.CheckedChanged+=Changed;
+        pause.CheckedChanged+=delegate{Report(pause.Checked?"Все лёгкие сцены приостановлены.":"Воспроизведение возобновлено.");};
+        hint.SetToolTip(battery,"Пауза при работе от аккумулятора применяется к выбранному монитору.");
+    }
+    void ShowPage(bool ascii)
+    {
+        external=ascii;
+        catalog.Visible=ascii;
+        local.Visible=!ascii;
+        quick.Highlighted=!ascii;original.Highlighted=ascii;
+        Report(child!=null?"Работает AsciiLive. Для возврата к лёгким обоям остановите галерею.":
+               ascii?"Галерея автора запускается по вашему выбору.":"Предпросмотр · выберите монитор и нажмите «Применить».");
+    }
+    void Report(string text)
+    {
+        MediaStyle.Status(state,text);
+        hint.SetToolTip(state,text);
+    }
+    void Try(Action action)
+    {
+        try{action();}catch(Exception ex){if(!closed)Report(ex.GetBaseException().Message);}
     }
     protected override void StartModule()
     {
-        Text = "sTools · ASCII-обои";
-        Size = new Size(840, 560);
-        MinimumSize = new Size(580, 420);
-        Padding = new Padding(14);
-        var settings = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        mode.Items.AddRange(Modes);
-        palette.Items.AddRange(new[] { "Коралл", "Бирюза", "Янтарь", "Сирень", "Лайм", "Лазурь", "Снег", "Роза" });
-        Field(settings, "Экран", display);
-        Field(settings, "Сцена", mode);
-        Field(settings, "Цвет", palette);
-        Field(settings, "Шрифт", font);
-        Field(settings, "Символы", symbols);
-        Field(settings, "Размер", density);
-        Field(settings, "Скорость, %", speed);
-        Field(settings, "FPS", fps);
-        settings.Controls.Add(battery);
-        settings.Controls.Add(pause);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-        buttons.Controls.Add(ButtonFor("Применить", delegate { Apply(false); }));
-        buttons.Controls.Add(ButtonFor("Убрать с экрана", delegate { Apply(true); }));
-        buttons.Controls.Add(ButtonFor("Импорт JSON", Import));
-        buttons.Controls.Add(ButtonFor("Экспорт JSON", Export));
-        buttons.Controls.Add(ButtonFor("Скрыть", Hide));
-        Controls.Add(preview);
-        Controls.Add(settings);
-        Controls.Add(state);
-        Controls.Add(buttons);
-        preview.Paint += (s,e) => { if (sample != null) sample.Draw(e.Graphics, preview.ClientSize); };
-        display.SelectedIndexChanged += delegate { if (!updating) Populate(Current(display.Text)); };
-        mode.SelectedIndexChanged += Changed;
-        palette.SelectedIndexChanged += Changed;
-        font.TextChanged += Changed;
-        symbols.TextChanged += Changed;
-        density.ValueChanged += Changed;
-        speed.ValueChanged += Changed;
-        fps.ValueChanged += Changed;
-        battery.CheckedChanged += Changed;
-        if (File.Exists(file))
+        string warning=null;
+        if(File.Exists(file))
         {
             try
             {
-                var saved = json.Deserialize<Dictionary<string, Scene>>(Read(file));
-                if (saved == null || saved.Values.Any(x => x == null)) throw new InvalidDataException();
-                foreach (var scene in saved.Values) scene.Validate();
-                scenes = saved;
+                var saved=json.Deserialize<Dictionary<string,Scene>>(Read(file));
+                if(saved==null || saved.Values.Any(x=>x==null))throw new InvalidDataException("Проверьте сохранённые сцены.");
+                foreach(var scene in saved.Values)scene.Validate();
+                scenes=saved;
             }
-            catch (Exception e) { state.Text = e.Message; }
+            catch(Exception e){warning=e.Message;}
         }
-        SystemEvents.SessionSwitch += OnSession;
-        SystemEvents.DisplaySettingsChanged += ScreensChanged;
-        Rebuild();
-        Every(40, Tick);
+        if(native)
+        {
+            SystemEvents.SessionSwitch+=OnSession;
+            SystemEvents.DisplaySettingsChanged+=ScreensChanged;
+        }
+        changing=true;
+        remember.Checked=File.Exists(LastMode);
+        changing=false;
+        ready=File.Exists(Executable);
+        RefreshButtons();
+        RefreshMonitors();
+        ticker=Every(25,Tick);
+        if(native && remember.Checked)
+        {
+            ShowPage(true);
+            BeginInvoke((Action)delegate{RunCatalog(true);});
+        }
+        else Try(Rebuild);
+        if(warning!=null)Report(warning);
     }
     static string Read(string path)
     {
-        if (new FileInfo(path).Length > 65536) throw new InvalidDataException("JSON больше 64 КиБ");
+        if(new FileInfo(path).Length>65536)throw new InvalidDataException("JSON больше 64 КиБ");
         return File.ReadAllText(path);
     }
     Scene Current(string screen)
     {
         Scene value;
-        return scenes.TryGetValue(screen, out value) ? value : new Scene();
+        return scenes.TryGetValue(screen,out value)?value:new Scene{Disabled=true};
     }
     void Populate(Scene value)
     {
-        updating = true;
-        mode.SelectedIndex = value.Mode;
-        palette.SelectedIndex = value.Palette;
-        font.Text = value.FontName;
-        symbols.Text = value.Glyphs;
-        density.Value = value.Size;
-        speed.Value = value.Speed;
-        fps.Value = value.Fps;
-        battery.Checked = value.Battery;
-        updating = false;
-        Changed(null, EventArgs.Empty);
+        updating=true;
+        mode.SelectedIndex=value.Mode;
+        palette.SelectedIndex=value.Palette;
+        font.Text=value.FontName;
+        symbols.Text=value.Glyphs;
+        density.Value=value.Size;
+        speed.Value=value.Speed;
+        fps.Value=value.Fps;
+        battery.Checked=value.Battery;
+        updating=false;
+        Changed(null,EventArgs.Empty);
     }
     Scene Draft()
     {
-        var scene = new Scene { Mode = mode.SelectedIndex, Palette = palette.SelectedIndex, FontName = font.Text,
-            Glyphs = symbols.Text, Size = (int)density.Value, Speed = (int)speed.Value, Fps = (int)fps.Value,
-            Battery = battery.Checked };
+        var scene=new Scene{Mode=mode.SelectedIndex,Palette=palette.SelectedIndex,FontName=font.Text,
+            Glyphs=symbols.Text,Size=density.Value,Speed=speed.Value,Fps=fps.Value,Battery=battery.Checked};
         scene.Validate();
         return scene;
     }
-    void Changed(object sender, EventArgs e)
+    void Changed(object sender,EventArgs e)
     {
-        if (updating) return;
-        try
-        {
-            var next = Draft();
-            var canvas = new Canvas(next);
-            if (sample != null) sample.Dispose();
-            sample = canvas;
-            draft = next;
-            preview.Invalidate();
-            state.Text = "Предпросмотр · для сохранения нажмите «Применить»";
-        }
-        catch (Exception error) { state.Text = error.Message; }
+        if(updating)return;
+        Try(delegate{
+            Scene next=Draft();
+            var canvas=new Canvas(next);
+            if(sample!=null){canvas.phase=sample.phase;sample.Dispose();}
+            sample=canvas;draft=next;preview.Invalidate();
+            Report("Предпросмотр · для сохранения нажмите «Применить».");
+        });
     }
     void Import()
     {
-        using (var picker = new OpenFileDialog { Filter = "Сцена sTools|*.json" })
+        using(var picker=new OpenFileDialog{Filter="Сцена sTools|*.json"})
         {
-            if (picker.ShowDialog(this) != DialogResult.OK) return;
-            var scene = json.Deserialize<Scene>(Read(picker.FileName));
-            if (scene == null) throw new InvalidDataException();
-            scene.Validate();
-            Populate(scene);
+            if(picker.ShowDialog(this)!=DialogResult.OK)return;
+            var scene=json.Deserialize<Scene>(Read(picker.FileName));
+            if(scene==null)throw new InvalidDataException("Сцена пуста.");
+            scene.Validate();Populate(scene);
         }
     }
     void Export()
     {
-        using (var picker = new SaveFileDialog { Filter = "Сцена sTools|*.json" })
-            if (picker.ShowDialog(this) == DialogResult.OK) File.WriteAllText(picker.FileName, json.Serialize(Draft()));
+        using(var picker=new SaveFileDialog{Filter="Сцена sTools|*.json",DefaultExt="json"})
+            if(picker.ShowDialog(this)==DialogResult.OK)File.WriteAllText(picker.FileName,json.Serialize(Draft()));
     }
     void Apply(bool disable)
     {
-        var next = new Dictionary<string, Scene>(scenes);
-        var current = disable ? Current(display.Text) : Draft();
-        next[display.Text] = json.Deserialize<Scene>(json.Serialize(current));
-        next[display.Text].Disabled = disable;
-        var tmp = file + ".new";
-        File.WriteAllText(tmp, json.Serialize(next));
-        if (File.Exists(file)) File.Replace(tmp,file,null);
-        else File.Move(tmp,file);
-        scenes = next;
+        if(Monitor.Length==0)throw new InvalidOperationException("Сначала выберите монитор.");
+        var next=new Dictionary<string,Scene>(scenes);
+        var current=disable?Current(Monitor):Draft();
+        next[Monitor]=json.Deserialize<Scene>(json.Serialize(current));
+        next[Monitor].Disabled=disable;
+        string tmp=file+"."+Guid.NewGuid().ToString("N")+".new";
+        try
+        {
+            File.WriteAllText(tmp,json.Serialize(next));
+            if(File.Exists(file))File.Replace(tmp,file,null);
+            else File.Move(tmp,file);
+        }
+        finally{if(File.Exists(tmp))File.Delete(tmp);}
+        scenes=next;
         Rebuild();
-        if (worker != IntPtr.Zero) state.Text = (disable ? "Обои отключены · " : "Сохранено · ") + display.Text;
+        if(disable || worker!=IntPtr.Zero)Report((disable?"Обои отключены · ":"Сохранено · ")+display.Text);
     }
-    protected override void Open() { Reveal(); }
-    void OnSession(object sender, SessionSwitchEventArgs e)
+    protected override void Open(){Reveal();}
+    void OnSession(object sender,SessionSwitchEventArgs e)
     {
-        if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.RemoteDisconnect) locked = true;
-        if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.RemoteConnect) locked = false;
+        if(e.Reason==SessionSwitchReason.SessionLock || e.Reason==SessionSwitchReason.RemoteDisconnect)locked=true;
+        if(e.Reason==SessionSwitchReason.SessionUnlock || e.Reason==SessionSwitchReason.RemoteConnect)locked=false;
     }
-    void ScreensChanged(object sender, EventArgs e) { reset = true; }
+    void ScreensChanged(object sender,EventArgs e){reset=true;}
     void Release()
     {
-        foreach (var layer in layers.Values) layer.Dispose();
+        foreach(var layer in layers.Values)layer.Dispose();
         layers.Clear();
-        worker = IntPtr.Zero;
+        worker=below=IntPtr.Zero;
     }
+    void RefreshMonitors()
+    {
+        screens=Screen.AllScreens.OrderByDescending(s=>s.Primary).ThenBy(s=>s.DeviceName).ToArray();
+        var names=screens.Select(s=>s.DeviceName).ToArray();
+        bool reload=!monitors.SequenceEqual(names);
+        string old=Monitor;
+        monitors=names;
+        updating=true;
+        display.Set(screens.Select((s,i)=>(s.Primary?"Основной":"Монитор "+(i+1))+" · "+s.Bounds.Width+" × "+s.Bounds.Height),
+            Math.Max(0,Array.IndexOf(names,old)));
+        updating=false;
+        if(reload)Populate(Current(Monitor));
+    }
+    bool Attach(Canvas canvas,Screen screen)
+    {
+        var pos=screen.Bounds.Location;
+        if(!ScreenToClient(worker,ref pos))return false;
+        IntPtr handle=canvas.Handle;
+        // A wallpaper must remain a child of Explorer. A top-level form
+        // would cover desktop icons and could steal keyboard focus.
+        const int style=-16,extended=-20,childStyle=0x46000000;
+        SetWindowLong(handle,style,(GetWindowLong(handle,style)&0x7fffffff)|childStyle);
+        SetWindowLong(handle,extended,(GetWindowLong(handle,extended)&~0x40000)|0x08000080);
+        SetParent(handle,worker);
+        if(GetParent(handle)!=worker)return false;
+        canvas.Bounds=new Rectangle(pos,screen.Bounds.Size);
+        canvas.Show();
+        return canvas.Handle==handle && GetParent(handle)==worker &&
+            SetWindowPos(handle,below,pos.X,pos.Y,screen.Bounds.Width,screen.Bounds.Height,0x70);
+    }
+    bool AnyApplied {get{return screens.Any(s=>scenes.ContainsKey(s.DeviceName) && !scenes[s.DeviceName].Disabled);}}
     void Rebuild()
     {
         Release();
-        reset = false;
-        retry = DateTime.UtcNow.AddSeconds(5);
-        var screens = Screen.AllScreens;
-        var names = screens.Select(s => s.DeviceName).ToArray();
-        if (!names.SequenceEqual(display.Items.Cast<string>()))
-        {
-            updating = true;
-            var old = display.Text;
-            display.Items.Clear();
-            display.Items.AddRange(names);
-            display.SelectedIndex = Math.Max(0, Array.IndexOf(names, old));
-            updating = false;
-            Populate(Current(display.Text));
-        }
-        shell = FindWindow("Progman", null);
+        reset=false;
+        retry=DateTime.UtcNow.AddSeconds(5);
+        RefreshMonitors();
+        if(!native || !AnyApplied || child!=null || loading!=null)return;
+        shell=FindWindow("Progman",null);
         IntPtr result;
-        if (shell != IntPtr.Zero)
+        if(shell!=IntPtr.Zero)
         {
-            SendMessageTimeout(shell, 0x052c, IntPtr.Zero, IntPtr.Zero, 2, 200, out result);
-            EnumWindows(delegate(IntPtr h, IntPtr unused) {
-                if (FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
-                    worker = FindWindowEx(IntPtr.Zero, h, "WorkerW", null);
-                return worker == IntPtr.Zero;
-            }, IntPtr.Zero);
-            if (worker == IntPtr.Zero) worker = FindWindowEx(shell, IntPtr.Zero, "WorkerW", null);
+            SendMessageTimeout(shell,0x052c,new IntPtr(13),new IntPtr(1),2,200,out result);
+            SendMessageTimeout(shell,0x052c,IntPtr.Zero,IntPtr.Zero,2,200,out result);
+            // Windows 11 24H2 places icons directly under Progman. Insert
+            // below that sibling; a child of WorkerW is no longer visible.
+            IntPtr icons=FindWindowEx(shell,IntPtr.Zero,"SHELLDLL_DefView",null);
+            if(icons!=IntPtr.Zero && FindWindowEx(shell,IntPtr.Zero,"WorkerW",null)!=IntPtr.Zero)
+            {worker=shell;below=icons;}
+            else EnumWindows(delegate(IntPtr h,IntPtr ignored){
+                if(FindWindowEx(h,IntPtr.Zero,"SHELLDLL_DefView",null)!=IntPtr.Zero)
+                    worker=FindWindowEx(IntPtr.Zero,h,"WorkerW",null);
+                return worker==IntPtr.Zero;
+            },IntPtr.Zero);
+            if(worker==IntPtr.Zero && icons!=IntPtr.Zero){worker=shell;below=icons;}
         }
-        if (worker == IntPtr.Zero) { state.Text = "Ожидание слоя WorkerW в Explorer…"; return; }
-        foreach (var screen in screens)
+        if(worker==IntPtr.Zero){Report("Ожидание рабочего стола Windows…");return;}
+        foreach(var screen in screens)
         {
-            if (Current(screen.DeviceName).Disabled) continue;
-            var canvas = new Canvas(Current(screen.DeviceName));
-            var pos = screen.Bounds.Location;
-            SetParent(canvas.Handle, worker);
-            if (GetParent(canvas.Handle) != worker || !ScreenToClient(worker, ref pos))
+            var scene=Current(screen.DeviceName);
+            if(scene.Disabled)continue;
+            var canvas=new Canvas(scene);
+            if(!Attach(canvas,screen))
             {
-                canvas.Dispose();
-                Release();
-                state.Text = "Не удалось подключиться к слою обоев";
-                return;
+                canvas.Dispose();Release();
+                Report("Нет доступа к слою обоев Explorer. Повтор через 5 секунд.");return;
             }
-            canvas.Bounds = new Rectangle(pos, screen.Bounds.Size);
-            layers.Add(screen.DeviceName, canvas);
-            canvas.Show();
+            layers.Add(screen.DeviceName,canvas);
         }
     }
-    static void Advance(Canvas canvas, Scene scene, DateTime now, Control target)
+    static void Advance(Canvas canvas,Scene scene,DateTime now,Control target)
     {
-        if (now < canvas.due) return;
-        double delta = Math.Min(.25, (now - canvas.due).TotalSeconds + 1.0 / scene.Fps);
-        canvas.phase += delta * scene.Speed * .004;
-        canvas.due = now.AddSeconds(1.0 / scene.Fps);
+        if(now<canvas.due)return;
+        double delta=Math.Min(.25,(now-canvas.due).TotalSeconds+1.0/scene.Fps);
+        canvas.phase+=delta*scene.Speed*.004;
+        canvas.due=now.AddSeconds(1.0/scene.Fps);
         target.Invalidate();
     }
     void Tick()
     {
-        if (locked) return;
-        var now = DateTime.UtcNow;
-        if (reset || now >= retry && (!IsWindow(worker) || !IsWindow(shell) || layers.Values.Any(c => c.IsDisposed)))
-            Rebuild();
-        if (pause.Checked) return;
-        if (!Visible && layers.Count == 0) return;
-        bool offline = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
-        var fg = GetForegroundWindow();
-        RECT rect;
-        var full = fg != shell && fg != worker && GetWindowRect(fg, out rect)
-            ? Rectangle.FromLTRB(rect.l,rect.t,rect.r,rect.b) : Rectangle.Empty;
-        if (Visible && sample != null && !(draft.Battery && offline)) Advance(sample, draft, now, preview);
-        foreach (var screen in Screen.AllScreens)
+        var now=DateTime.UtcNow;
+        if(child!=null)
+        {
+            if(now>=checkChild)
+            {
+                if(child.HasExited)ChildExited();
+                checkChild=now.AddMilliseconds(700);
+            }
+            ticker.Interval=450;return;
+        }
+        if(locked){ticker.Interval=500;return;}
+        if(loading==null && (reset || native && now>=retry && AnyApplied &&
+           (!IsWindow(worker) || !IsWindow(shell) || layers.Values.Any(c=>c.IsDisposed || GetParent(c.Handle)!=worker))))
+            Try(Rebuild);
+        bool show=Visible && !external && sample!=null && WindowState!=FormWindowState.Minimized;
+        if(pause.Checked || !show && layers.Count==0){ticker.Interval=350;return;}
+        if(native && now>=nextPower)
+        {
+            nextPower=now.AddMilliseconds(450);
+            offline=SystemInformation.PowerStatus.PowerLineStatus==PowerLineStatus.Offline;
+            var fg=GetForegroundWindow();RECT r;
+            full=fg!=shell && fg!=worker && GetWindowRect(fg,out r)?Rectangle.FromLTRB(r.l,r.t,r.r,r.b):Rectangle.Empty;
+        }
+        int interval=300;
+        if(show && !(draft.Battery && offline))
+        {
+            Advance(sample,draft,now,preview);
+            interval=Math.Min(interval,Math.Max(12,(int)(sample.due-now).TotalMilliseconds));
+        }
+        foreach(var screen in screens)
         {
             Canvas layer;
-            if (!layers.TryGetValue(screen.DeviceName, out layer) || layer.IsDisposed || full.Contains(screen.Bounds)) continue;
-            var scene = Current(screen.DeviceName);
-            if (!(scene.Battery && offline)) Advance(layer, scene, now, layer);
+            if(!layers.TryGetValue(screen.DeviceName,out layer) || layer.IsDisposed || full.Contains(screen.Bounds))continue;
+            var scene=Current(screen.DeviceName);
+            if(scene.Battery && offline)continue;
+            Advance(layer,scene,now,layer);
+            interval=Math.Min(interval,Math.Max(12,(int)(layer.due-now).TotalMilliseconds));
         }
+        ticker.Interval=interval;
     }
-    protected override void StopModule()
+    protected override void StopModule(){Shutdown();}
+    void Shutdown()
     {
-        SystemEvents.SessionSwitch -= OnSession;
-        SystemEvents.DisplaySettingsChanged -= ScreensChanged;
-        Release();
-        if (sample != null) sample.Dispose();
+        if(closed)return;
+        closed=true;
+        if(native)
+        {
+            SystemEvents.SessionSwitch-=OnSession;
+            SystemEvents.DisplaySettingsChanged-=ScreensChanged;
+        }
+        if(ticker!=null)ticker.Dispose();
+        if(loading!=null)loading.Dispose();
+        hint.Dispose();Release();
+        if(sample!=null)sample.Dispose();
+        StopCatalog();
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing)Shutdown();
+        base.Dispose(disposing);
     }
 }

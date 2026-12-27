@@ -18,8 +18,10 @@ sealed class Recording
         public double Ms;
         public long Row;
     }
-    internal Frame[] Snapshot = {};
+    internal TraceSeries[] Series = {};
     internal double Threshold = 25;
+    internal long Count { get { return count; } }
+    internal long Skipped { get { return skipped; } }
     readonly Queue<Frame> samples = new Queue<Frame>();
     readonly string path;
     int ms, pid, app, columns;
@@ -67,14 +69,16 @@ sealed class Recording
         double value;
         if (fields.Length != columns ||
             !Double.TryParse(separator == ';' ? fields[ms].Replace(',', '.') : fields[ms],
-                NumberStyles.Float, CultureInfo.InvariantCulture, out value) || !(value > 0 && value <= 60000))
+                NumberStyles.Float, CultureInfo.InvariantCulture, out value) || !(value >= 0.0001 && value <= 60000))
         {
             ++skipped;
             return;
         }
         string name = app >= 0 ? fields[app] : "Процесс";
         if (pid >= 0) name += " · " + fields[pid];
-        if (name.Length > 240) { ++skipped; return; }
+        if (name.Length > 1024) { ++skipped; return; }
+        if(String.IsNullOrWhiteSpace(name))name="Приложение";
+        name=name.Replace('\t',' ').Replace('\r',' ');
         ++count;
         if (samples.Count == Window) samples.Dequeue();
         samples.Enqueue(new Frame { Name = name, Ms = value, Row = row });
@@ -122,23 +126,17 @@ sealed class Recording
             }
             if (!live && length > 0) { Add(Encoding.UTF8.GetString(line, 0, length).TrimEnd('\r')); offset = end; }
         }
-        Snapshot = samples.ToArray();
         var result = new List<string>();
         result.Add(String.Format("Кадров {0:N0}   ·   в расчёте {1:N0}   ·   пропущено строк {2:N0}", count, samples.Count, skipped));
         if (samples.Count == 0) result.Add(live ? "Ожидание полных строк…" : "Нет подходящих кадров.");
         var groups = samples.GroupBy(f => f.Name).OrderByDescending(g => g.Count()).ToArray();
-        foreach (var group in groups.Take(100))
+        Series=groups.Take(100).Select(group=>TraceSeries.Csv(group.Key,group.ToArray(),Threshold)).ToArray();
+        foreach(var series in Series)
         {
-            var sorted = group.Select(f => f.Ms).OrderBy(v => v).ToArray();
-            int n = sorted.Length;
-            double median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2;
-            double p99 = sorted[(int)Math.Ceiling(n * .99) - 1];
-            double threshold = Math.Max(Threshold, median * 2);
-            var spikes = group.Where(f => f.Ms > threshold).OrderByDescending(f => f.Ms).ToArray();
-            result.Add(String.Format("{0}    {1:N0} кадров    {2:F1} FPS    p50 {3:F1} мс    p99 {4:F1} мс    скачков {5}",
-                group.Key, n, 1000 / sorted.Average(), median, p99, spikes.Length));
-            foreach (var f in spikes.Take(10))
-                result.Add(String.Format("    Строка {0}    {1:F2} мс", f.Row, f.Ms));
+            result.Add(String.Format("{0}    {1:N0} кадров    {2:F1} FPS    p50 {3:F1} мс    скачков {4}",
+                series.Name,series.Count,series.Average,series.Median,series.SpikeCount));
+            foreach(var incident in series.Incidents.Take(10))
+                result.Add(String.Format("    Строка {0}    {1:F2} мс",incident.Row,incident.Ms));
         }
         if (groups.Length > 100) result.Add("Показано 100 процессов с наибольшим количеством кадров.");
         return result.ToArray();
@@ -224,18 +222,22 @@ sealed class LiveCapture : IDisposable
         }
         finally { output.Dispose(); }
     }
+    readonly object stopGate=new object();
     internal void Stop()
     {
-        if (process.HasExited) return;
-        using (var helper = Process.Start(Command(true)))
+        lock(stopGate)
         {
-            if (!helper.WaitForExit(3000) || helper.ExitCode != 0)
-                if (!process.HasExited) throw new IOException("Не удалось остановить сеанс. Лимит записи — 5 минут.");
+            if(process.HasExited)return;
+            using(var helper=Process.Start(Command(true)))
+            {
+                if(!helper.WaitForExit(2600) || helper.ExitCode!=0)
+                    if(!process.HasExited)throw new IOException("Сеанс не остановился. Лимит записи составляет 5 минут.");
+            }
         }
     }
     public void Dispose()
     {
-        if (copy == null && output != null) output.Dispose();
+        if(copy==null && output!=null)output.Dispose();
         process.Dispose();
         binary.Dispose();
     }
@@ -243,244 +245,486 @@ sealed class LiveCapture : IDisposable
 
 class Tool : Orbit
 {
-    readonly ListBox view = new ListBox { Dock = DockStyle.Fill, BackColor = Surface, ForeColor = Ink, HorizontalScrollbar = true };
-    readonly Label status = new Label { Dock = DockStyle.Top, Height = 50, AutoEllipsis = true };
-    readonly CheckBox live = new CheckBox { Text = "Следить за записью", AutoSize = true, Anchor = AnchorStyles.Left };
-    string path;
+    readonly Stuttometer full=new Stuttometer(Root);
+    Stuttometer.Host host;
+    readonly MediaChoice process=new MediaChoice("Приложение",196);
+    readonly MediaSlider threshold=new MediaSlider("Порог",5,500,25,148," мс");
+    readonly MediaCheck notify=new MediaCheck("Сигналы",126);
+    readonly MediaCheck live=new MediaCheck("Следить",120);
+    readonly MediaCheck anonymous=new MediaCheck("Без имён",130,true);
+    readonly Label state=Caption(32),status=Caption(32),point=Caption(30),empty=Caption(80);
+    readonly Label reportName=MediaStyle.Label("",450);
+    readonly Panel main=new Panel{Dock=DockStyle.Fill};
+    readonly Panel intro=new Panel{Dock=DockStyle.Fill};
+    readonly TraceStats stats=new TraceStats();
+    readonly TraceChart graph=new TraceChart();
+    readonly TraceScroll view=new TraceScroll();
+    readonly NotifyIcon alerts=new NotifyIcon{ Text="sTools · Анализ FPS",Icon=SystemIcons.Information };
+    readonly ToolTip hint=new ToolTip { InitialDelay=350,AutoPopDelay=10000 };
+    readonly Timer debounce=new Timer { Interval=190 };
+    MediaButton original,start,stop,open,export,reset,details;
+    string path,caption;
+    TraceSeries[] options=new TraceSeries[0];
+    TraceSeries selected;
     Recording recording;
-    bool busy;
-    readonly ComboBox process = new ComboBox { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly NumericUpDown threshold = new NumericUpDown { Minimum = 5, Maximum = 500, Value = 25, Width = 80 };
-    readonly CheckBox notify = new CheckBox { Text = "Уведомлять", AutoSize = true, Anchor = AnchorStyles.Left };
-    readonly NotifyIcon alerts = new NotifyIcon { Text = "sTools · Анализ FPS", Icon = SystemIcons.Information };
-    readonly Label point = new Label { Height = 30, Dock = DockStyle.Top, AutoEllipsis = true };
-    readonly Panel graph = new Panel { Dock = DockStyle.Top, Height = 144, Cursor = Cursors.Cross };
-    Recording.Frame[] frames = {};
-    long latest;
-    bool updating;
-    double limit;
-    int hover = -1;
-    DateTime nextNotice;
-    void DisplayFrames()
-    {
-        if (updating || recording == null) return;
-        string name = process.SelectedItem as string;
-        var samples = recording.Snapshot.Where(f => f.Name == name).ToArray();
-        frames = samples.Skip(Math.Max(0,samples.Length-600)).ToArray();
-        hover = -1;
-        graph.Invalidate();
-        if (samples.Length == 0) { point.Text = "Нет кадров для графика"; return; }
-        var values = samples.Select(f => f.Ms).OrderBy(value=>value).ToArray();
-        int n = values.Length;
-        limit = Math.Max((double)threshold.Value, values[n/2] + values[(n-1)/2]);
-        var low = 1000 / values.Skip(n-Math.Max(1,(int)Math.Ceiling(n*.01))).Average();
-        point.Text = String.Format("Последние {0} кадров   ·   средний FPS {1:F1}   ·   1% low {2:F1}   ·   порог {3:F1} мс",
-            frames.Length,1000/values.Average(),low,limit);
-        var spike = samples.Where(f => f.Row > latest && f.Ms > limit).OrderByDescending(f=>f.Ms).FirstOrDefault();
-        if (latest > 0 && live.Checked && notify.Checked && spike != null && DateTime.UtcNow > nextNotice)
-        {
-            nextNotice = DateTime.UtcNow.AddSeconds(15);
-            alerts.Visible = true;
-            alerts.ShowBalloonTip(4000,"Скачок времени кадра",
-                String.Format("{0} · {1:F1} мс · строка {2}",name,spike.Ms,spike.Row),ToolTipIcon.Warning);
-        }
-        latest = samples[n-1].Row;
-    }
-    void DrawGraph(object sender, PaintEventArgs e)
-    {
-        int count = frames.Length;
-        if (count == 0) return;
-        float width = graph.ClientSize.Width, height = graph.ClientSize.Height-3;
-        double max = Math.Max(limit*1.25,frames.Max(f=>f.Ms));
-        float dx = width/count;
-        float y = height - (float)(height*limit/max);
-        using (var normal = new SolidBrush(Color.SteelBlue))
-        using (var hot = new SolidBrush(Accent))
-        using (var cursor = new Pen(Ink))
-        {
-            for (int i = 0; i < count; i++)
-            {
-                float bar = Math.Max(1,(float)(height*frames[i].Ms/max));
-                e.Graphics.FillRectangle(frames[i].Ms > limit ? hot : normal,i*dx,height-bar,Math.Max(1,dx-.35f),bar);
-            }
-            e.Graphics.DrawLine(cursor,0,y,width,y);
-            if (hover >= 0 && hover < count)
-                e.Graphics.DrawLine(cursor,(hover+.5f)*dx,0,(hover+.5f)*dx,height);
-        }
-    }
-    void Export()
-    {
-        if (frames.Length == 0) { Warn("Откройте запись с кадрами."); return; }
-        using (var picker = new SaveFileDialog { Filter = "Отчёт JSON|*.json", FileName = "sTools-frames.json" })
-        {
-            if (picker.ShowDialog(this) != DialogResult.OK) return;
-            var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
-                application = frames[0].Name, thresholdMs = limit,
-                frames = frames.Select(f => new { row = f.Row, ms = f.Ms, spike = f.Ms > limit }).ToArray()
-            });
-            using (var stream = new StreamWriter(File.Open(picker.FileName,FileMode.CreateNew,FileAccess.Write)))
-                stream.Write(payload);
-        }
-    }
     LiveCapture capture;
-    Button start, stop, open;
-    bool stopping;
-    readonly Label state = new Label { Dock = DockStyle.Top, Height = 36, AutoEllipsis = true };
+    DateTime nextNotice;
+    long latest;
+    int request;
+    bool closed,stopping,busy,filling;
+    static Label Caption(int height)
+    {
+        return new Label { ForeColor=MediaStyle.Sub,Dock=DockStyle.Top,Height=height,TextAlign=ContentAlignment.MiddleLeft,
+            UseMnemonic=false,AutoEllipsis=true };
+    }
+    MediaButton Button(string text,int width,Action run,bool primary=false)
+    {
+        return new MediaButton(text,width,delegate {
+            try { run(); } catch(Exception e) { Warn(e.Message); }
+        },primary);
+    }
+    void Note(string message)
+    {
+        if(closed)return;
+        state.Text=message;
+        hint.SetToolTip(state,message);
+    }
+    void ControlsForSource()
+    {
+        bool csv=recording!=null;
+        bool bundle=selected!=null && selected.IsBundle;
+        process.Visible=threshold.Visible=live.Visible=notify.Visible=!bundle;
+        reportName.Visible=bundle;
+        if(bundle)
+        {
+            reportName.Text=selected+"   ·   "+selected.Count.ToString("N0")+" кадров";
+            hint.SetToolTip(reportName,selected.Name);
+        }
+        process.Enabled=options.Length>1;
+        start.Enabled=open.Enabled=capture==null;
+        stop.Enabled=capture!=null && !stopping;
+        export.Enabled=anonymous.Enabled=selected!=null;
+        live.Enabled=csv && capture==null;
+        threshold.Enabled=csv;
+        notify.Enabled=csv && live.Checked;
+        if(!notify.Enabled || !notify.Checked)alerts.Visible=false;
+        details.Enabled=view.SelectedItem!=null;
+    }
+    protected override void StartModule()
+    {
+        var args=Environment.GetCommandLineArgs();
+        if(args.Length>2 && args[2]==Stuttometer.Mode)
+        {
+            host=new Stuttometer.Host(full,args);
+            Every(240,delegate { if(host.Complete())Application.ExitThread(); });
+            return;
+        }
+        Text="Анализ FPS";
+        Size=new Size(992,678);
+        MinimumSize=new Size(798,520);
+        Padding=new Padding(16);
+        KeyPreview=true;
+        KeyDown+=(s,e)=> {
+            if(e.Control && e.KeyCode==Keys.O && open.Enabled){open.PerformClick();e.SuppressKeyPress=true;}
+            if(e.Control && e.KeyCode==Keys.S && export.Enabled){export.PerformClick();e.SuppressKeyPress=true;}
+            if(e.KeyCode==Keys.Escape && graph.IsZoomed){graph.ResetRange();e.SuppressKeyPress=true;}
+        };
+        AllowDrop=true;
+        DragEnter+=(s,e)=>e.Effect=capture==null && e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+        DragDrop+=(s,e)=> {
+            var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+            if(files!=null && files.Length==1 && capture==null)ReadFile(files[0]);
+            else Note("Перетащите один CSV, JSON или JSONL.");
+        };
+        var bar=MediaStyle.Row();
+        original=Button(full.Title,207,StartFull,true);
+        open=Button("Открыть файл",147,SelectLog);
+        start=Button("Запись CSV",126,StartCapture);
+        stop=Button("Стоп",76,StopCapture);
+        export=Button("Сводка JSON",134,Export);
+        bar.Controls.AddRange(new Control[]{original,open,start,stop,export});
+        hint.SetToolTip(original,"Официальный инструмент ETW для поиска причин рывков и звуковых сбоев");
+        hint.SetToolTip(open,"Открыть файл PresentMon или Stuttometer  ·  Ctrl + O");
+        hint.SetToolTip(start,"Выбрать локальный PresentMon CLI 2.x для записи CSV");
+        hint.SetToolTip(export,"Сохранить сводку без необработанных событий  ·  Ctrl + S");
+        hint.SetToolTip(anonymous,"При экспорте убрать имя, PID и тексты из отчёта. Времена кадров останутся.");
+        hint.SetToolTip(threshold,"Скачок превышает этот порог и удвоенную медиану. Двойной щелчок вернёт 25 мс.");
+        hint.SetToolTip(live,"Обновлять CSV по мере записи файла");
+        hint.SetToolTip(notify,"Показывать уведомления при скачках, пока открыт обновляемый CSV");
+        process.SelectedIndexChanged+=delegate { if(!filling){latest=0;Display();} };
+        debounce.Tick+=delegate {
+            debounce.Stop();
+            if(selected!=null && !selected.IsBundle && !closed){ latest=0;Display(); }
+        };
+        threshold.ValueChanged+=delegate { debounce.Stop(); debounce.Start(); };
+        alerts.BalloonTipClicked+=delegate { Reveal(); };
+        notify.CheckedChanged+=delegate { ControlsForSource(); };
+        live.CheckedChanged+=delegate {
+            if(filling)return;
+            ControlsForSource();
+            if(recording!=null)Reload();
+        };
+
+        var optionsRow=MediaStyle.Row();
+        optionsRow.WrapContents=false;
+        optionsRow.Controls.AddRange(new Control[]{reportName,process,threshold,live,notify,anonymous});
+        optionsRow.SizeChanged+=delegate {
+            int spare=optionsRow.Width-optionsRow.Padding.Horizontal-process.Margin.Horizontal-4;
+            foreach(var item in new Control[]{threshold,live,notify,anonymous})spare-=item.Width+item.Margin.Horizontal;
+            process.Width=Math.Max(150,Math.Min(380,spare));
+        };
+        var workspace=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty };
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent,51));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent,49));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var top=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
+        var bottom=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
+        graph.Describe=message=>point.Text=message??caption;
+        graph.Inspect=InspectRow;
+        graph.Zoomed=delegate { reset.Enabled=graph.IsZoomed; };
+        point.Dock=DockStyle.Bottom;
+        point.ForeColor=Ink;
+        top.Controls.AddRange(new Control[]{graph,point});
+        var commands=new Panel { Dock=DockStyle.Top,Height=42 };
+        details=Button("Сведения",132,Inspect);
+        reset=Button("Весь график",151,graph.ResetRange);
+        var right=MediaStyle.Row();
+        right.Dock=DockStyle.Right;
+        right.AutoSize=false;right.WrapContents=false;right.Width=304;
+        right.Controls.AddRange(new Control[]{reset,details});
+        status.Dock=DockStyle.Fill;
+        commands.Controls.AddRange(new Control[]{status,right});
+        empty.Dock=DockStyle.Fill;
+        empty.TextAlign=ContentAlignment.MiddleCenter;
+        empty.BackColor=MediaStyle.Field;
+        view.PaintRow=PaintEvent;
+        view.Changed=delegate { details.Enabled=view.SelectedItem!=null; };
+        view.DoubleClick+=delegate { if(details.Enabled)details.PerformClick(); };
+        view.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter && details.Enabled){details.PerformClick();e.SuppressKeyPress=true;}};
+        bottom.Controls.AddRange(new Control[]{view,empty,commands});
+        workspace.Controls.Add(top,0,0);
+        workspace.Controls.Add(bottom,0,1);
+        main.Controls.AddRange(new Control[]{workspace,stats,optionsRow});
+        main.Visible=false;
+        Welcome();
+        Controls.AddRange(new Control[]{main,intro,state,bar});
+        ControlsForSource();
+        Note("Для трассировки нужен доступ администратора. Готовые отчёты открываются локально.");
+        Every(1000,Poll);
+        Open();
+    }
+    void Welcome()
+    {
+        var table=new TableLayoutPanel { ColumnCount=1,RowCount=3,Dock=DockStyle.Fill,Padding=new Padding(0,6,0,2) };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        foreach(var item in new[]{
+            new[]{"Поиск причины рывков","В Stuttometer выберите игру. Ctrl + F11 запускает и останавливает трассировку. "+
+                "В инспекторе доступны причины, драйверы и график проблемного кадра."},
+            new[]{"Разбор записи","Перетащите сюда CSV из PresentMon или JSON и JSONL из Stuttometer. "+
+                "На графике можно выделить интервал и открыть сведения о событии."},
+            new[]{"Наблюдение за FPS","Для собственного CSV выберите PresentMon CLI 2.x. Включите «Следить» для обновления графика "+
+                "и уведомлений о длинных кадрах."}})
+        {
+            table.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
+            var card=new Panel { Dock=DockStyle.Fill,Padding=new Padding(18,9,18,8),BackColor=MediaStyle.Field,
+                Margin=new Padding(2,5,2,5) };
+            var title=Caption(34);
+            title.ForeColor=MediaStyle.Accent; title.Text=item[0];
+            var content=Caption(58);
+            content.Text=item[1];content.Dock=DockStyle.Fill;content.TextAlign=ContentAlignment.TopLeft;
+            card.Controls.AddRange(new Control[]{content,title});
+            table.Controls.Add(card);
+        }
+        intro.Controls.Add(table);
+    }
+    protected override void Open()
+    {
+        if(host==null && !closed) Reveal();
+    }
+    async void StartFull()
+    {
+        try
+        {
+            await full.Open(this,original);
+            if(!closed && full.Running)Note("Stuttometer открыт. Выберите приложение. Ctrl + F11 переключает захват ETW.");
+        }
+        catch(Exception e) { if(!closed)Note(e.Message); }
+    }
+    void PaintEvent(int index,Graphics graphics,Rectangle r,bool active)
+    {
+        if(selected==null || index<0 || index>=selected.Incidents.Length)return;
+        var item=selected.Incidents[index];
+        if(active)using(var fill=new SolidBrush(Color.FromArgb(42,Accent)))graphics.FillRectangle(fill,r);
+        int a=r.Width*21/100,b=r.Width*15/100,c=r.Width*12/100;
+        MediaStyle.Draw(graphics,item.Category,Font,new Rectangle(11,r.Top,a-15,r.Height),MediaStyle.Sub);
+        MediaStyle.Draw(graphics,item.Ms.ToString("F2")+" мс",Font,new Rectangle(a,r.Top,b-6,r.Height),Accent);
+        MediaStyle.Draw(graphics,item.Title,Font,new Rectangle(a+b,r.Top,r.Width-a-b-c-8,r.Height),Ink);
+        if(item.Confidence>0)MediaStyle.Draw(graphics,item.Confidence.ToString("P0"),Font,
+            new Rectangle(r.Right-c,r.Top,c-12,r.Height),MediaStyle.Sub,TextFormatFlags.Right);
+    }
+    void InspectRow(long row)
+    {
+        if(selected==null)return;
+        int i=Array.FindIndex(selected.Incidents,item=>item.Row==row);
+        if(i<0){point.Text="Для этого интервала нет отдельного события. Выберите строку в списке.";return;}
+        view.SelectedIndex=i;
+        Inspect();
+    }
+    sealed class Detail : Orbit
+    {
+        internal Detail(TraceSeries series,TraceSeries.Event item)
+        {
+            Text=series.IsBundle?"Событие "+item.Row+"   ·   "+item.Category:"Время кадра   ·   строка "+item.Row;
+            Padding=new Padding(18,0,18,18);
+            Size=new Size(708,494);
+            MinimumSize=new Size(558,344);
+            var body=new TraceScroll(series.Description(item));
+            var name=Caption(42);
+            name.Text=series.ToString()+"   ·   "+(item.Title.Length>24?item.Title.Substring(0,23)+"…":item.Title);
+            name.ForeColor=Ink;
+            Controls.Add(body);
+            var sample=item.Frames;
+            if(!series.IsBundle)
+            {
+                int index=Array.FindIndex(series.Frames,f=>f.Row==item.Row);
+                sample=series.Frames.Skip(Math.Max(0,index-60)).Take(121).ToArray();
+            }
+            if(sample!=null && sample.Length!=0)
+            {
+                var chart=new TraceChart { Height=148,Dock=DockStyle.Top };
+                var note=Caption(30);
+                chart.Describe=text=>note.Text=text??"Время кадров вокруг события";
+                chart.Fill(null,sample,series.Limit);
+                Controls.Add(note);Controls.Add(chart);
+            }
+            Controls.Add(name);
+            Shown+=delegate { body.Focus(); };
+            KeyPreview=true;KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)Close();};
+        }
+    }
+    void Inspect()
+    {
+        var item=view.SelectedItem;
+        if(item==null || selected==null)return;
+        using(var dialog=new Detail(selected,item))dialog.ShowDialog(this);
+    }
+    void Display()
+    {
+        int position=process.SelectedIndex;
+        selected=position>=0 && position<options.Length?options[position]:null;
+        bool active=selected!=null;
+        main.Visible=active;
+        intro.Visible=!active;
+        if(!active)
+        {
+            stats.Data=null;
+            graph.Fill(null,new Recording.Frame[0],0);
+            view.Set(new TraceSeries.Event[0]);
+            ControlsForSource();
+            return;
+        }
+        if(!selected.IsBundle && selected.Limit!=Math.Max(threshold.Value,2*selected.Median))selected.Apply(threshold.Value);
+        stats.Data=selected;
+        string interval=selected.IsBundle?"События Stuttometer":selected.Count.ToString("N0")+" кадров   ·   порог "+selected.Limit.ToString("F1")+" мс";
+        caption=interval+"   ·   Выделите интервал мышью. Правая кнопка сбрасывает выбор.";
+        graph.Fill(selected,selected.Frames,selected.Limit);
+        hint.SetToolTip(process,selected.Name);
+        status.Text=selected.IsBundle?"События   ·   "+selected.SpikeCount+"   ·   гипотезы Stuttometer":
+            "Самые длинные кадры   ·   "+selected.Incidents.Length+" из "+selected.SpikeCount;
+        view.Set(selected.Incidents);
+        empty.Text=selected.IsBundle?"В этом отчёте нет отдельных событий.":"Кадры не превышают порог и двойную медиану одновременно.";
+        view.Visible=selected.Incidents.Length>0;
+        empty.Visible=selected.Incidents.Length==0;
+        ControlsForSource();
+        WarnSpike();
+    }
+    void WarnSpike()
+    {
+        if(selected==null || selected.IsBundle || selected.Count==0)return;
+        var spike=selected.Incidents.FirstOrDefault(e=>e.Row>latest);
+        if(latest>0 && live.Checked && notify.Checked && spike!=null && DateTime.UtcNow>nextNotice)
+        {
+            nextNotice=DateTime.UtcNow.AddSeconds(15);
+            alerts.Visible=true;
+            alerts.ShowBalloonTip(4000,"Длинный кадр",selected+"   ·   "+spike.Ms.ToString("F1")+" мс   ·   строка "+spike.Row,ToolTipIcon.Warning);
+        }
+        latest=selected.Frames[selected.Frames.Length-1].Row;
+    }
+    void Bind(TraceSeries[] next)
+    {
+        string prior=selected==null?"":selected.Name;
+        int i=Math.Max(0,Array.FindIndex(next,data=>data.Name==prior));
+        bool rebuild=next.Length!=options.Length || !next.Select(v=>v.Name).SequenceEqual(options.Select(v=>v.Name));
+        options=next;
+        filling=true;
+        try { if(rebuild)process.Set(next.Select(v=>v.ToString()),i); }
+        finally { filling=false; }
+        if(next.Length==0 || next[i].Name!=prior)latest=0;
+        Display();
+    }
     void StartCapture()
     {
-        using (var exe = new OpenFileDialog { Filter = "PresentMon CLI|PresentMon*.exe", Title = "Выберите доверенный PresentMon CLI из официального выпуска" })
-        using (var csv = new SaveFileDialog { Filter = "Новый CSV|*.csv", FileName = "Frames-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv" })
+        using(var exe=new OpenFileDialog{Filter="PresentMon CLI|PresentMon*.exe",Title="Выберите доверенный PresentMon CLI 2.x",RestoreDirectory=true})
+        using(var csv=new SaveFileDialog { Filter="Новый CSV|*.csv",Title="Запись всех приложений, включая имена. До 5 минут или 256 МиБ",
+            FileName="Frames-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".csv",RestoreDirectory=true })
         {
-            if (exe.ShowDialog(this) != DialogResult.OK || csv.ShowDialog(this) != DialogResult.OK) return;
-            if (File.Exists(csv.FileName)) throw new IOException("Укажите новое имя файла CSV.");
-            capture = new LiveCapture(exe.FileName,csv.FileName);
-            path = csv.FileName;
-            state.Text = "Идёт запись всех приложений. До 5 минут или 256 МиБ. CSV сохраняется на диске.";
-            start.Enabled = open.Enabled = live.Enabled = false;
-            stop.Enabled = true;
-            if (live.Checked) Reload(); else live.Checked = true;
+            if(exe.ShowDialog(this)!=DialogResult.OK || csv.ShowDialog(this)!=DialogResult.OK)return;
+            if(File.Exists(csv.FileName))throw new IOException("Укажите новое имя файла CSV.");
+            capture=new LiveCapture(exe.FileName,csv.FileName);
+            path=csv.FileName;
+            filling=true; live.Checked=true; filling=false;
+            Reload();
+            Note("Запись всех приложений. До 5 минут или 256 МиБ. CSV сохраняется на диске.");
         }
     }
+    Task stopTask;
     async void StopCapture()
     {
-        var current = capture;
-        if (current == null || stopping) return;
-        stop.Enabled = false;
-        stopping = true;
-        state.Text = "Остановка сеанса PresentMon…";
-        try { await Task.Run((Action)current.Stop); }
-        catch (Exception e) { if (!IsDisposed) state.Text = e.Message; }
-        finally { stopping = false; if (!IsDisposed) stop.Enabled = true; }
+        var current=capture;
+        if(current==null || stopping)return;
+        stopping=true;ControlsForSource();
+        Note("Остановка сеанса PresentMon…");
+        try { stopTask=Task.Run((Action)current.Stop); await stopTask; }
+        catch(Exception e) { if(!closed)Note(e.Message); }
+        finally { stopping=false; if(!closed)ControlsForSource(); }
     }
     void Poll()
     {
-        if (capture != null && !stopping && capture.Finished)
+        if(closed)return;
+        string message;
+        if(full.Collect(out message)){Note(message);original.Text=full.Title;}
+        if(capture!=null && !stopping && capture.Finished)
         {
-            state.Text = capture.Error ?? "Запись завершена. Файл CSV сохранён.";
-            capture.Dispose();
-            capture = null;
-            start.Enabled = open.Enabled = live.Enabled = true;
-            stop.Enabled = false;
+            Note(capture.Error??"Запись завершена. Файл CSV сохранён.");
+            capture.Dispose();capture=null;
+            ControlsForSource();
         }
-        if ((Visible || capture != null || notify.Checked) && live.Checked && !busy) RefreshRows();
+        if((Visible || capture!=null || notify.Checked) && live.Checked && !busy && recording!=null && !graph.IsZoomed)RefreshRows();
     }
     protected override void StopModule()
     {
-        alerts.Dispose();
-        if (capture != null && !stopping)
+        closed=true;
+        debounce.Dispose();alerts.Dispose();hint.Dispose();
+        try
         {
-            try { capture.Stop(); }
-            catch (Exception e) { Debug.WriteLine(e.Message); }
+            if(host!=null)host.Dispose();
+            full.Dispose();
         }
-    }
-
-    protected override void StartModule()
-    {
-        Text = "Анализ FPS · CSV PresentMon";
-        Size = new Size(1030, 660);
-        MinimumSize = new Size(680, 520);
-        Padding = new Padding(16);
-        Controls.Add(view);
-        Controls.Add(point);
-        Controls.Add(graph);
-        var settings = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        settings.Controls.Add(process);
-        settings.Controls.Add(new Label { Text = "Порог, мс", AutoSize = true, Anchor = AnchorStyles.Left });
-        settings.Controls.Add(threshold);
-        settings.Controls.Add(notify);
-        Controls.Add(settings);
-        process.SelectedIndexChanged += delegate { if (!updating) { latest = 0; DisplayFrames(); } };
-        threshold.ValueChanged += delegate { Reload(); };
-        graph.Paint += DrawGraph;
-        graph.MouseMove += (s,e) => {
-            if (frames.Length == 0) return;
-            hover = Math.Max(0,Math.Min(frames.Length-1,e.X*frames.Length/Math.Max(1,graph.Width)));
-            var sample = frames[hover];
-            point.Text = String.Format("Строка {0}   ·   {1:F2} мс   ·   {2:F1} FPS   ·   {3}",
-                sample.Row,sample.Ms,1000/sample.Ms,sample.Ms > limit ? "скачок" : "в пределах порога");
-            graph.Invalidate();
-        };
-        graph.MouseLeave += delegate { DisplayFrames(); };
-        alerts.BalloonTipClicked += delegate { Reveal(); };
-        notify.CheckedChanged += delegate { if (!notify.Checked) alerts.Visible = false; };
-        Controls.Add(status);
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        bar.Controls.Add(open = ButtonFor("Открыть CSV", SelectLog));
-        bar.Controls.Add(start = ButtonFor("Запись CLI…", StartCapture));
-        bar.Controls.Add(stop = ButtonFor("Стоп", StopCapture));
-        stop.Enabled = false;
-        bar.Controls.Add(ButtonFor("Перечитать", Reload));
-        bar.Controls.Add(ButtonFor("Экспорт JSON",Export));
-        bar.Controls.Add(live);
-        Controls.Add(state);
-        state.Text = "Для записи выберите официальный PresentMon CLI 2.x. В CSV попадут имена процессов.";
-        Controls.Add(bar);
-        status.Text = "Скачок — дольше 25 мс и двух медиан. В расчёте последние 120 000 кадров.";
-        live.CheckedChanged += delegate { Reload(); };
-        Every(1000, Poll);
-        Open();
+        finally
+        {
+            if(capture!=null)
+            {
+                try
+                {
+                    if(stopping && stopTask!=null)stopTask.Wait(2850);
+                    else if(!capture.Finished)capture.Stop();
+                    var until=DateTime.UtcNow.AddMilliseconds(600);
+                    while(!capture.Finished && DateTime.UtcNow<until)System.Threading.Thread.Sleep(25);
+                }
+                catch(Exception e) { Console.Error.WriteLine(e.Message); }
+                finally{if(capture.Finished)capture.Dispose();}
+            }
+        }
     }
     void SelectLog()
     {
-        using (var d = new OpenFileDialog { Filter = "PresentMon|*.csv" })
+        using(var d=new OpenFileDialog { Filter="PresentMon и Stuttometer|*.csv;*.json;*.jsonl;*.ndjson|CSV|*.csv|JSON и JSONL|*.json;*.jsonl;*.ndjson",RestoreDirectory=true })
+            if(d.ShowDialog(this)==DialogResult.OK)ReadFile(d.FileName);
+    }
+    void ReadFile(string file)
+    {
+        try
         {
-            if (d.ShowDialog() != DialogResult.OK) return;
-            path = d.FileName;
+            if(!new[]{".csv",".json",".jsonl",".ndjson"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase))
+                throw new IOException("Нужен CSV из PresentMon или сеанс JSON и JSONL из Stuttometer.");
+            path=file;
+            filling=true;
+            live.Checked=false;
+            filling=false;
             Reload();
         }
+        catch(Exception e){Note(e.Message);}
     }
     void Reload()
     {
-        if (path == null) return;
-        recording = new Recording(path) { Threshold = (double)threshold.Value };
-        frames = new Recording.Frame[0];
-        latest = 0;
-        point.Text = "";
-        graph.Invalidate();
-        view.Items.Clear();
-        status.Text = "Чтение " + Path.GetFileName(path) + "…";
+        if(path==null)return;
+        request++;
+        recording=String.Equals(Path.GetExtension(path),".csv",StringComparison.OrdinalIgnoreCase)?new Recording(path):null;
+        latest=0;
+        Bind(new TraceSeries[0]);
+        Note("Чтение "+Path.GetFileName(path)+"…");
         RefreshRows();
     }
     async void RefreshRows()
     {
-        if (busy || recording == null) return;
-        busy = true;
-        var current = recording;
-        bool watch = live.Checked;
+        if(closed || busy || path==null)return;
+        int token=request;
+        busy=true;
         try
         {
-            var rows = await Task.Run(() => current.Read(watch));
-            if (current != recording || IsDisposed) return;
-            status.Text = Path.GetFileName(path) + (watch ? "   ·   наблюдение " + DateTime.Now.ToString("HH:mm:ss") : "") +
-                "\nСкачок превышает заданный порог и две медианы. В расчёте последние 120 000 кадров.";
-            if (rows == null) return;
-            string selected = process.SelectedItem as string;
-            var names = current.Snapshot.GroupBy(f=>f.Name).OrderByDescending(g=>g.Count()).Take(100).Select(g=>g.Key).ToArray();
-            updating = true;
-            process.Items.Clear();
-            process.Items.AddRange(names);
-            process.SelectedIndex = names.Length == 0 ? -1 : Math.Max(0,Array.IndexOf(names,selected));
-            updating = false;
-            if (selected != process.SelectedItem as string) latest = 0;
-            DisplayFrames();
-            int scroll = view.TopIndex;
-            view.BeginUpdate();
+            var current=recording;
+            var file=path;
+            bool watch=live.Checked;
+            TraceSeries[] data;
+            if(current==null)
+            {
+                var bundle=await Task.Run(()=>StutterBundle.Read(file));
+                data=new[]{bundle};
+            }
+            else
+            {
+                current.Threshold=threshold.Value;
+                var rows=await Task.Run(()=>current.Read(watch));
+                if(rows==null)return;
+                data=current.Series;
+            }
+            if(closed || token!=request)return;
+            if(current!=null)
+            {
+                if(data.Length==0)
+                {
+                    Bind(data);
+                    Note(watch?"Жду полные строки CSV…":"Нет кадров. Проверьте столбцы времени кадра и кодировку UTF-8.");
+                    return;
+                }
+                Note((capture!=null?"Идёт запись   ·   ":watch?"Наблюдение   ·   ":"")+Path.GetFileName(file)+
+                    "   ·   кадров "+current.Count.ToString("N0")+"   ·   пропущено строк "+current.Skipped.ToString("N0"));
+            }
+            else Note(Path.GetFileName(file)+"   ·   Stuttometer   ·   "+(data[0].Average>0?
+                "выберите событие для просмотра причин и контекста кадра.":"в отчёте нет общей сводки FPS."));
+            Bind(data);
+        }
+        catch(Exception e)
+        {
+            if(!closed && token==request)Note(e is ArgumentException?"Не удалось прочитать отчёт. Проверьте формат JSON и кодировку UTF-8.":e.Message);
+        }
+        finally { busy=false;if(!closed && token!=request)RefreshRows(); }
+    }
+    async void Export()
+    {
+        var data=selected;
+        if(data==null)return;
+        using(var picker=new SaveFileDialog { Filter="Сводка JSON|*.json",FileName="sTools-frames.json",RestoreDirectory=true })
+        {
             try
             {
-                view.Items.Clear();
-                view.Items.AddRange(rows);
-                if (scroll >= 0 && scroll < rows.Length) view.TopIndex = scroll;
+                if(picker.ShowDialog(this)!=DialogResult.OK)return;
+                var file=picker.FileName;
+                if(String.Equals(file,path,StringComparison.OrdinalIgnoreCase))throw new IOException("Выберите отдельный файл для сводки.");
+                bool redact=anonymous.Checked;
+                await Task.Run(delegate {
+                    string json=data.Report(redact);
+                    string temp=file+"."+Guid.NewGuid().ToString("N")+".new";
+                    try
+                    {
+                        File.WriteAllText(temp,json,new UTF8Encoding(false));
+                        if(File.Exists(file))File.Replace(temp,file,null);else File.Move(temp,file);
+                    }
+                    finally { if(File.Exists(temp))File.Delete(temp); }
+                });
+                Note("Сводка сохранена   ·   "+Path.GetFileName(file));
             }
-            finally { view.EndUpdate(); }
-        }
-        catch (Exception e)
-        {
-            if (current == recording && !IsDisposed) status.Text = e.Message;
-        }
-        finally
-        {
-            busy = false;
-            if (current != recording && !IsDisposed) RefreshRows();
+            catch(Exception e) { if(!closed)Warn(e.Message); }
         }
     }
 }

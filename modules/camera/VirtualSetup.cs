@@ -1,0 +1,149 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Diagnostics;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+// The elevated helper accepts two fixed verbs and contains its own DLL.
+// No elevated code accepts an installation path, binary or registry key
+// from the user profile. The camera module itself remains unprivileged.
+static class VirtualSetup
+{
+    internal const string SourceId="{8073F0CF-C152-4FF2-B4B5-176F0CB289A4}";
+    internal const string Resource="sTools.CameraSetup.exe",Digest="sTools.CameraSource.sha256";
+    internal enum Availability { Unsupported,Missing,Ready,Outdated,Conflict,Unavailable }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr LoadLibraryEx(string name,IntPtr file,int flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Ansi,ExactSpelling=true)]
+    static extern IntPtr GetProcAddress(IntPtr library,string function);
+    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr library);
+    [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid key,uint flags,IntPtr token,out IntPtr path);
+    static string Destination()
+    {
+        Guid key=new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
+        IntPtr path;
+        Marshal.ThrowExceptionForHR(SHGetKnownFolderPath(ref key,0,IntPtr.Zero,out path));
+        try{return Path.Combine(Marshal.PtrToStringUni(path),"sTools Camera","sTools.CameraSource.dll");}
+        finally{Marshal.FreeCoTaskMem(path);}
+    }
+    static bool Supported()
+    {
+        if(Environment.OSVersion.Platform!=PlatformID.Win32NT || !Environment.Is64BitProcess)return false;
+        IntPtr group=LoadLibraryEx("mfsensorgroup.dll",IntPtr.Zero,0x800);
+        if(group==IntPtr.Zero)return false;
+        try{return GetProcAddress(group,"MFCreateVirtualCamera")!=IntPtr.Zero;}
+        finally{FreeLibrary(group);}
+    }
+    static string Hash(Stream stream)
+    {
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+    }
+    internal static string ReadHash()
+    {
+        var assembly=Assembly.GetExecutingAssembly();
+        using(var content=assembly.GetManifestResourceStream(Digest))
+        {
+            if(content==null || content.Length>80)return "";
+            using(var reader=new StreamReader(content,Encoding.ASCII))
+            {
+                string value=reader.ReadToEnd().Trim();
+                return value.Length==64 && value.All(Uri.IsHexDigit)?value.ToLowerInvariant():"";
+            }
+        }
+    }
+    internal static Availability Status()
+    {
+        if(!Supported())return Availability.Unsupported;
+        string digest=ReadHash();
+        if(digest.Length==0 || !Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains(Resource))
+            return Availability.Unavailable;
+        using(var machine=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
+        using(var parent=machine.OpenSubKey(@"SOFTWARE\Classes\CLSID\"+SourceId))
+        {
+            if(parent==null)return Availability.Missing;
+            string file=Destination();
+            using(var child=parent.OpenSubKey("InprocServer32"))
+            {
+                if(child==null || !Object.Equals(parent.GetValue(""),"sTools Camera Source 1") ||
+                    !Object.Equals(child.GetValue("ThreadingModel"),"Both") || !Object.Equals(child.GetValue(""),file))
+                    return Availability.Conflict;
+            }
+            if(!File.Exists(file))return Availability.Outdated;
+            if((File.GetAttributes(Path.GetDirectoryName(file))&FileAttributes.ReparsePoint)!=0 ||
+               (File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return Availability.Conflict;
+            using(var input=File.OpenRead(file))
+                return input.Length<=2*1024*1024 && Hash(input)==digest?Availability.Ready:Availability.Outdated;
+        }
+    }
+    static string Explain(int code)
+    {
+        int error=code&65535;
+        if(error==32 || error==33)return "Закройте приложения, которые используют виртуальную камеру, и повторите.";
+        if(error==183 || error==80)return "Каталог уже занят. Удалите прежний источник через sTools.";
+        if(error==5)return "Нет прав или не удалось проверить владельца и разрешения установки.";
+        return "Не удалось изменить источник. Код 0x"+code.ToString("X8")+".";
+    }
+    // Called only by the explicit confirmation button. No installation from
+    // startup, preview, session management, or gesture handlers.
+    internal static void Change(bool add)
+    {
+        var current=Status();
+        if(add?current!=Availability.Missing:current!=Availability.Ready && current!=Availability.Outdated)
+            throw new InvalidOperationException("Состояние компонента изменилось. Обновите список.");
+        string basePath=Path.GetTempPath();
+        if(!Path.IsPathRooted(basePath) || basePath.StartsWith(@"\\") ||
+           (File.GetAttributes(basePath)&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Для установки нужна локальная временная папка.");
+        string dir=Path.Combine(basePath,"sTools-camera-"+Guid.NewGuid().ToString("N"));
+        string exe=Path.Combine(dir,"stools-camera-setup.exe");
+        var acl=new DirectorySecurity();
+        acl.SetAccessRuleProtection(true,false);
+        using(var currentUser=WindowsIdentity.GetCurrent())
+        {
+            foreach(var sid in new[]{currentUser.User,new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null),
+                    new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null)})
+                acl.AddAccessRule(new FileSystemAccessRule(sid,FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
+        }
+        Directory.CreateDirectory(dir,acl);
+        try
+        {
+            using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream(Resource))
+            {
+                if(resource==null || resource.Length<4096 || resource.Length>2*1024*1024)
+                    throw new InvalidDataException("Проверьте сборку модуля камеры.");
+                string digest=Hash(resource);
+                resource.Position=0;
+                using(var output=File.Open(exe,FileMode.CreateNew,FileAccess.Write,FileShare.None))resource.CopyTo(output);
+                using(var locked=File.Open(exe,FileMode.Open,FileAccess.Read,FileShare.Read))
+                {
+                    if(Hash(locked)!=digest)throw new IOException("Файлы установки изменились.");
+                    var info=new ProcessStartInfo(exe,add?"--install":"--remove"){
+                        Verb="runas",UseShellExecute=true,WorkingDirectory=Environment.SystemDirectory};
+                    using(var process=Process.Start(info))
+                    {
+                        if(process==null)throw new IOException("Не удалось запустить изменение камеры.");
+                        process.WaitForExit();
+                        if(process.ExitCode!=0)throw new IOException(Explain(process.ExitCode));
+                    }
+                }
+            }
+        }
+        catch(System.ComponentModel.Win32Exception e)
+        {
+            if(e.NativeErrorCode!=1223)throw;
+            throw new OperationCanceledException("Подтверждение в Windows отменено.");
+        }
+        finally
+        {
+            if(File.Exists(exe))File.Delete(exe);
+            Directory.Delete(dir,false);
+        }
+    }
+}

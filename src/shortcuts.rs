@@ -4,15 +4,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub type Binding = (u32, u32);
 const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("audio.A", "Звук · автогромкость", (3, 65)),
+    ("audio.G", "Gaming · следующий выход", (3, 71)),
+    ("audio.J", "Chat · следующий выход", (3, 74)),
+    ("audio.K", "Микрофон · следующий вход", (3, 75)),
     ("tasks.T", "Процессы · показать", (3, 84)),
     ("history.I", "История · показать", (3, 73)),
     ("desktop.Space", "Управление Smooth", (3, 32)),
-    ("pets.P", "Питомцы · следовать за курсором", (3, 80)),
+    ("pets.P", "Codex Pets · показать", (3, 80)),
     ("preview.Space", "Просмотр · в Проводнике", (0, 32)),
     ("home.H", "Дом · сценарии", (3, 72)),
     ("voice.D", "Диктовка · начать или закончить", (3, 68)),
     ("voice.X", "Диктовка · отменить", (3, 88)),
     ("layout.L", "Помощник · поменять раскладку", (3, 76)),
+    ("layout.R", "Помощник · действия с выделением", (3, 82)),
     ("convert.C", "Конвертер · открыть", (3, 67)),
     ("capture.S", "Снимок · область", (3, 83)),
     ("capture.W", "Снимок · окно", (3, 87)),
@@ -58,6 +62,27 @@ fn read(db: &Store, index: usize) -> Binding {
 }
 pub fn audio(db: &Store) -> Binding {
     read(db, 0)
+}
+pub fn cycle(db: &Store, bus: usize) -> Binding {
+    read(db, 1 + bus)
+}
+pub fn unregister(ui: &Hub) {
+    for id in 1..=4 {
+        let _ = platform::audio_hotkey(id, None);
+    }
+    ui.set_audio_key(false);
+}
+pub fn register(db: &Store, ui: &Hub) {
+    for (index, (_, title, _)) in DEFAULTS.iter().take(4).enumerate() {
+        let binding = read(db, index);
+        let ok = binding.1 != 0 && platform::audio_hotkey(index as i32 + 1, Some(binding)).is_ok();
+        if index == 0 {
+            ui.set_audio_key(ok);
+        }
+        if !ok && binding.1 != 0 {
+            ui.set_status(format!("{title} · сочетание занято").into());
+        }
+    }
 }
 pub fn env(db: &Store, module: &str) -> String {
     DEFAULTS
@@ -171,10 +196,8 @@ impl State {
                 .map_err(err)?;
             if self.active(module) {
                 if module == "audio" {
-                    if ui.get_audio_key() {
-                        let _ = platform::audio_hotkey(None);
-                    }
-                    ui.set_audio_key(k != 0 && platform::audio_hotkey(Some((m, k))).is_ok());
+                    unregister(ui);
+                    register(&self.db, ui);
                 } else if let Some(c) = self.workers.remove(module) {
                     packages::stop(c);
                     self.launch(ui, module)?;

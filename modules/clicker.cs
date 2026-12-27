@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -10,7 +11,16 @@ sealed class ClickPlan
 {
     public readonly int Rate, Limit, Seconds;
     public int Sent { get; private set; }
-    long next;
+    long next, releaseAt;
+    public bool ReleaseDue(long ms) { return Sent>0 && ms>=releaseAt; }
+    public static bool AcceptTarget(bool lockWindow, IntPtr tool, IntPtr selected, IntPtr active,
+                                    IntPtr hit, IntPtr owner, IntPtr hitOwner)
+    {
+        if (hit==IntPtr.Zero || active==IntPtr.Zero || hit==tool || active==tool || hitOwner==tool) return false;
+        // A popup created by the target (e.g. a context menu) has its own
+        // root, but remains in the same foreground window's owner chain.
+        return !lockWindow || (selected!=IntPtr.Zero && owner==selected && hitOwner==selected);
+    }
     public ClickPlan(int rate, int limit, int seconds)
     {
         if (rate < 1 || rate > 40 || limit < 0 || limit > 1000000 || seconds < 0 || seconds > 3600)
@@ -32,9 +42,12 @@ sealed class ClickPlan
         if (!Due(ms))
             throw new InvalidOperationException();
         Sent++;
-        next = Math.Max(ms + 1, next + (1000 + Rate - 1) / Rate);
-        if (next == ms + 1)
-            next = ms + 1000 / Rate;
+        // Some programs sample button state once per frame. A DOWN and UP
+        // delivered in the same SendInput call never become visible there.
+        int interval=(1000+Rate-1)/Rate;
+        releaseAt=ms+Math.Min(40,Math.Max(10,interval/3));
+        next+=interval;
+        if(next<=releaseAt) next=ms+interval;
     }
 }
 class Tool : Orbit
@@ -60,133 +73,325 @@ class Tool : Orbit
     static extern IntPtr GetAncestor(IntPtr h, int flags);
     [DllImport("user32.dll")]
     static extern bool SetCursorPos(int x, int y);
-    readonly NumericUpDown rate = Number(1, 40, 8), limit = Number(0, 1000000, 0), seconds = Number(0, 3600, 0);
-    readonly CheckBox hold = Option("Только при удержании", false), lockFocus = Option("Стоп при смене окна", true),
-                      fixedPoint = Option("Фиксированная точка", false);
-    readonly Timer timer = new Timer { Interval = 10 };
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    static IntPtr RootOwner(IntPtr window)
+    {
+        if(window==IntPtr.Zero) return IntPtr.Zero;
+        IntPtr parent=GetAncestor(window,3);
+        // Modal dialogs disable their parent. Never follow the cursor into
+        // a confirmation prompt while the original window is blocked.
+        return parent!=IntPtr.Zero && IsWindowEnabled(parent) ? parent : window;
+    }
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
+
+    static readonly bool dark=Surface.GetBrightness()<.5f;
+    static readonly Color field=dark ? Color.FromArgb(21,23,26) : Color.FromArgb(249,248,247);
+    static readonly Color border=dark ? Color.FromArgb(54,57,62) : Color.FromArgb(209,205,202);
+    static readonly Color muted=dark ? Color.FromArgb(188,190,195) : Color.FromArgb(91,89,90);
+    static GraphicsPath Round(Rectangle r,int d)
+    {
+        var path=new GraphicsPath();
+        d=Math.Min(d,Math.Min(r.Width,r.Height));
+        path.AddArc(r.Left,r.Top,d,d,180,90);
+        path.AddArc(r.Right-d,r.Top,d,d,270,90);
+        path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);
+        path.AddArc(r.Left,r.Bottom-d,d,d,90,90);
+        path.CloseFigure();
+        return path;
+    }
+    const TextFormatFlags middle=TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|
+        TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis;
+    sealed class Toggle : CheckBox
+    {
+        internal Toggle(string title,bool initial)
+        {
+            Text=title;
+            Checked=initial;
+            AutoSize=false;
+            DoubleBuffered=true;
+            Cursor=Cursors.Hand;
+            AccessibleName=title;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if(SystemInformation.HighContrast) { base.OnPaint(e); return; }
+            var g=e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            int h=Math.Max(8,Height*3/5),gap=Math.Max(2,h/8);
+            var track=new Rectangle(1,(Height-h)/2,2*h,h);
+            using(var path=Round(track,h))
+            using(var fill=new SolidBrush(Checked && Enabled ? Accent : border))
+                g.FillPath(fill,path);
+            using(var knob=new SolidBrush(!Enabled ? muted : Checked ? Color.White : Ink))
+                g.FillEllipse(knob,track.X+gap+(Checked?h:0),track.Y+gap,h-gap*2,h-gap*2);
+            TextRenderer.DrawText(g,Text,Font,new Rectangle(track.Right+6,0,Width-track.Right-6,Height),
+                Enabled ? Ink : muted,middle);
+            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,ClientRectangle,Ink,BackColor);
+        }
+    }
+    sealed class Step : Button
+    {
+        readonly int direction;
+        internal Step(int value,string label)
+        {
+            direction=value;
+            DoubleBuffered=true;
+            TabStop=false;
+            FlatStyle=FlatStyle.Flat;
+            FlatAppearance.BorderSize=0;
+            Cursor=Cursors.Hand;
+            AccessibleName=(value>0 ? "Увеличить " : "Уменьшить ")+label;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            bool over=ClientRectangle.Contains(PointToClient(Cursor.Position));
+            var g=e.Graphics;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.Clear(field);
+            if(over && Enabled) using(var hover=new SolidBrush(border))
+                g.FillEllipse(hover,1,1,Width-3,Height-3);
+            int x=Width/2,y=Height/2,r=Math.Max(3,Width/6);
+            using(var pen=new Pen(Enabled?Ink:muted,Math.Max(1f,Width/19f)))
+            {
+                g.DrawLine(pen,x-r,y,x+r,y);
+                if(direction>0) g.DrawLine(pen,x,y-r,x,y+r);
+            }
+        }
+    }
+    sealed class Amount : UserControl
+    {
+        readonly TextBox edit=new TextBox { BorderStyle=BorderStyle.None, BackColor=field, ForeColor=Ink,
+            TextAlign=HorizontalAlignment.Center };
+        readonly Step minus, plus;
+        readonly int minimum,maximum;
+        internal int Value { get; private set; }
+        internal event Action Changed;
+        internal Amount(string title,int min,int max,int value)
+        {
+            DoubleBuffered=true;
+            minimum=min;
+            maximum=max;
+            AccessibleName=edit.AccessibleName=title;
+            var caption=new Label { Text=title,ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft,
+                AutoEllipsis=true,Dock=DockStyle.Top,Height=23 };
+            minus=new Step(-1,title);
+            plus=new Step(1,title);
+            edit.MaxLength=9;
+            bool selectOnClick=false;
+            edit.Enter+=delegate { selectOnClick=true; edit.SelectAll(); };
+            edit.MouseUp+=delegate { if(selectOnClick && edit.SelectionLength==0) edit.SelectAll(); selectOnClick=false; };
+            edit.KeyPress+=(s,e)=> { if(!Char.IsControl(e.KeyChar) && !Char.IsDigit(e.KeyChar))e.Handled=true; };
+            edit.KeyDown+=(s,e)=> {
+                selectOnClick=false;
+                if(e.Control && e.KeyCode==Keys.A)
+                {
+                    edit.SelectAll();
+                    e.SuppressKeyPress=true;
+                }
+                else if(e.KeyCode==Keys.Enter || e.KeyCode==Keys.Up || e.KeyCode==Keys.Down)
+                {
+                    Commit(e.KeyCode==Keys.Enter ? 0 : e.KeyCode==Keys.Up ? 1 : -1);
+                    edit.SelectAll();
+                    e.SuppressKeyPress=true;
+                }
+            };
+            edit.GotFocus+=delegate { Invalidate(); };
+            edit.LostFocus+=delegate { Commit(0); Invalidate(); };
+            minus.Click+=delegate { Commit(-1); };
+            plus.Click+=delegate { Commit(1); };
+            Controls.AddRange(new Control[]{caption,minus,edit,plus});
+            Set(value);
+        }
+        internal void Set(int value)
+        {
+            int before=Value;
+            Value=Math.Max(minimum,Math.Min(maximum,value));
+            edit.Text=Value.ToString();
+            minus.Enabled=Value>minimum;
+            plus.Enabled=Value<maximum;
+            if(Value!=before && Changed!=null) Changed();
+        }
+        internal void Commit(int step)
+        {
+            int number;
+            Set((int.TryParse(edit.Text,out number) ? number : Value)+step);
+        }
+        Rectangle FieldBounds { get { return new Rectangle(1,Height*2/5,Width-3,Height*3/5-2); } }
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if(minus==null || Width<40 || Height<24) return;
+            var box=FieldBounds;
+            int gap=Math.Max(3,box.Height/9),side=box.Height-gap*2;
+            minus.Bounds=new Rectangle(box.Left+gap,box.Top+gap,side,side);
+            plus.Bounds=new Rectangle(box.Right-gap-side,box.Top+gap,side,side);
+            edit.Bounds=new Rectangle(minus.Right+1,box.Top+(box.Height-edit.PreferredHeight)/2,
+                Math.Max(16,plus.Left-minus.Right-2),edit.PreferredHeight);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g=e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var path=Round(FieldBounds,Height/3))
+            using(var fill=new SolidBrush(field))
+            using(var outline=new Pen(edit.Focused?Accent:border,Math.Max(1,Height/65f)))
+            {
+                g.FillPath(fill,path);
+                g.DrawPath(outline,path);
+            }
+        }
+    }
+
+    sealed class Shortcuts : Control
+    {
+        readonly string[] labels={"ЛКМ","ПКМ","Стоп"};
+        readonly string[] keys={HotkeyLabel(Keys.F6),HotkeyLabel(Keys.F7),HotkeyLabel(Keys.F8)};
+        internal Shortcuts()
+        {
+            DoubleBuffered=true;
+            AccessibleRole=AccessibleRole.StaticText;
+            AccessibleName=labels[0]+" "+keys[0]+", "+labels[1]+" "+keys[1]+", "+labels[2]+" "+keys[2];
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g=e.Graphics;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
+            using(var path=Round(new Rectangle(0,0,Width-1,Height-1),Height/2))
+            using(var fill=new SolidBrush(field))
+            using(var line=new Pen(border))
+            {
+                g.FillPath(fill,path);
+                for(int i=0;i<3;i++)
+                {
+                    int x=i*Width/3,w=Width/3;
+                    if(i!=0) g.DrawLine(line,x,Height/4,x,Height*3/4);
+                    TextRenderer.DrawText(g,labels[i],Font,new Rectangle(x,Height/10,w,Height*2/5),
+                        i<2 ? Ink : Accent,middle|TextFormatFlags.HorizontalCenter);
+                    TextRenderer.DrawText(g,keys[i],Font,new Rectangle(x,Height/2,w,Height*2/5),
+                        muted,middle|TextFormatFlags.HorizontalCenter);
+                }
+            }
+        }
+    }
+    readonly Amount rate=new Amount("Кликов в секунду",1,40,8),
+                    limit=new Amount("Лимит кликов",0,1000000,0),
+                    seconds=new Amount("Лимит в секундах",0,3600,0);
+    readonly Toggle hold=new Toggle("При удержании",false), lockFocus=new Toggle("Стоп при смене окна",true),
+        fixedPoint=new Toggle("Фиксированная точка",false);
+    readonly Timer timer = new Timer { Interval=10 };
     readonly Stopwatch clock = new Stopwatch();
-    readonly Label state = new Label { Dock = DockStyle.Bottom, Height = 50, TextAlign = ContentAlignment.MiddleLeft };
-    readonly FlowLayoutPanel config =
-        new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                              AutoScroll = true };
+    readonly Label state = new Label { TextAlign = ContentAlignment.MiddleLeft, UseMnemonic=false };
+    readonly Panel config=new Panel { Dock=DockStyle.Fill };
     readonly Button pick;
     Point target;
-    bool chosen, picking;
+    bool chosen,picking,waiting,precise;
     ClickPlan plan;
     IntPtr focus;
     Keys key;
+    uint release;
     int shown;
-    static CheckBox Option(string label, bool value)
-    {
-        return new CheckBox { Text = label, Checked = value, AutoSize = true, Margin = new Padding(8, 10, 5, 0) };
-    }
-    static NumericUpDown Number(int min, int max, int value)
-    {
-        return new NumericUpDown { Minimum = min, Maximum = max, Value = value, Width = 116,
-                                   Margin = new Padding(8, 8, 3, 0) };
-    }
-    static Label Caption(string text, int width)
-    {
-        return new Label { Text = text, Width = width, Height = 38, TextAlign = ContentAlignment.MiddleLeft,
-                           AutoEllipsis = true };
-    }
-    void Row(params Control[] children)
-    {
-        var panel = new FlowLayoutPanel { Width = 614, Height = 45, WrapContents = false };
-        panel.Controls.AddRange(children);
-        config.Controls.Add(panel);
-    }
     public Tool()
     {
-        Text = "sTools · Автокликер";
-        Size = new Size(694, 454);
-        MinimumSize = new Size(666, 445);
-        Row(Caption("ЛКМ   ·   " + HotkeyLabel(Keys.F6), 200), Caption("ПКМ   ·   " + HotkeyLabel(Keys.F7), 200),
-            Caption("Стоп   ·   " + HotkeyLabel(Keys.F8), 194));
-        Row(Caption("Кликов в секунду", 192), rate, Caption("От 1 до 40", 228));
-        Row(Caption("Остановить после", 192), limit, Caption("кликов   ·   0 без лимита", 255));
-        Row(Caption("Остановить через", 192), seconds, Caption("секунд   ·   0 без лимита", 255));
-        Row(hold, lockFocus);
-        pick = ButtonFor("Выбрать за 3 секунды", Pick);
-        pick.AutoSize = false;
-        pick.Size = new Size(270, 36);
-        Row(fixedPoint, pick);
-        var stop = ButtonFor("Стоп · " + HotkeyLabel(Keys.F8) + "   /   Esc", () => Stop("Остановлено"));
-        stop.Dock = DockStyle.Bottom;
-        stop.Height = 40;
-        Controls.AddRange(new Control[] { config, stop, state });
-        state.Text = "Нажмите сочетание в нужном окне. Повторное нажатие остановит клики.";
-        timer.Tick += delegate
-        {
-            try
-            {
-                TickClicks();
-            }
-            catch (Exception e)
-            {
-                Stop(e.Message);
-            }
+        Text="sTools · Автокликер";
+        FormBorderStyle=FormBorderStyle.FixedToolWindow;
+        Padding=new Padding(20,0,20,16);
+        ClientSize=new Size(604,338);
+        var shortcuts=new Shortcuts { Bounds=new Rectangle(0,2,564,62) };
+        rate.Bounds=new Rectangle(0,78,180,66);
+        limit.Bounds=new Rectangle(192,78,180,66);
+        seconds.Bounds=new Rectangle(384,78,180,66);
+        var note=new Label { Text="Скорость 1–40. Ноль в лимитах снимает ограничение.", ForeColor=muted,
+            TextAlign=ContentAlignment.MiddleLeft, Bounds=new Rectangle(0,147,564,25) };
+        hold.Bounds=new Rectangle(0,183,252,31);
+        lockFocus.Bounds=new Rectangle(278,183,286,31);
+        fixedPoint.Bounds=new Rectangle(0,224,276,31);
+        pick=ButtonFor("Выбрать точку за 3 с",Pick);
+        pick.AutoSize=false;
+        pick.Bounds=new Rectangle(270,218,294,43);
+        var status=new Panel{Dock=DockStyle.Bottom,Height=52};
+        var stop=ButtonFor("Стоп   ·   Esc",()=>Stop("Остановлено"));
+        stop.AutoSize=false;
+        stop.Bounds=new Rectangle(414,6,150,43);
+        state.Bounds=new Rectangle(0,0,403,52);
+        state.ForeColor=muted;
+        status.Controls.AddRange(new Control[]{state,stop});
+        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,hold,lockFocus,fixedPoint,pick});
+        Controls.Add(config);
+        Controls.Add(status);
+        timer.Tick+=delegate {
+            try { TickClicks(); }
+            catch(Exception e) { Stop(e.Message); }
         };
-        VisibleChanged += delegate
-        {
-            if (!Visible)
-                Stop("Остановлено");
-        };
-        if (File.Exists(settings))
-        {
-            var prefs = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(settings));
-            if (prefs != null)
-            {
-                rate.Value = Math.Max(1, Math.Min(40, prefs.Rate));
-                limit.Value = Math.Max(0, Math.Min(1000000, prefs.Limit));
-                seconds.Value = Math.Max(0, Math.Min(3600, prefs.Seconds));
-                hold.Checked = prefs.Hold;
-                lockFocus.Checked = prefs.LockFocus;
-            }
-        }
-        foreach (var number in new[] { rate, limit, seconds })
-            number.ValueChanged += delegate
-            {
-                SaveSettings();
-            };
-        hold.CheckedChanged += delegate
-        {
-            SaveSettings();
-        };
-        lockFocus.CheckedChanged += delegate
-        {
-            SaveSettings();
-        };
+        LoadSettings();
+        rate.Changed+=SaveSettings;
+        limit.Changed+=SaveSettings;
+        seconds.Changed+=SaveSettings;
+        hold.CheckedChanged+=delegate { SaveSettings(); Hint(); };
+        lockFocus.CheckedChanged+=delegate { SaveSettings(); };
+        fixedPoint.CheckedChanged+=delegate { if(fixedPoint.Checked && !chosen) Pick(); };
     }
-    readonly string settings = Path.Combine(Root, "clicker-settings.json");
+    void Hint()
+    {
+        state.Text=hold.Checked ?
+            (EffectiveModifiers(Keys.F6)!=0 || EffectiveModifiers(Keys.F7)!=0 ?
+                "Удерживайте сочетание. Зажатые клавиши тоже передаются в окно." :
+                "Удерживайте клавишу в нужном окне.") :
+            "Нажмите сочетание в нужном окне. Повторите для остановки.";
+    }
+    readonly string settings=Path.Combine(Root,"clicker-settings.json");
     public sealed class Preferences
     {
-        public int Rate = 8, Limit, Seconds;
-        public bool Hold, LockFocus = true;
+        public int Rate=8,Limit,Seconds;
+        public bool Hold,LockFocus=true;
+    }
+    void LoadSettings()
+    {
+        try
+        {
+            if(File.Exists(settings))
+            {
+                if(new FileInfo(settings).Length>4096) throw new InvalidDataException("Слишком большой файл параметров.");
+                var prefs=new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(settings));
+                if(prefs!=null)
+                {
+                    rate.Set(prefs.Rate);
+                    limit.Set(prefs.Limit);
+                    seconds.Set(prefs.Seconds);
+                    hold.Checked=prefs.Hold;
+                    lockFocus.Checked=prefs.LockFocus;
+                }
+            }
+            Hint();
+        }
+        catch(Exception e) { state.Text="Не удалось загрузить параметры. "+e.Message; }
     }
     void SaveSettings()
     {
         try
         {
-            var prefs =
-                new Preferences { Rate = (int)rate.Value, Limit = (int)limit.Value, Seconds = (int)seconds.Value,
-                                  Hold = hold.Checked, LockFocus = lockFocus.Checked };
-            File.WriteAllText(settings, new JavaScriptSerializer().Serialize(prefs));
+            var prefs=new Preferences { Rate=rate.Value,Limit=limit.Value,Seconds=seconds.Value,
+                Hold=hold.Checked,LockFocus=lockFocus.Checked };
+            string temp=settings+"."+Guid.NewGuid().ToString("N")+".part";
+            try
+            {
+                File.WriteAllText(temp,new JavaScriptSerializer().Serialize(prefs));
+                if(File.Exists(settings)) File.Replace(temp,settings,null);
+                else File.Move(temp,settings);
+            }
+            finally { if(File.Exists(temp)) File.Delete(temp); }
         }
-        catch (IOException e)
-        {
-            state.Text = e.Message;
-        }
-        catch (UnauthorizedAccessException e)
-        {
-            state.Text = e.Message;
-        }
+        catch(IOException e) { state.Text=e.Message; }
+        catch(UnauthorizedAccessException e) { state.Text=e.Message; }
     }
     protected override void StartModule()
     {
-        Hotkey(Keys.F8, () => Stop("Остановлено"));
-        Hotkey(Keys.F6, () => Begin(Keys.F6));
-        Hotkey(Keys.F7, () => Begin(Keys.F7));
+        Hotkey(Keys.F8,()=> { if(plan!=null || picking) Stop("Остановлено"); });
+        Hotkey(Keys.F6,()=>Begin(Keys.F6));
+        Hotkey(Keys.F7,()=>Begin(Keys.F7));
     }
     protected override void StopModule()
     {
@@ -195,118 +400,153 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        Stop(hold.Checked ? "Удерживайте сочетание для серии кликов." :
-            "Нажмите сочетание в нужном окне. Повторное нажатие остановит клики.");
+        if(plan!=null || picking) Stop("Остановлено");
         Reveal();
     }
     void Pick()
     {
-        if (picking)
-        {
-            Stop("Выбор отменён");
-            return;
-        }
-        Stop("Выбор точки");
-        picking = true;
+        if(plan!=null || picking) { Stop("Выбор отменён"); return; }
+        picking=true;
         clock.Restart();
         timer.Start();
+        state.Text="Наведите курсор на цель. Esc отменяет выбор.";
+        pick.Text="Отменить";
     }
     void Begin(Keys button)
     {
-        if (plan != null && hold.Checked && key == button) return;
-        if (plan != null || picking)
+        if(picking) { Stop("Выбор отменён"); return; }
+        if(plan!=null)
         {
+            if(hold.Checked && key==button) return;
+            bool same=button==key;
             Stop("Остановлено");
-            return;
+            if(same) return;
         }
-        if (fixedPoint.Checked && !chosen)
+        if(fixedPoint.Checked && !chosen) { Open(); state.Text="Сначала выберите точку."; return; }
+        focus=RootOwner(GetForegroundWindow());
+        if(focus==IntPtr.Zero || focus==Handle)
         {
             Open();
-            state.Text = "Сначала выберите точку.";
+            state.Text="Сначала перейдите в другое окно.";
             return;
         }
-        focus = GetForegroundWindow();
-        if (focus == IntPtr.Zero || focus == Handle)
-        {
-            Open();
-            state.Text = "Сначала перейдите в другое окно.";
-            return;
-        }
-        plan = new ClickPlan((int)rate.Value, (int)limit.Value, (int)seconds.Value);
-        key = button;
-        shown = 0;
-        config.Enabled = false;
+        rate.Commit(0);
+        limit.Commit(0);
+        seconds.Commit(0);
+        plan=new ClickPlan(rate.Value,limit.Value,seconds.Value);
+        key=button;
+        shown=0;
+        config.Enabled=false;
+        waiting=!hold.Checked;
+        if(waiting) state.Text="Отпустите сочетание для запуска.";
+        if(plan.Rate>=16 && Environment.OSVersion.Platform==PlatformID.Win32NT)
+            precise=timeBeginPeriod(1)==0;
         clock.Restart();
         timer.Start();
+    }
+    static bool Send(uint flags)
+    {
+        var input=new Input { mouse=new Mouse { flags=flags } };
+        return SendInput(1,new[]{input},Marshal.SizeOf(typeof(Input)))==1;
+    }
+    bool ReleaseButton()
+    {
+        if(release==0) return true;
+        if(!Send(release)) return false;
+        release=0;
+        return true;
     }
     void Stop(string reason)
     {
         timer.Stop();
         clock.Stop();
-        picking = false;
-        config.Enabled = true;
-        state.Text = reason + (plan == null ? "" : "   ·   Кликов " + plan.Sent);
-        plan = null;
+        if(!ReleaseButton()) reason="Windows отклонила отпускание кнопки.";
+        if(precise) { timeEndPeriod(1); precise=false; }
+        if(picking)
+        {
+            picking=false;
+            if(!chosen) fixedPoint.Checked=false;
+            pick.Text=chosen ? "X "+target.X+"    Y "+target.Y+"    ·    Изменить" : "Выбрать точку за 3 с";
+        }
+        waiting=false;
+        config.Enabled=true;
+        state.Text=reason+(plan==null ? "" : "   ·   Кликов "+plan.Sent);
+        plan=null;
     }
     void TickClicks()
     {
-        long ms = clock.ElapsedMilliseconds;
-        if (Down(Keys.Escape) || HotkeyDown(Keys.F8))
+        long ms=clock.ElapsedMilliseconds;
+        if(Down(Keys.Escape) || HotkeyDown(Keys.F8))
         {
             Stop("Остановлено");
             return;
         }
-        if (picking)
+        if(picking)
         {
-            state.Text = "Наведите курсор на цель. Осталось " + (3 - ms / 1000) + " с. Esc отменяет выбор.";
-            if (ms >= 3000)
+            if(ms<3000)
             {
-                target = Cursor.Position;
-                chosen = true;
-                fixedPoint.Checked = true;
-                pick.Text = "X " + target.X + "    Y " + target.Y + "    ·    Изменить";
-                Stop("Точка сохранена до выключения модуля.");
+                state.Text="Наведите курсор на цель. Осталось "+(3-ms/1000)+" с. Esc отменяет выбор.";
+                return;
             }
+            var point=Cursor.Position;
+            var hit=GetAncestor(WindowFromPoint(point),2);
+            if(hit==IntPtr.Zero || hit==Handle) { Stop("Выберите точку за пределами автокликера."); return; }
+            target=point;
+            chosen=true;
+            fixedPoint.Checked=true;
+            Stop("Точка сохранена до выключения модуля.");
             return;
         }
-        if (plan == null || plan.Done(ms) || hold.Checked && !HotkeyDown(key))
+        if(plan==null || (hold.Checked && !HotkeyDown(key)))
         {
             Stop("Завершено");
             return;
         }
-        if (!plan.Due(ms))
-            return;
-        var point = fixedPoint.Checked ? target : Cursor.Position;
-        IntPtr window = GetAncestor(WindowFromPoint(point), 2);
-        if (window == IntPtr.Zero || window == Handle ||
-            lockFocus.Checked && (focus != GetForegroundWindow() || window != focus))
+        if(waiting)
         {
-            Stop("Курсор вышел за пределы активного окна.");
+            // Toggle mode should never send a Ctrl+Alt+click while the
+            // activation chord is still pressed.
+            if(!HotkeyReleased(key))
+            {
+                if(ms>5000) Stop("Клавиши не отпущены.");
+                return;
+            }
+            waiting=false;
+            clock.Restart();
+            ms=0;
+        }
+        if(release!=0)
+        {
+            if(!plan.ReleaseDue(ms)) return;
+            if(!ReleaseButton()) { Stop("Windows отклонила отпускание кнопки."); return; }
+        }
+        if(plan.Done(ms)) { Stop("Достигнут лимит"); return; }
+        if(!plan.Due(ms) || (!hold.Checked && CurrentModifiers()!=0)) return;
+        var destination=fixedPoint.Checked ? target : Cursor.Position;
+        IntPtr active=GetForegroundWindow(),window=GetAncestor(WindowFromPoint(destination),2);
+        if(!ClickPlan.AcceptTarget(lockFocus.Checked,Handle,focus,active,window,
+            RootOwner(active),RootOwner(window)))
+        {
+            Stop("Курсор или фокус вышел за пределы окна.");
             return;
         }
-        if (fixedPoint.Checked && (!SetCursorPos(point.X, point.Y) || Cursor.Position != point))
+        if(fixedPoint.Checked && (!SetCursorPos(destination.X,destination.Y) || Cursor.Position!=destination))
         {
             Stop("Точка недоступна");
             return;
         }
-        uint down = key == Keys.F6 ? 2u : 8u;
-        var inputs = new[] { new Input { mouse = new Mouse { flags = down } },
-                             new Input { mouse = new Mouse { flags = down * 2 } } };
-        uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(Input)));
-        if (sent != 2)
+        uint down=key==Keys.F6 ? 2u : 8u;
+        if(!Send(down))
         {
-            if (sent == 1)
-                SendInput(1, new[] { inputs[1] }, Marshal.SizeOf(typeof(Input)));
-            Stop("Windows отклонила нажатие.");
+            Stop("Windows отклонила нажатие. Проверьте права окна.");
             return;
         }
+        release=down*2;
         plan.Count(ms);
-        if (plan.Sent == 1 || ms - shown >= 200)
+        if(plan.Sent==1 || ms-shown>=200)
         {
-            state.Text = (down == 2 ? "ЛКМ" : "ПКМ") + "   ·   " + plan.Sent + "   ·   " + ms / 1000 + " с";
-            shown = (int)ms;
+            state.Text=(down==2 ? "ЛКМ" : "ПКМ")+"   ·   "+plan.Sent+"   ·   "+ms/1000+" с";
+            shown=(int)ms;
         }
-        if (plan.Done(ms))
-            Stop("Достигнут лимит");
     }
 }

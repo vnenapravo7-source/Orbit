@@ -24,17 +24,12 @@ pub const CATALOG: &[Module] = &[
         "Smooth · панель, Пуск и Alt+Tab",
         "Smooth",
     ),
-    Module(
-        "cat",
-        "Сфинкс",
-        "Пять вариантов, прогулка и вязание",
-        "KuroCat",
-    ),
+    Module("cat", "Сфинкс", "Прогулка, игры и вязание", "KuroCat"),
     Module(
         "pets",
         "Codex Pets",
-        "Импорт питомцев и следование за курсором",
-        "Codex Pets Cat Cursor",
+        "Оригинал 0.13.1 и 11 питомцев",
+        "BB Pets темы",
     ),
     Module(
         "history",
@@ -57,13 +52,13 @@ pub const CATALOG: &[Module] = &[
     Module(
         "preview",
         "Быстрый просмотр",
-        "PDF, текст, фото, аудио и видео в Проводнике",
+        "Файлы в Проводнике по пробелу",
         "QuickLook",
     ),
     Module(
         "brightness",
         "Яркость",
-        "Экраны, связанная яркость и панель трея",
+        "Яркость экранов из трея",
         "Monitorian DDC",
     ),
     Module(
@@ -84,18 +79,8 @@ pub const CATALOG: &[Module] = &[
         "Запись и вставка текста голосом",
         "Handy",
     ),
-    Module(
-        "layout",
-        "Помощник",
-        "Раскладка RU / EN и инструменты браузера",
-        "Clover",
-    ),
-    Module(
-        "convert",
-        "Конвертер",
-        "Круговое меню · изображения и PDF",
-        "Filee",
-    ),
+    Module("layout", "Помощник", "Раскладка, текст и браузер", "Clover"),
+    Module("convert", "Конвертер", "Фото, видео и документы", "Filee"),
     Module(
         "trace",
         "Анализ FPS",
@@ -105,13 +90,13 @@ pub const CATALOG: &[Module] = &[
     Module(
         "capture",
         "Снимки экрана",
-        "Область, окно, экран и редактор снимков",
+        "Захват и редактор снимков",
         "ShareX",
     ),
     Module(
         "camera",
         "Камера",
-        "Кадр, настройки устройства и приватность",
+        "Изображение, жесты и фон",
         "Capture Broadcast",
     ),
     Module(
@@ -125,6 +110,12 @@ pub const CATALOG: &[Module] = &[
         "Автокликер",
         "ЛКМ и ПКМ по клавише, таймер и лимит",
         "clicker",
+    ),
+    Module(
+        "timer",
+        "Таймер задач",
+        "Секундомер и таймер в трее",
+        "Task Timer Pomodoro",
     ),
 ];
 pub fn available(id: &str) -> bool {
@@ -197,11 +188,15 @@ mod tests {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Profile {
     #[serde(deserialize_with = "read_bands")]
-    pub bands: [i32; 10],
+    pub bands: [f64; 10],
     #[serde(deserialize_with = "read_hz")]
-    pub hz: [i32; 10],
+    pub hz: [f64; 10],
     #[serde(deserialize_with = "read_q")]
     pub q: [i32; 10],
+    #[serde(default = "peak_shapes")]
+    pub shape: [u8; 10],
+    #[serde(default)]
+    pub quick: [i32; 3],
     #[serde(default)]
     pub compression: i32,
     #[serde(default)]
@@ -210,11 +205,16 @@ pub struct Profile {
     pub denoise: i32,
     pub bypass: bool,
 }
+fn peak_shapes() -> [u8; 10] {
+    [crate::equalizer::PEAK; 10]
+}
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            bands: [0; 10],
-            hz: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+            bands: [0.; 10],
+            shape: peak_shapes(),
+            quick: [0; 3],
+            hz: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].map(f64::from),
             q: [10; 10],
             compression: 0,
             gate: 0,
@@ -227,18 +227,16 @@ impl Default for Profile {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Stream {
     pub source: String,
-    pub target: String,
-    pub mode: String,
     pub profile: Profile,
 }
 
 // A legacy 5-band filter occupies every second slot. New filters start flat.
-fn expand<'de, D: serde::Deserializer<'de>>(
+fn expand<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
     d: D,
-    mut out: [i32; 10],
-) -> Result<[i32; 10], D::Error> {
+    mut out: [T; 10],
+) -> Result<[T; 10], D::Error> {
     use serde::Deserialize;
-    let data = Vec::<i32>::deserialize(d)?;
+    let data = Vec::<T>::deserialize(d)?;
     if data.len() == 5 {
         for (i, v) in data.into_iter().enumerate() {
             out[2 * i + 1] = v;
@@ -249,10 +247,10 @@ fn expand<'de, D: serde::Deserializer<'de>>(
             .map_err(|_| serde::de::Error::custom("ожидалось 5 или 10 полос"))
     }
 }
-fn read_bands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
+fn read_bands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f64; 10], D::Error> {
     expand(d, Profile::default().bands)
 }
-fn read_hz<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
+fn read_hz<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f64; 10], D::Error> {
     expand(d, Profile::default().hz)
 }
 fn read_q<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
@@ -261,10 +259,11 @@ fn read_q<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error>
 #[test]
 fn import_old_eq() {
     let p:Profile=serde_json::from_str(r#"{"bands":[1,2,-1,0,3],"hz":[60,250,1100,4000,12000],"q":[8,12,10,5,12],"preamp":-2,"denoise":50,"bypass":false}"#).unwrap();
-    assert_eq!(p.bands, [0, 1, 0, 2, 0, -1, 0, 0, 0, 3]);
+    assert_eq!(p.bands, [0, 1, 0, 2, 0, -1, 0, 0, 0, 3].map(f64::from));
     assert_eq!(p.q[1], 8);
-    assert_eq!(p.hz[9], 12000);
-    assert_eq!(p.hz[5], 1100);
+    assert_eq!(p.hz[9], 12000.);
+    assert_eq!(p.hz[5], 1100.);
+    assert_eq!(p.shape, [1; 10]);
     assert_eq!(
         serde_json::from_str::<Profile>(&serde_json::to_string(&p).unwrap()).unwrap(),
         p

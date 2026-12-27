@@ -165,7 +165,9 @@ static class Mp4
     // BT.601 limited-range luma and one averaged UV pair per 2x2 block.
     internal static void Nv12(Bitmap frame, byte[] output, byte[] rows)
     {
-        int w = frame.Width, h = frame.Height, uv = w * h;
+        int w = frame.Width, h = frame.Height, uv = checked(w * h);
+        if((w&1)!=0 || (h&1)!=0 || rows.Length<8*w || output.Length<uv*3L/2)
+            throw new ArgumentException("Для NV12 нужны чётные размеры кадра и буфер 1,5 байта на пиксель.");
         var data = frame.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
@@ -196,11 +198,10 @@ static class Mp4
             frame.UnlockBits(data);
         }
     }
-    static void Encode(string path, Project project, Stream pcm, int first, int last, int zoom, bool pointer,
-                       bool border, Action<int> progress, Func<bool> cancel)
+    static void Encode(string path, Project project, EditedPcm pcm, int[] timeline, Edition plan,
+                       Action<int> progress, Func<bool> cancel)
     {
         int w = project.Width, h = project.Height, fps = project.Fps, rate = Movie.AudioRate;
-        long audioEnd = pcm == null ? 0 : Movie.SeekPcm(pcm, 2 * ((long)first * rate / fps));
         IntPtr writer = IntPtr.Zero;
         try
         {
@@ -210,29 +211,20 @@ static class Mp4
             Check(Method<Simple>(writer, 5)(writer));
             var image = new byte[w * h * 3 / 2];
             var rows = new byte[w * 8];
-            var sound = new byte[2 * (rate / fps + 1)];
-            for (int i = 0; i < last - first; i++)
+            for (int i = 0; i < timeline.Length; i++)
             {
                 if (cancel())
                     throw new OperationCanceledException();
-                using (var bitmap = project.Render(first + i, zoom, pointer, border)) Nv12(bitmap, image, rows);
+                using (var bitmap = project.Render(timeline[i],plan)) Nv12(bitmap, image, rows);
                 Write(writer, video, image, image.Length, Time(i, fps), Time(i + 1, fps));
                 if (pcm != null)
                 {
                     long start = (long)i * rate / fps, end = (long)(i + 1) * rate / fps;
-                    int size = 2 * (int)(end - start), offset = 0;
-                    while (offset < size && pcm.Position < audioEnd)
-                    {
-                        int n = pcm.Read(sound, offset, (int)Math.Min(size - offset, audioEnd - pcm.Position));
-                        if (n == 0)
-                            break;
-                        offset += n;
-                    }
-                    Array.Clear(sound, offset, size - offset);
-                    Write(writer, audio, sound, size, Time(start, rate), Time(end, rate));
+                    int size=pcm.Read(i,timeline[i]);
+                    Write(writer,audio,pcm.Block,size,Time(start,rate),Time(end,rate));
                 }
                 if (i % fps == 0)
-                    progress(i * 100 / (last - first));
+                    progress(i * 100 / timeline.Length);
             }
             if (cancel())
                 throw new OperationCanceledException();
@@ -246,19 +238,21 @@ static class Mp4
     internal static void Export(Project project, string destination, int first, int last, int zoom, bool pointer,
                                 bool border, Action<int> progress, Func<bool> cancel)
     {
-        if (first < 0 || last <= first || last > project.Duration)
-            throw new ArgumentException("Уточните начало и конец отрезка.");
+        Export(project,destination,project.Plan(first,last,zoom,pointer,border),progress,cancel);
+    }
+    internal static void Export(Project project,string destination,Edition plan,Action<int> progress,Func<bool> cancel)
+    {
+        int[] timeline=plan.Timeline(project);
         if ((project.Width % 2) != 0 || (project.Height % 2) != 0)
             throw new InvalidDataException("Для H.264 нужны чётные размеры кадра.");
         string part = destination + "." + Guid.NewGuid().ToString("N") + ".part.mp4";
-        string wav = Path.ChangeExtension(project.Name, ".wav");
         try
         {
             Check(MFStartup(0x20070, 0));
             try
             {
-                using (var pcm = File.Exists(wav) ? File.OpenRead(wav) : null)
-                    Encode(part, project, pcm, first, last, zoom, pointer, border, progress, cancel);
+                using (var pcm=EditedPcm.Open(project,plan,timeline.Length))
+                    Encode(part,project,pcm,timeline,plan,progress,cancel);
             }
             finally
             {

@@ -147,11 +147,48 @@ pub fn check() -> Result<Option<Update>, String> {
     verify(&path, &digest)?;
     Ok(Some(Update { tag, path, digest }))
 }
+// A new process must not see the old instance's notification window and
+// interpret the update as a request to bring the *old* window to the front.
+pub fn wait_for_previous(pid: u32) -> Status {
+    use windows::Win32::{Foundation::*, System::Threading::*};
+    if pid == std::process::id() || pid == 0 {
+        return Err("Неверный номер предыдущего процесса".into());
+    }
+    unsafe {
+        let h = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(h) => h,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(()),
+            Err(e) => return Err(err(e)),
+        };
+        let outcome = WaitForSingleObject(h, 30000);
+        let _ = CloseHandle(h);
+        if outcome != WAIT_OBJECT_0 {
+            return Err("Предыдущий экземпляр sTools не завершился.".into());
+        }
+    }
+    Ok(())
+}
 impl Update {
     pub fn replace(&self) -> Status {
         let target = std::env::current_exe().map_err(err)?;
-        let staged = target.with_extension(format!("{}.new", std::process::id()));
-        let previous = target.with_extension(format!("{}.old", std::process::id()));
+        self.swap(&target, |path| {
+            let mut child = Command::new(path);
+            child
+                .arg("--after-update")
+                .arg(std::process::id().to_string());
+            if std::env::args_os().any(|a| a == "--software") {
+                child.arg("--software");
+            }
+            child.spawn().map(|_| ()).map_err(err)
+        })
+    }
+    fn swap(&self, target: &Path, start: impl FnOnce(&Path) -> Status) -> Status {
+        // Use the target volume: rename is local even for portable installations.
+        let mut token = [0; 8];
+        getrandom::fill(&mut token).map_err(err)?;
+        let slot = u64::from_le_bytes(token);
+        let staged = target.with_extension(format!("{slot}.new"));
+        let previous = target.with_extension(format!("{slot}.old"));
         let mut out = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -171,18 +208,73 @@ impl Update {
             if previous.exists() {
                 return Err("Предыдущая копия уже существует".into());
             }
-            std::fs::rename(&target, &previous).map_err(err)?;
-            if let Err(e) = std::fs::rename(&staged, &target) {
-                std::fs::rename(&previous, &target).map_err(err)?;
+            std::fs::rename(target, &previous).map_err(err)?;
+            let restore = || {
+                std::fs::rename(&previous, target).map_err(|why| {
+                    format!(
+                        "Предыдущая версия сохранена в {}. Не удалось восстановить EXE: {why}",
+                        previous.display()
+                    )
+                })
+            };
+            if let Err(e) = std::fs::rename(&staged, target) {
+                restore()?;
                 return Err(err(e));
+            }
+            if let Err(e) = start(target) {
+                std::fs::rename(target, &staged).map_err(|why| {
+                    format!(
+                        "Ошибка перезапуска: {e}. Предыдущий EXE в {}: {why}",
+                        previous.display()
+                    )
+                })?;
+                restore()?;
+                return Err(format!(
+                    "Обновление отменено, восстановлена предыдущая версия. {e}"
+                ));
             }
             Ok(())
         })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(staged);
+        if result.is_err() && staged.exists() {
+            if let Err(e) = std::fs::remove_file(staged) {
+                eprintln!("Очистка обновления: {e}");
+            }
         }
         result
     }
+}
+#[test]
+fn update_launch_and_rollback() {
+    let root = std::env::temp_dir().join(format!("sTools test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let target = root.join("sTools приложение.exe");
+    let path = root.join("next.part");
+    std::fs::write(&target, b"previous").unwrap();
+    let bytes = b"MZ updated image";
+    let update = Update {
+        tag: "1.2.3".into(),
+        path: path.clone(),
+        digest: format!("{:x}", Sha256::digest(bytes)),
+    };
+    std::fs::write(&path, b"MZ damaged").unwrap();
+    assert!(update
+        .swap(&target, |_| panic!("corrupt file executed"))
+        .is_err());
+    std::fs::write(&path, bytes).unwrap();
+    assert!(update
+        .swap(&target, |_| Err("cannot launch".into()))
+        .is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    update
+        .swap(&target, |exe| {
+            assert_eq!(std::fs::read(exe).unwrap(), bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+    std::fs::remove_dir_all(root).unwrap();
 }
 use std::io::Read;
 #[test]
