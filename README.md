@@ -1,0 +1,6 @@
+# Optional temporal reconstruction models for sTools
+
+These are local ONNX conversions for inference. Reproducible with tools/quality/export_video.py. The app verifies the size and SHA-256 of both the model and the separate ONNX Runtime. No Python or cloud service is needed.
+
+- [FastDVDnet by Matias Tassano](https://github.com/m-tassano/fastdvdnet) MIT, clipped-noise weights. Converted to a 192 x 192 tile, five consecutive RGB images plus the noise map. The original weights are preserved. Model SHA-256 before conversion 8118974ac7defaa5037f73caf87e0cb53efcfa49ae77d55c05ab187f59e55949.
+- [RealBasicVSR by Kelvin C.K. Chan et al.](https://github.com/ckkelvinchan/RealBasicVSR) / [OpenMMLab](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr), Apache-2.0. EMA weights from https://download.openmmlab.com/mmediting/restorers/real_basicvsr/realbasicvsr_c64b20_1x30x8_lr5e-5_150k_reds_20211104-52f77c2c.pth (52f77c2c835aaa3fe675b3959b2f85010a6c6f63f77f7e279394646e55a4e376). Converted for inference with 128 x 128 overlapping tiles, three-frame input, flow alignment from both neighbors and x4 center reconstruction. Training components and unused outputs omitted. No model retraining.
