@@ -1,7 +1,7 @@
 import { ComboBox, AboutSlint } from "std-widgets.slint";
 export struct StorageRow {key:string,title:string,size:string,blocked:bool,whole:bool}
 export struct Shortcut {title:string,binding:string}
-export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,stopping:bool,installing:bool}
+export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool}
 export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool}
 export global Theme {
@@ -364,7 +364,7 @@ export component Hub inherits Window {
      }
      if !m.stopping && !m.installing && root.removal!=m.id:HorizontalLayout{spacing:8px;height:28px;
       if !m.installed:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
-      if m.installed && !m.active:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{if !root.downloading {root.removal=m.id;}}}
+      if m.removable:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{if !root.downloading {root.removal=m.id;}}}
       if m.active && m.id!="desktop":FlatButton{label:"Открыть";hit=>{root.nav(m.id);}}
       if m.active && m.id=="desktop":Txt{text:"Работает";color:Theme.sub;font-size:13px;}
       if m.installed && !m.active:Rectangle{horizontal-stretch:1;}

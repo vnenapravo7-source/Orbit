@@ -224,10 +224,14 @@ impl Pool {
             .send((r, cancel))
             .map_err(|_| "Опрос остановлен. Повторите попытку.".into())
     }
-    pub fn stop(&mut self, id: &str) {
-        if let Some(p) = self.probes.remove(id) {
-            drop(p.submit);
-            self.closing.push(p.task);
+    pub fn detach(&mut self, id: &str) -> Option<JoinHandle<()>> {
+        let p = self.probes.remove(id)?;
+        drop(p.submit);
+        Some(p.task)
+    }
+    fn stop(&mut self, id: &str) {
+        if let Some(task) = self.detach(id) {
+            self.closing.push(task);
         }
     }
     pub fn reap(&mut self) {
@@ -250,4 +254,29 @@ impl Pool {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn detached_supervisor_can_be_awaited_without_blocking_the_ui() {
+    let (submit, input) = mpsc::channel();
+    let (signal, dropped) = mpsc::channel();
+    let (finish, release) = mpsc::channel();
+    let task = thread::spawn(move || {
+        assert!(matches!(
+            input.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        signal.send(()).unwrap();
+        release.recv_timeout(Duration::from_secs(3)).unwrap();
+    });
+    let mut pool = Pool::default();
+    pool.probes.insert("brightness".into(), Probe { submit, task });
+    assert!(pool.detach("audio").is_none());
+    let stopping = pool.detach("brightness").unwrap();
+    dropped.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(!stopping.is_finished());
+    assert!(pool.detach("brightness").is_none());
+    finish.send(()).unwrap();
+    stopping.join().unwrap();
 }

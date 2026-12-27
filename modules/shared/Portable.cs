@@ -2,6 +2,8 @@
 // execute an installer, trust an arbitrary URL or relax certificate checks.
 using System;
 using System.IO;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using System.IO.Compression;
 using System.Diagnostics;
 using System.Net;
@@ -207,83 +209,229 @@ internal sealed class Portable : IDisposable
     }
     // Only installed, byte-identical members of a trusted archive are ours.
     // The path, extraction root and digest come from a build resource, never the UI.
-    static string Existing(string home,string relative)
+    // Keep parent directories pinned and delete by handle, never by a name
+    // resolved again after checking its contents. All callers target Windows.
+    sealed class CleanTree : IDisposable
     {
-        CheckLink(home);
-        string current=home;
-        foreach(var part in Members(relative).Split('/'))
+        [StructLayout(LayoutKind.Sequential)]
+        struct NativeInfo
         {
-            current=Path.Combine(current,part);
-            try { CheckLink(current); }
-            catch(FileNotFoundException){return null;}
-            catch(DirectoryNotFoundException){return null;}
+            public uint Attributes,CreatedLow,CreatedHigh,AccessLow,AccessHigh,WrittenLow,WrittenHigh;
+            public uint Volume,LengthHigh,LengthLow,Links,IndexHigh,IndexLow;
         }
-        return current;
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string path,uint access,uint sharing,IntPtr security,uint mode,uint flags,IntPtr template);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file,out NativeInfo info);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file,int kind,ref byte info,uint size);
+        const uint Attributes=128,Read=0x80000000,Delete=0x10000,OpenReparse=0x200000,Backup=0x02000000;
+        const int Disposition=4;
+        readonly string root;
+        readonly Dictionary<string,SafeFileHandle> directories=new Dictionary<string,SafeFileHandle>(StringComparer.OrdinalIgnoreCase);
+        static IOException Failure(string name,int error)
+        {
+            return new IOException("Закройте приложение и повторите удаление. "+Path.GetFileName(name)+" · "+new System.ComponentModel.Win32Exception(error).Message);
+        }
+        static bool Pair(string other,NativeInfo info)
+        {
+            // AsciiLive can create AsciiLive.scr as a hard link to its EXE.
+            // Permit exactly those two names on the same volume and file ID.
+            if(other==null || info.Links!=2)return false;
+            using(var h=CreateFileW(other,Attributes,7,IntPtr.Zero,3,OpenReparse,IntPtr.Zero))
+            {
+                NativeInfo copy;
+                return !h.IsInvalid && GetFileInformationByHandle(h,out copy) && (copy.Attributes&0x410)==0
+                    && copy.Links==2 && copy.Volume==info.Volume && copy.IndexLow==info.IndexLow && copy.IndexHigh==info.IndexHigh;
+            }
+        }
+        static SafeFileHandle Open(string path,bool directory,bool erase,string other=null)
+        {
+            uint access=(directory?Attributes:Read)|(erase?Delete:0u);
+            var handle=CreateFileW(path,access,directory?3u:1u,IntPtr.Zero,3,OpenReparse|(directory?Backup:0u),IntPtr.Zero);
+            if(handle.IsInvalid)
+            {
+                int code=Marshal.GetLastWin32Error();
+                handle.Dispose();
+                if(code==2||code==3)return null;
+                throw Failure(path,code);
+            }
+            try
+            {
+                NativeInfo info;
+                if(!GetFileInformationByHandle(handle,out info))throw Failure(path,Marshal.GetLastWin32Error());
+                if((info.Attributes&0x400)!=0 || ((info.Attributes&16)!=0)!=directory ||
+                    (!directory && info.Links!=1 && !Pair(other,info)))
+                    throw new IOException("Проверьте ссылку или тип файла · "+Path.GetFileName(path));
+                return handle;
+            }
+            catch {handle.Dispose();throw;}
+        }
+        internal static void Erase(SafeFileHandle handle,string name)
+        {
+            byte yes=1;
+            if(!SetFileInformationByHandle(handle,Disposition,ref yes,1))throw Failure(name,Marshal.GetLastWin32Error());
+        }
+        internal CleanTree(string home)
+        {
+            root=Path.GetFullPath(home);
+            var lockRoot=Open(root,true,false);
+            if(lockRoot==null)throw new DirectoryNotFoundException("Папка компонентов отсутствует.");
+            directories.Add(root,lockRoot);
+        }
+        internal string Folder(string relative)
+        {
+            string path=root;
+            if(String.IsNullOrEmpty(relative))return path;
+            foreach(string part in Members(relative).Split('/'))
+            {
+                path=Path.Combine(path,part);
+                if(directories.ContainsKey(path))continue;
+                var dir=Open(path,true,false);
+                if(dir==null)return null;
+                directories.Add(path,dir);
+            }
+            return path;
+        }
+        sealed class PinnedFile : FileStream
+        {
+            readonly SafeFileHandle owned;
+            internal PinnedFile(SafeFileHandle handle):base(handle,FileAccess.Read){owned=handle;}
+            protected override void Dispose(bool disposing)
+            {
+                try{base.Dispose(disposing);}
+                finally{if(disposing && owned!=null)owned.Dispose();}
+            }
+        }
+        internal FileStream Stream(string relative,string pair=null)
+        {
+            string target=Members(relative);
+            string folder=Folder(Path.GetDirectoryName(target));
+            if(folder==null)return null;
+            var handle=Open(Path.Combine(folder,Path.GetFileName(target)),false,true,
+                pair==null?null:Path.Combine(folder,pair));
+            if(handle==null)return null;
+            try{return new PinnedFile(handle);}
+            catch{handle.Dispose();throw;}
+        }
+        internal void EmptyDirectories()
+        {
+            var ordered=new List<string>(directories.Keys);
+            ordered.Sort((a,b)=>b.Length.CompareTo(a.Length));
+            foreach(string path in ordered)
+            {
+                if(path==root)continue;
+                using(var entries=Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                    if(entries.MoveNext())continue;
+                directories[path].Dispose();
+                directories.Remove(path);
+                // The parent is still pinned. FileDispositionInfo also
+                // requires the directory to remain empty.
+                using(var dir=Open(path,true,true))if(dir!=null)Erase(dir,path);
+            }
+        }
+        public void Dispose()
+        {
+            foreach(var dir in directories.Values)dir.Dispose();
+        }
     }
+
+    sealed class Candidate
+    {
+        internal string Name,Hash,Pair;
+        internal long Length;
+    }
+    void Inspect(CleanTree tree,List<Candidate> files,string name,long length,string digest,string pair=null)
+    {
+        if(files.Count>=16384)throw new InvalidDataException("Слишком много файлов.");
+        using(var file=tree.Stream(name,pair))
+        {
+            if(file==null || file.Length>length || (digest!=null && file.Length!=length))return;
+            string sha=CheckedHash(file);
+            if(digest!=null && sha!=digest)return;
+            files.Add(new Candidate{Name=name,Length=file.Length,Hash=sha,Pair=pair});
+        }
+    }
+
+    void Staging(CleanTree tree,List<Candidate> files,string name,long size)
+    {
+        // Only Portable.Extract / Sphynx.Write staging files for this entry.
+        string relative=Path.GetDirectoryName(name),dir=tree.Folder(relative);
+        if(dir==null)return;
+        string prefix=Path.GetFileName(name)+".";
+        foreach(string path in Directory.EnumerateFiles(dir,prefix+"*.new"))
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            string leaf=Path.GetFileName(path);
+            if(leaf.Length!=prefix.Length+36 || !leaf.StartsWith(prefix,StringComparison.Ordinal) ||
+                !leaf.EndsWith(".new",StringComparison.Ordinal))continue;
+            Guid key;
+            if(!Guid.TryParseExact(leaf.Substring(prefix.Length,32),"N",out key) ||
+                leaf[prefix.Length+12]!='4' || "89ab".IndexOf(leaf[prefix.Length+16])<0)continue;
+            Inspect(tree,files,Path.Combine(relative,leaf),size,null);
+        }
+    }
+
     internal void RemoveArchive(string home,string archiveName,string folder,string digest,bool cat)
     {
-        string archive=Existing(home,archiveName);
-        if(archive==null)return;
-        var matched=new List<string>();
-        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool hasCat=false;
-        using(var file=File.OpenRead(archive))
+        stop.Token.ThrowIfCancellationRequested();
+        using(var tree=new CleanTree(home))
         {
-            if(CheckedHash(file)!=digest)throw new InvalidDataException("Содержимое архива изменилось. Файлы сохранены.");
-            file.Position=0;
-            using(var zip=new ZipArchive(file,ZipArchiveMode.Read,true))
+            string dest=Members(folder);
+            using(var file=tree.Stream(archiveName))
             {
-                if(zip.Entries.Count>8192)throw new InvalidDataException("Слишком много файлов.");
-                foreach(var entry in zip.Entries)
+                if(file==null)return;
+                if(CheckedHash(file)!=digest)throw new InvalidDataException("Содержимое архива изменилось. Файлы сохранены.");
+                file.Position=0;
+                var matched=new List<Candidate>();
+                var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool hasCat=false;
+                using(var zip=new ZipArchive(file,ZipArchiveMode.Read,true))
+                {
+                    if(zip.Entries.Count>8192)throw new InvalidDataException("Слишком много файлов.");
+                    foreach(var entry in zip.Entries)
+                    {
+                        stop.Token.ThrowIfCancellationRequested();
+                        string key=Members(entry.FullName);
+                        if(entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\"))
+                        {
+                            if(!cat)tree.Folder(dest+"/"+key);
+                            continue;
+                        }
+                        if(cat)
+                        {
+                            if(!Path.GetFileName(key).Equals("KuroCat.exe",StringComparison.OrdinalIgnoreCase))continue;
+                            key="KuroCat.exe";
+                            hasCat=true;
+                        }
+                        string name=dest+"/"+key;
+                        if(!paths.Add(name))throw new InvalidDataException("Повтор пути в архиве.");
+                        Staging(tree,matched,name,entry.Length);
+                        string sha;
+                        using(var source=entry.Open())sha=CheckedHash(source);
+                        bool ascii=dest=="AsciiLive/1.7.1" && key=="AsciiLive.exe";
+                        Inspect(tree,matched,name,entry.Length,sha,ascii?"AsciiLive.scr":null);
+                        if(ascii)Inspect(tree,matched,dest+"/AsciiLive.scr",entry.Length,sha,"AsciiLive.exe");
+                    }
+                }
+                if(cat&&!hasCat)throw new InvalidDataException("В архиве отсутствует KuroCat.");
+                // Check all files before removing the first one. Recheck each
+                // hash on the exact handle used for deletion. Leave the ZIP
+                // until the end so an interrupted clean can resume offline.
+                foreach(var item in matched)
                 {
                     stop.Token.ThrowIfCancellationRequested();
-                    if(entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\"))continue;
-                    string key=Members(entry.FullName);
-                    // The KuroCat adapter extracts only the original executable.
-                    // Its profile and imported wardrobe remain user data.
-                    if(cat)
+                    using(var current=tree.Stream(item.Name,item.Pair))
                     {
-                        if(!Path.GetFileName(key).Equals("KuroCat.exe",StringComparison.OrdinalIgnoreCase))continue;
-                        key="KuroCat.exe";
-                        hasCat=true;
+                        if(current==null || current.Length!=item.Length || CheckedHash(current)!=item.Hash)continue;
+                        CleanTree.Erase(current.SafeFileHandle,item.Name);
                     }
-                    string name=Members(folder)+"/"+key;
-                    if(!paths.Add(name))throw new InvalidDataException("Повтор пути в архиве.");
-                    string path=Existing(home,name);
-                    if(path==null||!File.Exists(path))continue;
-                    using(var current=File.OpenRead(path))
-                    {
-                        if(current.Length!=entry.Length)continue;
-                        using(var source=entry.Open())
-                            if(CheckedHash(current)!=CheckedHash(source))continue;
-                    }
-                    matched.Add(name);
                 }
-            }
-            if(cat&&!hasCat)throw new InvalidDataException("В архиве отсутствует KuroCat.");
-            // Remove the archive last. An interrupted clean can resume using it.
-            foreach(string name in matched)
-            {
+                tree.EmptyDirectories();
                 stop.Token.ThrowIfCancellationRequested();
-                string path=Existing(home,name);
-                if(path==null)continue;
-                File.Delete(path);
-                for(string dir=Path.GetDirectoryName(name);!String.IsNullOrEmpty(dir);dir=Path.GetDirectoryName(dir))
-                    directories.Add(dir);
+                CleanTree.Erase(file.SafeFileHandle,archiveName);
             }
-        }
-        archive=Existing(home,archiveName);
-        if(archive!=null) File.Delete(archive);
-        for(string dir=Path.GetDirectoryName(archiveName);!String.IsNullOrEmpty(dir);dir=Path.GetDirectoryName(dir))
-            directories.Add(dir);
-        var ordered=new List<string>(directories);
-        ordered.Sort((a,b)=>b.Length.CompareTo(a.Length));
-        foreach(string name in ordered)
-        {
-            string dir=Existing(home,name);
-            if(dir!=null && Directory.GetFileSystemEntries(dir).Length==0)
-                Directory.Delete(dir,false);
+            tree.EmptyDirectories();
         }
     }
 #if CLEAN_ARCHIVE

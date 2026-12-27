@@ -120,7 +120,7 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
         "camera" => &[
             ("camera.json", "tmp"),
             ("camera-presets.json", "tmp"),
-            ("sTools.Camera.ico", ""),
+            ("sTools.Camera.ico", "new"),
         ],
         "studio" => &[("studio.json", "tmp")],
         "clicker" => &[("clicker-settings.json", "part")],
@@ -186,6 +186,13 @@ fn package(id: &str, version: &str, name: &str) -> Action<'static> {
     if base == "exe" {
         // The current launcher is already handled by storage.rs.
         return previous(version, id).map_or(Keep, Digest);
+    }
+    if id == "camera" && version == CURRENT &&
+        (base.strip_suffix(".keys").is_some_and(pid)
+         || base.strip_suffix(".keys-new").and_then(|s| s.split_once('.'))
+            .is_some_and(|(child, hub)| pid(child) && pid(hub)))
+    {
+        return File;
     }
     if base == "startup.txt" || base.split_once('.').is_some_and(|(p, ext)| {
         pid(p) && matches!(ext, "gz" | "part")
@@ -315,7 +322,7 @@ fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
             "dropin-packs" | "wardrobe-skins" | "wardrobe-accessories" | "wardrobe-thumbs" |
             "skills" | "dsh-plugin" | "opencode-plugin" => Folder,
             "kurocat.wake" | "crash.log" | "privacy.log" | ".first-run-pending" => File,
-            _ if cat_settings(name) => File,
+            _ if cat_settings(name) || staged(name, "settings.json", "new") => File,
             _ => Keep, // including exports/ and unknown user files
         };
     }
@@ -324,8 +331,16 @@ fn cat<'n>(dir: &str, name: &'n str) -> Action<'n> {
     };
     match folder {
         "dropin-packs" => {
-            let source = name.strip_suffix(".imported").unwrap_or(name);
-            SKINS.iter().find(|(file, _)| *file == source).map_or(Keep, |&(_, sha)| Digest(sha))
+            let original = name.strip_prefix("sTools-r5-0-")
+                .or_else(|| name.strip_prefix("sTools-r5-1-"));
+            let source = original.unwrap_or(name);
+            for (file, sha) in SKINS {
+                if source.strip_suffix(".imported").unwrap_or(source) == file {
+                    return Digest(sha);
+                }
+                if original.is_some() && staged(source, file, "new") { return File; }
+            }
+            Keep
         }
         "wardrobe-skins" | "wardrobe-accessories"
             if name.ends_with(".json") || name.ends_with(".json.tmp") => File,
@@ -369,7 +384,7 @@ fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
             return Folder;
         }
     }
-    for asset in index().iter().filter(|a| a.owner == id) {
+    for asset in index().iter().filter(|a| a.owner == id || (id == "camera" && a.owner == "retired")) {
         // Argus is shared. storage.rs decides its lifetime after checking both owners.
         if asset.path.starts_with("Argus/") { continue; }
         if ancestor(path, asset.path) { return Folder; }
@@ -493,10 +508,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn matches_hash(file: &mut fs::File, expected: &str) -> io::Result<bool> {
-    let len = file.metadata()?.len();
-    let max = if expected.len() == 16 { 12_000_000 } else { 119_467_219 };
-    if len == 0 || len > max { return Ok(false); }
+fn file_hash(file: &mut fs::File, len: u64) -> io::Result<String> {
     let mut sha = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     let mut stream = file.take(len + 1);
@@ -507,9 +519,49 @@ fn matches_hash(file: &mut fs::File, expected: &str) -> io::Result<bool> {
         total += n as u64;
         sha.update(&buffer[..n]);
     }
-    let hash = format!("{:x}", sha.finalize());
-    Ok(total == len && matches!(expected.len(), 16 | 64)
-        && hash[..expected.len()].eq_ignore_ascii_case(expected))
+    if total != len { return Err(invalid("Размер файла изменился")); }
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+fn matches_hash(file: &mut fs::File, expected: &str) -> io::Result<bool> {
+    let len = file.metadata()?.len();
+    let max = if expected.len() == 16 { 12_000_000 } else { 119_467_219 };
+    if len == 0 || len > max { return Ok(false); }
+    let hash = file_hash(file, len)?;
+    // Sphynx.Dress turns activateOnImport off when restoring a non-default skin.
+    if expected == SKINS[0].1 && hash == "7ce8b910de9a9ef0f97c60ef998ca4f91a740724a5c9228be63924d35205c634" {
+        return Ok(true);
+    }
+    Ok(matches!(expected.len(), 16 | 64) && hash[..expected.len()].eq_ignore_ascii_case(expected))
+}
+
+/// Use the same non-renamable handle for hashing and deletion of each package.
+/// Keep every parent directory open until the last filesystem operation.
+pub(super) fn checked(root: &Path, relative: &str, bytes: Option<u64>, digest: &str, erase: bool) -> io::Result<bool> {
+    let mut parents = vec![open(root, true, false, false)?];
+    let mut path = root.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if !safe_leaf(part) { return Err(invalid("Недопустимый путь компонента")); }
+        path.push(part);
+        let last = parts.peek().is_none();
+        let mut handle = match open(&path, !last, last && erase, last) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            other => other?,
+        };
+        if !last {
+            parents.push(handle);
+            continue;
+        }
+        let len = handle.metadata()?.len();
+        let size_ok = bytes.map_or(len <= 32 * 1024 * 1024, |n| len == n);
+        if !size_ok || file_hash(&mut handle, len)? != digest {
+            return Err(invalid(&format!("Файл изменён, поэтому оставлен на диске · {relative}")));
+        }
+        if erase { unlink(handle, &path, false)?; }
+        return Ok(true);
+    }
+    Err(invalid("Не указан файл компонента"))
 }
 
 fn safe_leaf(s: &str) -> bool {
@@ -598,18 +650,26 @@ impl Sweep<'_> {
         }
         if self.apply && depth != 0 && fs::read_dir(here)?.next().transpose()?.is_none() {
             drop(folder);
-            // The parent remains pinned. Recheck the directory type and
-            // emptiness after reopening it for deletion.
+            // The parent stays pinned. With DELETE access, opening another
+            // enumerator here fails on Windows (ERROR_SHARING_VIOLATION).
+            // FileDispositionInfo rejects a directory that is no longer empty.
             let empty = open(here, true, true, false)?;
-            if fs::read_dir(here)?.next().transpose()?.is_none() {
-                unlink(empty, here, true)?;
-            }
+            unlink(empty, here, true)?;
         }
         Ok(())
     }
 }
 
+pub(super) fn preflight(root: &Path, id: &str) -> Result<(), String> {
+    sweep(root, id, false)
+}
+
 pub(super) fn remove(root: &Path, id: &str) -> Result<(), String> {
+    preflight(root, id)?;
+    sweep(root, id, true)
+}
+
+fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
     check_id(id)?;
     if !root.is_absolute() || root.parent().is_none()
         || root.components().any(|p| matches!(p, std::path::Component::ParentDir))
@@ -625,9 +685,7 @@ pub(super) fn remove(root: &Path, id: &str) -> Result<(), String> {
     // Re-open with the same checks for the mutation pass. WebView2 processes
     // can still hold their profile briefly after the owning module has exited.
     for attempt in 0..=4 {
-        let result = [false, true].into_iter().try_for_each(|apply| {
-            Sweep { id, apply, budget: 120_000 }.visit(root, "", false, 0)
-        });
+        let result = Sweep { id, apply, budget: 120_000 }.visit(root, "", false, 0);
         match result {
             Ok(()) => return Ok(()),
             Err(e) if attempt < 4 && (matches!(e.raw_os_error(), Some(32 | 33))
@@ -866,6 +924,59 @@ mod tests {
     }
 
     const NONCE: &str = "0123456789ab4def8123456789abcdef";
+
+    #[test]
+    fn current_adapter_residue_is_recognized_without_globs() {
+        let dir = Scratch::new();
+        let keys = format!("{CURRENT}/camera.123.keys");
+        let staging = format!("{CURRENT}/camera.123.456.keys-new");
+        let foreign = format!("{CURRENT}/camera.custom.keys");
+        let settings = format!("{CAT}/settings.json.{NONCE}.new");
+        let import = format!("{CAT}/dropin-packs/sTools-r5-1-Sphynx-Portrait.json");
+        let aborted = format!("{import}.{NONCE}.new");
+        let edited = format!("{import}.imported");
+        for name in [&keys, &staging, &foreign, &settings, &aborted, &edited] { dir.put(name); }
+        remove(&dir.0, "camera").unwrap();
+        dir.left(&keys, false);
+        dir.left(&staging, false);
+        dir.left(&foreign, true);
+        dir.left(&settings, true);
+        remove(&dir.0, "cat").unwrap();
+        dir.left(&settings, false);
+        dir.left(&aborted, false);
+        dir.left(&edited, true);
+        assert_eq!(cat(&format!("{CAT}/dropin-packs"), "sTools-r5-0-Sphynx-Backup.json.imported"),
+            Digest(SKINS[1].1));
+    }
+
+    #[test]
+    fn checked_package_rejects_replaced_locked_or_linked_files() {
+        let dir = Scratch::new();
+        let name = "version/module.exe";
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        dir.put(name);
+        let file = dir.0.join(name);
+        assert!(checked(&dir.0, "../module.exe", None, sha, true).is_err());
+        assert!(checked(&dir.0, "version/../module.exe", None, sha, true).is_err());
+        assert!(checked(&dir.0, name, None, sha, false).unwrap());
+        fs::write(&file, "bad").unwrap();
+        assert!(checked(&dir.0, name, None, sha, true).is_err());
+        dir.left(name, true);
+        fs::write(&file, "abc").unwrap();
+        #[cfg(windows)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+            assert!(checked(&dir.0, name, None, sha, true).is_err());
+            drop(locked);
+        }
+        let link = dir.0.join("other");
+        fs::hard_link(&file, &link).unwrap();
+        assert!(checked(&dir.0, name, Some(3), sha, true).is_err());
+        fs::remove_file(link).unwrap();
+        assert!(checked(&dir.0, name, Some(3), sha, true).unwrap());
+        assert!(!checked(&dir.0, name, None, sha, true).unwrap());
+        dir.left(name, false);
+    }
 
     #[test]
     fn exact_name_ownership_across_catalog() {

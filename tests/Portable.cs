@@ -23,6 +23,40 @@ static class PortableTests {
         catch(OperationCanceledException){Check(true,name);return;}
         throw new Exception("cancellation: "+name);
     }
+    static void Interrupted(string root,Portable package)
+    {
+        const string zipName="retry.zip",folder="installed";
+        string path=Path.Combine(root,zipName),home=Path.Combine(root,folder);
+        using(var file=File.Create(path))
+        using(var zip=new ZipArchive(file,ZipArchiveMode.Create))
+        {
+            foreach(string key in new[]{"one.txt","bin/two.txt","gone/already-missing.txt"})
+                using(var writer=new StreamWriter(zip.CreateEntry(key).Open()))writer.Write(key);
+            zip.CreateEntry("nested/empty/");
+        }
+        string sha;
+        using(var file=File.OpenRead(path))sha=Portable.Hash(file);
+        package.Extract(path,sha,home,2048);
+        string first=Path.Combine(home,"one.txt"),busy=Path.Combine(home,"bin","two.txt");
+        string stage=first+"."+Guid.NewGuid().ToString("N")+".new",other=first+".mine.new";
+        File.WriteAllText(stage,"a");
+        File.WriteAllText(other,"mine");
+        File.Delete(Path.Combine(home,"gone","already-missing.txt"));
+        using(var pending=File.Open(busy,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            bool refused=false;
+            try{package.RemoveArchive(root,zipName,folder,sha,false);}
+            catch(IOException){refused=true;}
+            Check(refused && File.Exists(first) && File.Exists(path) && File.Exists(stage),
+                "busy member preserves entire archive for retry");
+        }
+        package.RemoveArchive(root,zipName,folder,sha,false);
+        Check(!File.Exists(path) && !File.Exists(first) && !File.Exists(stage) &&
+            !File.Exists(busy) && File.ReadAllText(other)=="mine","retry clears verified members and interrupted extraction");
+        Check(!Directory.Exists(Path.Combine(home,"nested")) && !Directory.Exists(Path.Combine(home,"gone")),
+            "retry removes known empty folders");
+    }
+
     static void Main(){
         string root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
         try{
@@ -84,6 +118,7 @@ static class PortableTests {
                 Check(!Directory.Exists(Path.Combine(home,"www")),"remove only empty directories");
                 package.RemoveArchive(root,"copy.zip","TaskTimer",sha,false);
                 Check(File.Exists(state),"second cleanup safe");
+                Interrupted(root,package);
                 using(var stream=new CancelStream(package))
                 {
                     CheckCancelled(()=>package.CheckedHash(stream),"stop during cache validation");

@@ -42,11 +42,16 @@ enum Event {
     Stream(u64, Option<String>),
     Read(String, Arc<AtomicBool>, bool, Output),
     Install(String),
-    Cleanup(String, bool, Status),
     Installed(String, bool),
     Progress(usize, usize, String),
 }
+struct Removal {
+    id: String,
+    whole: bool,
+    task: std::thread::JoinHandle<Status>,
+}
 struct State {
+    removal: Option<Removal>,
     router: routing::Manager,
     update: Option<maintenance::Update>,
     checking: Option<maintenance::Request>,
@@ -237,6 +242,7 @@ impl State {
                 size: packages::size(m.0).into(),
                 active: on,
                 installed: installed(m.0),
+                removable: !on && storage::removable(&self.db.0, m.0),
                 stopping: self.stopping.contains_key(m.0),
                 installing: self.installing.contains(m.0),
                 ready: packages::expected(m.0).is_some(),
@@ -332,7 +338,7 @@ impl State {
         }
         let busy = |module:&str| self.active(module) || self.stopping.contains_key(module)
             || self.busy.contains_key(module) || self.workers.contains_key(module);
-        if ui.get_downloading() || busy(id) || (shared && component && busy("history")) {
+        if self.removal.is_some() || ui.get_downloading() || busy(id) || (shared && component && busy("history")) {
             return Err("Выключите модуль и дождитесь завершения операции.".into());
         }
         if whole && id=="tasks" && packages::root().join("tasks-blocks.json").exists() {
@@ -341,7 +347,14 @@ impl State {
         let keep_argus = shared && !component && (installed(other) || busy(other));
         let id=id.to_owned();
         let selection=component.then(|| key.to_owned());
-        let tx=self.tx.clone();
+        // Keep a disabled row until the cleanup transaction commits. A
+        // missing ZIP or launcher must not make a failed uninstall invisible.
+        if whole { self.db.set(&id, false).map_err(err)?; }
+        let target = id.clone();
+        let task = std::thread::Builder::new().name("remove-module".into())
+            .spawn(move || storage::remove(&target, selection.as_deref(), keep_argus))
+            .map_err(err)?;
+        self.removal = Some(Removal { id: id.clone(), whole, task });
         ui.set_removal("".into());
         ui.set_downloading(true);
         ui.set_cleaning(true);
@@ -349,10 +362,6 @@ impl State {
         if shared && !keep_argus {self.installing.insert(other.into());}
         ui.set_status("Проверка и удаление компонентов…".into());
         self.catalog(ui);
-        std::thread::spawn(move || {
-            let result=storage::remove(&id, selection.as_deref(), keep_argus);
-            let _=tx.send(Event::Cleanup(id,whole,result));
-        });
         Ok(())
     }
     fn install(&mut self, ui: &Hub, key: &str) {
@@ -736,7 +745,18 @@ impl State {
                         token.store(true, Ordering::Release);
                     }
                     self.busy.remove(key);
-                    self.probes.stop(key);
+                    if let Some(probe) = self.probes.detach(key) {
+                        // The hardware supervisor still owns the worker EXE
+                        // until the in-flight system call and stop have ended.
+                        let stop = match self.stopping.remove(key) {
+                            None => probe,
+                            Some(adapter) => std::thread::spawn(move || {
+                                let both = adapter.join().and(probe.join());
+                                if let Err(e) = both { std::panic::resume_unwind(e); }
+                            }),
+                        };
+                        self.stopping.insert(key.to_owned(), stop);
+                    }
                     if key == "battery" {
                         self.low.clear();
                     }
@@ -946,7 +966,47 @@ impl State {
         }
         Ok(())
     }
+    fn complete_removal(&mut self, ui: &Hub, exiting: bool) {
+        if !self.removal.as_ref().is_some_and(|job| exiting || job.task.is_finished()) {
+            return;
+        }
+        let Some(Removal { id, whole, task }) = self.removal.take() else { return };
+        let result = task.join().unwrap_or_else(|_| {
+            Err("Удаление прервано. Повторите операцию в каталоге.".into())
+        });
+        self.installing.clear();
+        ui.set_downloading(false);
+        ui.set_cleaning(false);
+        let status = match result {
+            Err(e)=>e,
+            Ok(()) if whole => match storage::forget(&self.db.0,&id) {
+                Ok(())=>{
+                    shortcuts::refresh(ui,&self.db);
+                    if id=="capture"{self.read_capture_folder(ui);}
+                    if id=="brightness"{
+                        self.panel_layout=displays::Placement::default();
+                        ui.set_sync(false);ui.set_step(5);
+                    }
+                    if id=="battery"{ui.set_widget_scale(100);ui.set_widget_enabled(charge::enabled(&self.db));}
+                    if id=="audio"{
+                        self.eq.clear();self.eq_saved=None;self.last_profile=None;
+                        self.router.plan=Default::default();
+                        self.router.status=Default::default();
+                        ui.set_ceiling(50);ui.set_guarded(false);
+                    }
+                    if id=="desktop"{ui.set_smooth_full(false);}
+                    "Модуль, его настройки и загрузки удалены.".into()
+                },
+                Err(e)=>err(e),
+            },
+            Ok(())=>"Компонент удалён. Настройки сохранены.".into(),
+        };
+        self.catalog(ui);
+        storage::refresh(self,ui);
+        ui.set_status(status.into());
+    }
     fn tick(&mut self, ui: &Hub) {
+        self.complete_removal(ui, false);
         self.reap_stops(ui);
         if self.tick.is_multiple_of(10) && self.fly.window().is_visible() {
             self.refresh_panel();
@@ -1041,38 +1101,6 @@ impl State {
                             format!("Установка {n} из {total} · {name} · проверка SHA-256").into(),
                         );
                     }
-                }
-                Event::Cleanup(id, whole, result) => {
-                    self.installing.clear();
-                    ui.set_downloading(false);
-                    ui.set_cleaning(false);
-                    let status = match result {
-                        Err(e)=>e,
-                        Ok(()) if whole => match storage::forget(&self.db.0,&id) {
-                            Ok(())=>{
-                                shortcuts::refresh(ui,&self.db);
-                                if id=="capture"{self.read_capture_folder(ui);}
-                                if id=="brightness"{
-                                    self.panel_layout=displays::Placement::default();
-                                    ui.set_sync(false);ui.set_step(5);
-                                }
-                                if id=="battery"{ui.set_widget_scale(100);ui.set_widget_enabled(charge::enabled(&self.db));}
-                                if id=="audio"{
-                                    self.eq.clear();self.eq_saved=None;self.last_profile=None;
-                                    self.router.plan=Default::default();
-                                    self.router.status=Default::default();
-                                    ui.set_ceiling(50);ui.set_guarded(false);
-                                }
-                                if id=="desktop"{ui.set_smooth_full(false);}
-                                "Модуль, его настройки и загрузки удалены.".into()
-                            },
-                            Err(e)=>err(e),
-                        },
-                        Ok(())=>"Компонент удалён. Настройки сохранены.".into(),
-                    };
-                    self.catalog(ui);
-                    storage::refresh(self,ui);
-                    ui.set_status(status.into());
                 }
                 Event::Installed(id,upgrading) => {
                     self.installing.remove(&id);
@@ -1434,6 +1462,7 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     let fly = BrightPanel::new()?;
     displays::connect(&ui, &fly);
     let mut s = State {
+        removal: None,
         router: routing::Manager::default(),
         update: None,
         checking: None,
@@ -1550,6 +1579,9 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         if camera {let _=state.borrow_mut().show_camera(&ui);}
         ui.run()
     };
+    // Tray exit can race a cleanup. Finish it (including SQL) before the
+    // process drops its database connection and background workers.
+    state.borrow_mut().complete_removal(&ui, true);
     state.borrow_mut().checking.take();
     for token in state.borrow_mut().polling.drain().map(|(_, cancel)| cancel) {
         token.store(true, Ordering::Release);

@@ -1,10 +1,9 @@
 //! Only remove verified module assets. A full uninstall also clears the module's
 //! own settings. Preserve saved media, imported originals and unrelated files.
 use crate::{err, packages, Hub, State, Status, StorageRow, CATALOG};
-use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
@@ -100,27 +99,27 @@ pub fn ready(id: &str) -> bool {
 }
 
 fn remove_file(root: &Path, a: Asset) -> Status {
-    let Some((path, bytes)) = regular(root, a.path).map_err(err)? else {return Ok(())};
-    let changed = || format!("Файл изменён, поэтому оставлен на диске · {}",a.path);
-    if bytes != a.bytes {
-        return Err(changed());
-    }
-    // Permit a delete while the verified file is open, but no writer.
-    let mut file = fs::OpenOptions::new().read(true).share_mode(1 | 4)
-        .custom_flags(0x0020_0000).open(&path).map_err(err)?;
-    let meta = file.metadata().map_err(err)?;
-    if meta.file_attributes() & 0x400 != 0 || meta.len() != bytes {
-        return Err(changed());
-    }
-    let mut hash = Sha256::new();
-    let n = io::copy(&mut (&mut file).take(bytes + 1), &mut hash).map_err(err)?;
-    if n != bytes || format!("{:x}", hash.finalize()) != a.hash {
-        return Err(changed());
-    }
-    if regular(root, a.path).map_err(err)? != Some((path.clone(), bytes)) {
-        return Err(changed());
-    }
-    fs::remove_file(path).map_err(err)
+    profiles::checked(root, a.path, Some(a.bytes), a.hash, true).map(|_| ()).map_err(err)
+}
+
+// A partially removed portable program is no longer ready to run. Retain the
+// delete action until SQL cleanup succeeds too, including after a restart.
+pub fn removable(db: &rusqlite::Connection, id: &str) -> bool {
+    packages::module(id).is_file() || recorded(db, id)
+}
+
+fn recorded(db: &rusqlite::Connection, id: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prefs_v03 WHERE id=?1)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    ).unwrap_or(false)
+}
+
+fn launcher(root: &Path, id: &str, erase: bool) -> Result<bool, String> {
+    let digest = packages::expected(id).ok_or("Неизвестный модуль")?;
+    let relative = format!("v{}/{id}.exe", env!("CARGO_PKG_VERSION"));
+    profiles::checked(root, &relative, None, digest, erase).map_err(err)
 }
 
 pub fn retire(root: &Path) -> Status {
@@ -134,18 +133,38 @@ pub fn retire(root: &Path) -> Status {
 }
 
 fn archive_cleanup(id: &str) -> Status {
-    let path = packages::module(id);
-    let temporary = !path.exists();
+    let root = packages::root();
+    let temporary = !launcher(&root, id, false)?;
     if temporary {
         // A previous adapter-only uninstall can leave a ZIP behind. Obtain a
         // verified helper without activating the program or redownloading the ZIP.
         packages::install(id)?;
     }
     let result = (|| {
-        let report = packages::command(id)?
+        let mut child = packages::command(id)?
             .arg(std::process::id().to_string()).arg("--remove-content")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-            .output().map_err(err)?;
+            .spawn().map_err(err)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                failed => {
+                    // This is only the private cleanup helper we just spawned.
+                    let reason = failed.err().map(err).unwrap_or_else(||
+                        "Превышено время проверки архива. Повторите удаление.".into());
+                    if let Err(e) = child.kill() {
+                        return Err(format!("{reason} Не удалось остановить проверку: {e}"));
+                    }
+                    child.wait().map_err(err)?;
+                    return Err(reason);
+                }
+            }
+        }
+        let report = child.wait_with_output().map_err(err)?;
         if !report.status.success() {
             let message: String = String::from_utf8_lossy(&report.stderr).trim().chars().take(240).collect();
             return Err(if message.is_empty() {"Закройте приложение и повторите удаление.".into()} else {message});
@@ -153,7 +172,7 @@ fn archive_cleanup(id: &str) -> Status {
         Ok(())
     })();
     if temporary {
-        fs::remove_file(path).map_err(err)?;
+        launcher(&root, id, true)?;
     }
     result
 }
@@ -164,10 +183,20 @@ pub fn owner(key: &str) -> Option<&'static str> {
 
 pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
     let root = packages::root();
-    let uninstall = key.is_none() || bundled_program(id);
+    if let Some(k) = key {
+        if owner(k) != Some(id) {
+            return Err("Неизвестный компонент".into());
+        }
+    }
+    let uninstall = (key.is_none() || bundled_program(id)) && id != "retired";
+    if uninstall {
+        launcher(&root, id, false)?;
+        profiles::preflight(&root, id)?;
+    }
     let mut archive = false;
     for a in index().iter().filter(|a| {
-        let owns=a.owner==id || (id=="history" && a.key=="argus" && !keep_argus);
+        let owns=a.owner==id || (id=="history" && a.key=="argus" && !keep_argus)
+            || (id == "camera" && uninstall && a.owner == "retired");
         owns && key.is_none_or(|k| k==a.key)
     }) {
         if a.key == "argus" && keep_argus {
@@ -182,15 +211,9 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
     if archive {
         archive_cleanup(id)?;
     }
-    if uninstall && id!="retired" {
-        if packages::expected(id).is_none() {
-            return Err("Неизвестный модуль".into());
-        }
-        let rel = format!("v{}/{id}.exe",env!("CARGO_PKG_VERSION"));
+    if uninstall {
         profiles::remove(&root,id)?;
-        if let Some((path,_))=regular(&root,&rel).map_err(err)? {
-            fs::remove_file(path).map_err(err)?;
-        }
+        launcher(&root,id,true)?;
     }
     Ok(())
 }
@@ -234,6 +257,25 @@ pub fn refresh(app: &State, ui: &Hub) {
 mod tests {
     use super::*;
     #[test]
+    fn disabled_record_allows_retry_until_forget_commits() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE prefs_v03(id TEXT PRIMARY KEY,enabled INTEGER);
+             CREATE TABLE hotkeys(action TEXT PRIMARY KEY);
+             INSERT INTO prefs_v03 VALUES('timer',0);
+             INSERT INTO hotkeys VALUES('timer.key');
+             CREATE TRIGGER retry BEFORE DELETE ON hotkeys BEGIN SELECT RAISE(ABORT,'busy');END;",
+        ).unwrap();
+        assert!(recorded(&db, "timer"));
+        assert!(forget(&db, "timer").is_err());
+        assert!(recorded(&db, "timer"));
+        assert!(!recorded(&db, "wall"));
+        db.execute_batch("DROP TRIGGER retry;").unwrap();
+        forget(&db, "timer").unwrap();
+        assert!(!recorded(&db, "timer"));
+    }
+
+    #[test]
     fn manifest_ownership() {
         let mut paths=std::collections::BTreeSet::new();
         let mut keys=std::collections::BTreeMap::new();
@@ -254,6 +296,10 @@ mod tests {
         assert_eq!(extra_size("cat"),12_457_493);
         assert_eq!(extra_size("wall"),54_989_293);
         assert_eq!(extra_size("camera"),0);
+        let voice = index().iter().filter(|a| a.owner=="voice").collect::<Vec<_>>();
+        let converter = index().iter().filter(|a| a.owner=="convert").collect::<Vec<_>>();
+        assert_eq!((voice.len(),voice.iter().map(|a|a.bytes).sum::<u64>()),(12,4_223_126_021));
+        assert_eq!((converter.len(),converter.iter().map(|a|a.bytes).sum::<u64>()),(2,110_626_123));
         assert_eq!(index().iter().filter(|a|a.owner=="retired").count(),14);
     }
     #[test]
