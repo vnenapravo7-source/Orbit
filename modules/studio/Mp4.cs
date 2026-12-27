@@ -80,7 +80,7 @@ static class Mp4
     {
         Check(Method<Set64>(type, 22)(type, ref key, ((long)x << 32) | (uint)y));
     }
-    static int Configure(IntPtr writer, bool video, int width, int height, int fps)
+    static int Configure(IntPtr writer, bool video, int width, int height, int fps,int quality)
     {
         int index = 0;
         foreach (bool compressed in new[] { true, false })
@@ -98,7 +98,7 @@ static class Mp4
                     Pair(type, MF_MT_FRAME_RATE, fps, 1);
                     Pair(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
                     if (compressed)
-                        Set(type, MF_MT_AVG_BITRATE, Math.Max(800000, Math.Min(36000000, width * height * fps / 6)));
+                        Set(type, MF_MT_AVG_BITRATE, Math.Max(500000, Math.Min(65000000, width * height * fps / (quality==0?12:quality==2?4:6))));
                     else
                         Set(type, MF_MT_DEFAULT_STRIDE, width);
                 }
@@ -201,13 +201,14 @@ static class Mp4
     static void Encode(string path, Project project, EditedPcm pcm, int[] timeline, Edition plan,
                        Action<int> progress, Func<bool> cancel)
     {
-        int w = project.Width, h = project.Height, fps = project.Fps, rate = Movie.AudioRate;
+        var output=plan.Canvas(project);
+        int w = output.Width, h = output.Height, fps = project.Fps, rate = Movie.AudioRate;
         IntPtr writer = IntPtr.Zero;
         try
         {
             Check(MFCreateSinkWriterFromURL(path, IntPtr.Zero, IntPtr.Zero, out writer));
-            int video = Configure(writer, true, w, h, fps);
-            int audio = pcm == null ? -1 : Configure(writer, false, w, h, fps);
+            int video = Configure(writer, true, w, h, fps,plan.Quality);
+            int audio = pcm == null ? -1 : Configure(writer, false, w, h, fps,plan.Quality);
             Check(Method<Simple>(writer, 5)(writer));
             var image = new byte[w * h * 3 / 2];
             var rows = new byte[w * 8];
@@ -243,7 +244,8 @@ static class Mp4
     internal static void Export(Project project,string destination,Edition plan,Action<int> progress,Func<bool> cancel)
     {
         int[] timeline=plan.Timeline(project);
-        if ((project.Width % 2) != 0 || (project.Height % 2) != 0)
+        var output=plan.Canvas(project);
+        if ((output.Width % 2) != 0 || (output.Height % 2) != 0)
             throw new InvalidDataException("Для H.264 нужны чётные размеры кадра.");
         string part = destination + "." + Guid.NewGuid().ToString("N") + ".part.mp4";
         try

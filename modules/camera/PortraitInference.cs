@@ -64,7 +64,7 @@ sealed class PortraitImage
         return new Size(Math.Max(2,(int)Math.Round(Width*scale))*32,
                         Math.Max(2,(int)Math.Round(Height*scale))*32);
     }
-    // MODNet: RGB [-1,1]. MiDaS Small: RGB [0,1], with ImageNet mean and
+    // MODNet: RGB [-1,1]. RVM and MiDaS Small: RGB [0,1], with ImageNet mean and
     // variance already embedded in its exported ONNX graph.
     internal void ColorInput(float[] dst,int w,int h,bool matte)
     {
@@ -97,10 +97,18 @@ static class PortraitInference
     // over a second person entering a distant corner of the frame.
     internal static RectangleF Face(float[][] output,int width,int height,RectangleF previous)
     {
+        PointF[] unused;
+        return Detect(output,width,height,previous,null,out unused);
+    }
+
+    internal static RectangleF Detect(float[][] output,int width,int height,RectangleF previous,
+        PointF[] old,out PointF[] points)
+    {
         if(output==null || output.Length<9 || Math.Max(width,height)!=640 || Math.Min(width,height)<1)
             throw new InvalidDataException("Проверьте выходы YuNet.");
         int padX=(640-width)/2,padY=(640-height)/2;
         double best=0;
+        int winner=-1,index=-1;
         RectangleF result=RectangleF.Empty;
         for(int level=0;level<3;level++)
         {
@@ -126,8 +134,49 @@ static class PortraitInference
                 double iou=overlap/Math.Max(.000001,area+previous.Width*previous.Height-overlap);
                 double central=1-.28*Math.Abs(.5-cx/width);
                 double score=confidence*Math.Sqrt(area)*central*(1+1.6*iou);
-                if(score>best){best=score;result=candidate;}
+                if(score>best){best=score;result=candidate;winner=level;index=i;}
             }
+        }
+        points=new PointF[0];
+        if(winner>=0 && output.Length>=12)
+        {
+            int step=8<<winner,n=640/step;
+            var kp=output[9+winner];
+            if(kp==null || kp.Length!=n*n*10)return result;
+            // YuNet gives the subject's right eye, left eye, nose and the
+            // right and left corners of the mouth as offsets in grid cells.
+            var values=new PointF[5];
+            for(int j=0;j<5;j++)
+            {
+                float x=((index%n+kp[10*index+j*2])*step-padX)/width;
+                float y=((index/n+kp[10*index+j*2+1])*step-padY)/height;
+                if(!(x>=0 && x<=1 && y>=0 && y<=1 && result.Contains(x,y)))return result;
+                values[j]=new PointF(x,y);
+            }
+            if(Math.Abs(values[0].X-values[1].X)<result.Width*.1f)return result;
+            if(old!=null && old.Length==5 && previous.IntersectsWith(result))
+            {
+                for(int j=0;j<5;j++)
+                {
+                    float dx=old[j].X-values[j].X,dy=old[j].Y-values[j].Y;
+                    if(Math.Abs(dx)<result.Width*.045f && Math.Abs(dy)<result.Height*.045f)
+                        values[j]=new PointF(values[j].X+dx*.42f,values[j].Y+dy*.42f);
+                }
+            }
+            points=values;
+        }
+        return result;
+    }
+
+    internal static PointF[] Project(PointF[] points,RectangleF crop)
+    {
+        if(points.Length==0 || crop.Width<=0 || crop.Height<=0)return new PointF[0];
+        if(crop==PortraitFocus.Full)return points;
+        var result=new PointF[points.Length];
+        for(int i=0;i<points.Length;i++)
+        {
+            if(!crop.Contains(points[i]))return new PointF[0];
+            result[i]=new PointF((points[i].X-crop.X)/crop.Width,(points[i].Y-crop.Y)/crop.Height);
         }
         return result;
     }

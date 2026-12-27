@@ -13,13 +13,18 @@ sealed class PortraitEngine : IDisposable
         "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
         232589,"8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
         new long[]{1,3,640,640},"input",
-        new[]{"cls_8","cls_16","cls_32","obj_8","obj_16","obj_32","bbox_8","bbox_16","bbox_32"},
-        new[]{6400,1600,400,6400,1600,400,25600,6400,1600});
+        new[]{"cls_8","cls_16","cls_32","obj_8","obj_16","obj_32","bbox_8","bbox_16","bbox_32","kps_8","kps_16","kps_32"},
+        new[]{6400,1600,400,6400,1600,400,25600,6400,1600,64000,16000,4000});
     static readonly VisionModel hairModel=new VisionModel(
         "portrait-modnet.onnx",
         "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
         25888640,"07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
         new long[]{1,3,512,512},"input",new[]{"output"},new[]{512*512});
+    static readonly VisionModel videoModel=new VisionModel(
+        "portrait-rvm-mobilenetv3.onnx",
+        "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
+        14975696,"88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
+        new long[]{1,3,288,512},"src",new[]{"pha"},new[]{288*512});
     static readonly VisionModel depthModel=new VisionModel(
         "portrait-midas-small-21.onnx",
         "https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx",
@@ -31,9 +36,11 @@ sealed class PortraitEngine : IDisposable
     }
     public static VisionModel FaceModel {get{return faceModel;}}
     public static VisionModel HairModel {get{return hairModel;}}
+    public static VisionModel VideoModel {get{return videoModel;}}
     public static VisionModel DepthModel {get{return depthModel;}}
 
-    const int Detect=1,Matte=2,Depth=4,Crop=8,MaxAge=480;
+    const int Detect=1,Matte=2,Depth=4,Crop=8,Video=16,MaxAge=480;
+    static readonly PointF[] NoPoints=new PointF[0];
     readonly object gate=new object();
     readonly AutoResetEvent changed=new AutoResetEvent(false);
     readonly Action<string> message;
@@ -42,13 +49,16 @@ sealed class PortraitEngine : IDisposable
     readonly PortraitFocus focus=new PortraitFocus();
     readonly PortraitEffects effects=new PortraitEffects();
     Thread worker;
-    bool stopped,gpu;
+    bool stopped,gpu,matteGpu;
     int mode,epoch,tier,width,height;
+    int maskSource,unavailable,cpuModels;
+    bool usedDepth;
     long next,faceTime,depthTime;
     PortraitImage pending,spare;
     PersonMask mask;
     byte[] distance;
     RectangleF face,outputFace;
+    PointF[] landmarks=NoPoints,outputLandmarks=NoPoints;
 
     internal interface IEvaluator : IDisposable
     {
@@ -57,9 +67,15 @@ sealed class PortraitEngine : IDisposable
     internal sealed class Evaluator : IEvaluator
     {
         readonly WinModel model;
-        internal Evaluator(string folder,VisionModel spec,bool gpu){model=new WinModel(folder,spec,gpu);}
-        public float[][] Evaluate(float[] input){return model.Evaluate(input);}
-        public void Dispose(){model.Dispose();}
+        readonly IntPtr[] states;
+        internal Evaluator(string folder,VisionModel spec,bool gpu)
+        {
+            model=new WinModel(folder,spec,gpu);
+            if(spec.FileName==videoModel.FileName)states=new IntPtr[4];
+        }
+        public float[][] Evaluate(float[] input){return states==null?model.Evaluate(input):model.VideoFrame(input,states);}
+        internal void Reset(){model.ResetVideo(states);}
+        public void Dispose(){Reset();model.Dispose();}
     }
 
     // One session per enabled model, all owned and released on the same MTA.
@@ -75,6 +91,7 @@ sealed class PortraitEngine : IDisposable
         internal string LastFailure;
         float[] input;
         int w,h;
+        long last;
         internal Slot(int feature,string name,VisionModel spec)
         {Feature=feature;Name=name;model=spec;}
         internal void Close()
@@ -85,11 +102,14 @@ sealed class PortraitEngine : IDisposable
         internal void Configure(bool enabled,bool gpu)
         {
             if(!enabled || OnGpu!=gpu)Dispose();
+            if(Session is Evaluator)((Evaluator)Session).Reset();
+            last=0;
             OnGpu=gpu;Due=0;LastFailure=null;
         }
         internal float[][] Process(PortraitImage image,Func<VisionModel,bool,IEvaluator> create)
         {
-            Size size=Feature==Matte?image.MatteSize():new Size((int)model.Shape[3],(int)model.Shape[2]);
+            bool mask=Feature==Matte || Feature==Video;
+            Size size=mask?image.MatteSize():new Size((int)model.Shape[3],(int)model.Shape[2]);
             if(input==null || w!=size.Width || h!=size.Height)
             {
                 Close();w=size.Width;h=size.Height;
@@ -97,9 +117,12 @@ sealed class PortraitEngine : IDisposable
             }
             if(Session==null)
             {
-                var spec=Feature==Matte?model.ForFrame(new long[]{1,3,h,w},w*h):model;
+                var spec=mask?model.ForFrame(new long[]{1,3,h,w},w*h):model;
                 Session=create(spec,OnGpu);
             }
+            if(Feature==Video && image.Time-last>350 && Session is Evaluator)
+                ((Evaluator)Session).Reset();
+            last=image.Time;
             if(Feature==Detect)image.FaceInput(input);
             else image.ColorInput(input,w,h,Feature==Matte);
             return Session.Evaluate(input);
@@ -116,7 +139,9 @@ sealed class PortraitEngine : IDisposable
     void ResetLocked()
     {
         epoch++;
+        maskSource=unavailable=cpuModels=0;usedDepth=false;
         mask=null;distance=null;face=outputFace=RectangleF.Empty;
+        landmarks=outputLandmarks=NoPoints;
         pending=spare=null;next=0;
         focus.Reset();
     }
@@ -129,16 +154,18 @@ sealed class PortraitEngine : IDisposable
     }
     // Called on the processing thread before Submit. Tier changes affect the
     // sampling rates without discarding model sessions or their last results.
-    public void Update(bool frameFace,bool hair,bool depth,bool gpu,int tier,bool detectOnly=false)
+    public void Update(bool frameFace,bool hair,bool depth,bool gpu,int tier,bool detectOnly=false,
+        bool videoMatte=false,bool? matteGpu=null)
     {
-        int flags=(frameFace||detectOnly?Detect:0)|(frameFace?Crop:0)|(hair?Matte:0)|(depth?Depth:0);
+        int flags=(frameFace||detectOnly?Detect:0)|(frameFace?Crop:0)|(hair?Matte:0)|(depth?Depth:0)|(videoMatte?Video:0);
+        bool matteHardware=(hair||videoMatte) && (matteGpu??gpu);
         lock(gate)
         {
             if(stopped)return;
             this.tier=Math.Max(0,Math.Min(2,tier));
-            if(mode==flags && this.gpu==gpu)return;
+            if(mode==flags && this.gpu==gpu && this.matteGpu==matteHardware)return;
             if((mode&Depth)!=0 && !depth)effects.ReleaseDepth();
-            this.gpu=gpu;mode=flags;
+            this.gpu=gpu;this.matteGpu=matteHardware;mode=flags;
             ResetLocked();
             StartLocked();
             if(worker!=null)changed.Set();
@@ -158,14 +185,14 @@ sealed class PortraitEngine : IDisposable
                 ResetLocked();
             }
             if(now<next)return;
-            next=now+((mode&(Depth|Matte))!=0?42:75)+tier*28;
+            next=now+((mode&Video)!=0?28+tier*15:((mode&(Depth|Matte))!=0?42:75)+tier*28);
             // Keep at most one waiting image. Refill that slot rather than
             // queuing older frames behind an inference or GPU warm-up.
             image=pending??spare??new PortraitImage();
             if(pending==null)spare=null;
             pending=null;
             image.Time=now;image.Epoch=epoch;
-            limit=(mode&Detect)!=0?640:(mode&Matte)!=0?512:256;
+            limit=(mode&Detect)!=0?640:(mode&(Matte|Video))!=0?512:256;
         }
         image.Capture(frame,limit);
         lock(gate)
@@ -181,14 +208,32 @@ sealed class PortraitEngine : IDisposable
     }
     // Normalised coordinates in the last rendered image, including its crop.
     public RectangleF OutputFace {get{lock(gate)return outputFace;}}
+    public PointF[] Landmarks
+    {
+        get { lock(gate)return clock.ElapsedMilliseconds-faceTime<=MaxAge?(PointF[])landmarks.Clone():NoPoints; }
+    }
+    public PointF[] OutputLandmarks { get { lock(gate)return (PointF[])outputLandmarks.Clone(); } }
     public PersonMask Refine(PersonMask fallback)
     {
         lock(gate)
             return mask!=null && clock.ElapsedMilliseconds-mask.Time<=MaxAge?mask:fallback;
     }
+    // The inspector must distinguish a working RVM mask from a fallback
+    // MODNet mask, and a pending depth map from a rendered depth effect.
+    internal bool VideoMask{get{lock(gate)return maskSource==Video;}}
+    internal bool UsedDepth{get{lock(gate)return usedDepth;}}
+    internal void GetState(out int errors,out int cpu)
+    {
+        lock(gate){errors=unavailable;cpu=cpuModels;}
+    }
+    internal static bool DetectorFlag(int flags){return (flags&Detect)!=0;}
+    internal static bool DepthFlag(int flags){return (flags&Depth)!=0;}
+    internal static bool HairFlag(int flags){return (flags&Matte)!=0;}
+    internal static bool VideoFlag(int flags){return (flags&Video)!=0;}
     public void Apply(ref Bitmap frame)
     {
         RectangleF current,crop;
+        PointF[] points;
         byte[] depth;
         int quality,version;
         lock(gate)
@@ -197,11 +242,17 @@ sealed class PortraitEngine : IDisposable
             long now=clock.ElapsedMilliseconds;
             quality=tier;version=epoch;
             current=now-faceTime<=MaxAge?face:RectangleF.Empty;
+            points=current.IsEmpty?NoPoints:landmarks;
             crop=(mode&Crop)!=0?focus.Step(current,now):PortraitFocus.Full;
             depth=now-depthTime<=MaxAge?distance:null;
+            usedDepth=depth!=null;
         }
         effects.Apply(ref frame,crop,depth,quality);
-        lock(gate)if(!stopped && epoch==version)outputFace=PortraitFocus.Project(current,crop);
+        lock(gate)if(!stopped && epoch==version)
+        {
+            outputFace=PortraitFocus.Project(current,crop);
+            outputLandmarks=PortraitInference.Project(points,crop);
+        }
     }
     bool Current(PortraitImage image)
     {
@@ -217,23 +268,27 @@ sealed class PortraitEngine : IDisposable
         if(!Current(image))return;
         PersonMask oldMask;
         RectangleF oldFace;
+        PointF[] oldPoints;
         byte[] oldDepth;
         lock(gate)
         {
             oldFace=image.Time-faceTime<=MaxAge?face:RectangleF.Empty;
+            oldPoints=oldFace.IsEmpty?NoPoints:landmarks;
             oldDepth=image.Time-depthTime<240?distance:null;
             oldMask=mask;
         }
         switch(slot.Feature)
         {
             case Detect:
-                var rect=PortraitInference.Face(output,image.Width,image.Height,oldFace);
-                lock(gate)if(!stopped && epoch==image.Epoch){face=rect;faceTime=image.Time;}
+                PointF[] points;
+                var rect=PortraitInference.Detect(output,image.Width,image.Height,oldFace,oldPoints,out points);
+                lock(gate)if(!stopped && epoch==image.Epoch){face=rect;landmarks=points;faceTime=image.Time;}
                 break;
             case Matte:
+            case Video:
                 var size=image.MatteSize();
-                var matte=PortraitInference.Matte(output[0],size.Width,size.Height,image.Time,oldMask);
-                lock(gate)if(!stopped && epoch==image.Epoch)mask=matte;
+                var matte=PortraitInference.Matte(output[0],size.Width,size.Height,image.Time,slot.Feature==Video?null:oldMask);
+                lock(gate)if(!stopped && epoch==image.Epoch){mask=matte;maskSource=slot.Feature;}
                 break;
             case Depth:
                 var map=PortraitInference.Defocus(output[0],oldFace,oldDepth);
@@ -245,12 +300,17 @@ sealed class PortraitEngine : IDisposable
     {
         long now=clock.ElapsedMilliseconds;
         if(now<slot.Due || !Current(image))return;
-        slot.Due=now+(slot.Feature==Detect?80:slot.Feature==Matte?60:75)+quality*45;
+        slot.Due=now+(slot.Feature==Video?24+quality*15:(slot.Feature==Detect?80:slot.Feature==Matte?60:75)+quality*45);
         for(;;)
         {
             try
             {
                 var output=slot.Process(image,create);
+                lock(gate)if(!stopped && epoch==image.Epoch)
+                {
+                    unavailable&=~slot.Feature;
+                    if(slot.OnGpu)cpuModels&=~slot.Feature;else cpuModels|=slot.Feature;
+                }
                 Publish(slot,image,output);
                 slot.LastFailure=null;
                 return;
@@ -272,6 +332,7 @@ sealed class PortraitEngine : IDisposable
                 string description=file?"Проверьте файл модели "+slot.Name+".":slot.Name+" недоступна. "+error.Message;
                 if(description!=slot.LastFailure)Report(image,description);
                 slot.LastFailure=description;
+                lock(gate)if(!stopped && epoch==image.Epoch)unavailable|=slot.Feature;
                 slot.Due=clock.ElapsedMilliseconds+8000;
                 return;
             }
@@ -279,8 +340,9 @@ sealed class PortraitEngine : IDisposable
     }
     void Run()
     {
-        var slots=new[]{new Slot(Detect,"YuNet",faceModel),new Slot(Matte,"MODNet",hairModel),
-                        new Slot(Depth,"MiDaS",depthModel)};
+        var video=new Slot(Video,"RVM",videoModel);
+        var hair=new Slot(Matte,"MODNet",hairModel);
+        var slots=new[]{video,hair,new Slot(Detect,"YuNet",faceModel),new Slot(Depth,"MiDaS",depthModel)};
         int configured=-1;
         try
         {
@@ -288,21 +350,33 @@ sealed class PortraitEngine : IDisposable
             {
                 changed.WaitOne();
                 int flags,quality,version;
-                bool hardware;
+                bool hardware,matteHardware;
                 PortraitImage image;
                 lock(gate)
                 {
                     if(stopped || mode==0)return;
-                    version=epoch;flags=mode;quality=tier;hardware=gpu;
+                    version=epoch;flags=mode;quality=tier;hardware=gpu;matteHardware=matteGpu;
                     image=pending;pending=null;
                 }
                 if(configured!=version)
                 {
-                    foreach(var slot in slots)slot.Configure((flags&slot.Feature)!=0,hardware);
+                    foreach(var slot in slots)slot.Configure((flags&slot.Feature)!=0,
+                        slot.Feature==Matte || slot.Feature==Video?matteHardware:hardware);
                     configured=version;
                 }
                 if(image==null)continue;
-                foreach(var slot in slots)if((flags&slot.Feature)!=0)Infer(slot,image,quality);
+                foreach(var slot in slots)
+                {
+                    if((flags&slot.Feature)==0)continue;
+                    // MODNet is a fallback when both refinements are selected.
+                    // Never run two large matting networks on each frame.
+                    if(slot==hair && (flags&Video)!=0 && video.LastFailure==null)
+                    {
+                        if(hair.Session!=null)hair.Dispose();
+                        continue;
+                    }
+                    Infer(slot,image,quality);
+                }
                 lock(gate)if(!stopped && epoch==version)spare=image;
             }
         }

@@ -9,26 +9,32 @@ using System.Web.Script.Serialization;
 
 class Tool : Orbit
 {
-    static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"sTools");
+    static readonly string DefaultFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"sTools");
+    string Folder=DefaultFolder;
+    static readonly int[] Delays={0,3,5,10};
     static readonly string FileName=Path.Combine(Root,"studio.json");
     static readonly int[] Rates={15,24,30,60};
     sealed class Preferences
     {
-        public string Display,Camera;
-        public int Rate=2,Resolution=1;
-        public bool Mic,Inset,Delay=true;
+        public string Display,Camera,Microphone,Folder;
+        public int Rate=2,Resolution=1,Countdown=-1;
+        public bool Mic,Inset,Delay=true,SystemAudio,TrayOnly;
     }
     readonly MediaChoice monitor=new MediaChoice("Выберите экран",289),
         cameras=new MediaChoice("Камера",289,"Без камеры"),
+        microphones=new MediaChoice("Микрофон",289,"По умолчанию"),
+        delay=new MediaChoice("Обратный отсчёт",192,"Сразу","Отсчёт 3 с","Отсчёт 5 с","Отсчёт 10 с"),
         size=new MediaChoice("Разрешение",139,"До 720p","До 1080p","Исходное"),
         rate=new MediaChoice("Частота",140,"15 к/с","24 к/с","30 к/с","60 к/с");
-    readonly MediaCheck sound=new MediaCheck("Микрофон",153),
+    readonly MediaCheck sound=new MediaCheck("Микрофон",143),
         bake=new MediaCheck("Камера в видео",191),
-        delay=new MediaCheck("Отсчёт 3 с",150,true);
+        system=new MediaCheck("Звук Windows",161),
+        trayOnly=new MediaCheck("Только трей",162);
+    readonly Label micLabel=MediaStyle.Label("Вход",116);
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=50,ForeColor=MediaStyle.Sub,
         TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(5,0,5,0)};
     readonly FlowLayoutPanel controls=MediaStyle.Row();
-    readonly MediaButton area,start,pause,recent,open;
+    readonly MediaButton area,start,pause,recent,open,folderButton;
     readonly Timer ticker=new Timer{Interval=140};
     readonly ToolTip hint=new ToolTip{AutoPopDelay=12000};
     readonly Stopwatch countdown=new Stopwatch(),fpsClock=new Stopwatch();
@@ -43,7 +49,9 @@ class Tool : Orbit
     Rectangle selection,capture;
     Screen[] screens=new Screen[0];
     Size output;
-    int frequency,camera,frames;
+    int frequency,camera,frames,countdownSeconds;
+    long markedUntil;
+    bool markerAccepted;
     bool countdownActive,selecting,stopping,draining,initial=true;
     string last,file,rateText="Запуск…",details,warning;
 
@@ -58,8 +66,8 @@ class Tool : Orbit
             area=Button("Область",105,Pick),Button("Обновить",103,Devices),
             MediaStyle.Label("Качество",116),size,rate,delay,
             MediaStyle.Label("Камера",116),cameras,bake,
-            MediaStyle.Label("Звук",116),sound});
-        foreach(int end in new[]{3,7,10}) controls.SetFlowBreak(controls.Controls[end],true);
+            MediaStyle.Label("Запись",116),sound,system,trayOnly,micLabel,microphones});
+        foreach(int end in new[]{3,7,10,14}) controls.SetFlowBreak(controls.Controls[end],true);
         run.Padding=new Padding(1,10,1,6);
         start=Button(StartLabel(),243,Toggle,true);
         pause=Button("Пауза",132,()=>Pause(false));
@@ -67,14 +75,18 @@ class Tool : Orbit
         library.Controls.AddRange(new Control[]{
             open=Button("Открыть проект",164,SelectProject),
             recent=Button("Последний проект",165,()=>Edit(last)),
-            Button("Папка записей",161,delegate{
+            folderButton=Button("Папка",111,delegate{
                 Directory.CreateDirectory(Folder);
                 Process.Start("explorer.exe","\""+Folder+"\"");
-            })});
+            }),
+            Button("Сменить папку",145,ChooseFolder)});
         Controls.AddRange(new Control[]{state,library,run,controls});
-        hint.SetToolTip(bake,"Добавить камеру в правый нижний угол записи. Без этого переключателя она видна только на панели.");
+        hint.SetToolTip(bake,"Записать отдельную дорожку камеры. В редакторе её можно переместить или скрыть. Иначе камера остаётся только на панели.");
         hint.SetToolTip(cameras,"Для видео с эффектами разрешите передачу в «Студию» на вкладке «Вывод» модуля «Камера».");
-        hint.SetToolTip(sound,"Использовать микрофон Windows по умолчанию.");
+        hint.SetToolTip(sound,"Записать выбранный микрофон на отдельную дорожку.");
+        hint.SetToolTip(system,"Записать все звуки устройства вывода Windows по умолчанию, включая уведомления.");
+        hint.SetToolTip(trayOnly,"Скрыть панель во время записи. Управлять можно в трее или горячими клавишами.");
+        hint.SetToolTip(start,"Пауза · "+HotkeyLabel(Keys.F8)+" · Приблизить под курсором · "+HotkeyLabel(Keys.Z));
         hint.SetToolTip(size,"Исходное разрешение ограничено 3840 × 2160. Размер кадра всегда чётный.");
         hint.SetToolTip(area,"Выделите прямоугольник мышью. Повторное нажатие вернёт весь экран.");
         State("Запись откроется в отдельном редакторе.");
@@ -82,12 +94,16 @@ class Tool : Orbit
         {
             if (File.Exists(FileName) && new FileInfo(FileName).Length<65536)
                 settings=new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(FileName))??new Preferences();
-            if (Directory.Exists(Folder))
-                last=Directory.EnumerateFiles(Folder,"*.strec").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            if(!String.IsNullOrEmpty(settings.Folder))Folder=LocalFolder(settings.Folder);
+            FolderChanged();
         }
         catch(Exception ex) { State("Проверьте папку записи. "+ex.Message); }
         rate.SelectedIndex=settings.Rate;size.SelectedIndex=settings.Resolution;
-        sound.Checked=settings.Mic;bake.Checked=settings.Inset;delay.Checked=settings.Delay;
+        system.Checked=settings.SystemAudio;trayOnly.Checked=settings.TrayOnly;
+        delay.SelectedIndex=settings.Countdown<0?(settings.Delay?1:0):Math.Min(3,settings.Countdown);
+        sound.CheckedChanged+=delegate{MicrophoneRow();};
+        sound.Checked=settings.Mic;bake.Checked=settings.Inset;
+        MicrophoneRow();
         cameras.SelectedIndexChanged+=delegate{ bake.Enabled=cameras.SelectedIndex>0; };
         monitor.SelectedIndexChanged+=delegate{
             if (!initial)
@@ -103,6 +119,50 @@ class Tool : Orbit
         VisibleChanged+=delegate { if (!Visible && countdownActive) CancelCountdown(); };
         FormClosing+=delegate { if (!stopping) Save(); };
         Available();
+    }
+    void MicrophoneRow()
+    {
+        micLabel.Visible=microphones.Visible=sound.Checked;
+        int target=sound.Checked?402:363;
+        if(WindowState==FormWindowState.Normal && (Height==402 || Height==363 || Height<target))
+            Height=target;
+        MinimumSize=new Size(685,target-7);
+    }
+    internal static string LocalFolder(string path)
+    {
+        if(String.IsNullOrWhiteSpace(path) || path.Length<3 || path.Length>190 ||
+           !Char.IsLetter(path[0]) || path[1]!=':' || path[2]!='\\' || path.IndexOf('"')>=0 ||
+           path.IndexOf(':',2)>=0 || path.Any(Char.IsControl))
+            throw new InvalidDataException("Выберите локальную папку с коротким путём.");
+        string full=Path.GetFullPath(path);
+        var drive=new DriveInfo(Path.GetPathRoot(full));
+        if(drive.DriveType!=DriveType.Fixed && drive.DriveType!=DriveType.Removable)
+            throw new InvalidDataException("Для записи выберите локальный диск.");
+        return full;
+    }
+    void FolderChanged()
+    {
+        last=Directory.Exists(Folder)?Directory.EnumerateFiles(Folder,"*.strec")
+            .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault():null;
+        hint.SetToolTip(folderButton,Folder);
+    }
+    void ChooseFolder()
+    {
+        if(recording!=null || selecting || countdownActive)return;
+        selecting=true;Available();
+        try
+        {
+            using(var dialog=new FolderBrowserDialog{Description="Папка для проектов студии",SelectedPath=Folder})
+            {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                string path=LocalFolder(dialog.SelectedPath);
+                if(!Directory.Exists(path))throw new DirectoryNotFoundException("Папка недоступна.");
+                Folder=path;
+                FolderChanged();Save();
+                State("Папка записей · "+Folder);
+            }
+        }
+        finally{selecting=false;Available();}
     }
     string StartLabel()
     {
@@ -144,6 +204,8 @@ class Tool : Orbit
     protected override void StartModule()
     {
         Hotkey(Keys.F10,Toggle);
+        Hotkey(Keys.F8,()=>Safe(()=>Pause(false)));
+        Hotkey(Keys.Z,()=>Safe(Mark));
         if (Environment.OSVersion.Platform==PlatformID.Win32NT)
             commands=new StudioCommands(this,Accept,text=>Post(()=>State(text)));
     }
@@ -173,7 +235,11 @@ class Tool : Orbit
                 screens[monitor.SelectedIndex].DeviceName:null;
             settings.Camera=cameras.SelectedItem as string;
             settings.Rate=rate.SelectedIndex;settings.Resolution=size.SelectedIndex;
-            settings.Mic=sound.Checked;settings.Inset=bake.Checked;settings.Delay=delay.Checked;
+            settings.Mic=sound.Checked;settings.Inset=bake.Checked;
+            settings.Microphone=microphones.SelectedIndex>0?microphones.SelectedItem as string:null;
+            settings.SystemAudio=system.Checked;settings.TrayOnly=trayOnly.Checked;
+            settings.Countdown=delay.SelectedIndex;settings.Delay=settings.Countdown>0;
+            settings.Folder=Folder==DefaultFolder?null:Folder;
             File.WriteAllText(tmp,new JavaScriptSerializer().Serialize(settings));
             if(File.Exists(FileName)) File.Replace(tmp,FileName,null); else File.Move(tmp,FileName);
         }
@@ -198,6 +264,15 @@ class Tool : Orbit
             try { list.AddRange(VideoInput.Names()); }
             catch(Exception e) { State("Без камеры. "+e.GetBaseException().Message); }
         cameras.Set(list,list.IndexOf(settings.Camera));
+        var input=new List<string>{"По умолчанию"};
+        input.AddRange(StudioMicrophone.Names());
+        int selected=input.IndexOf(settings.Microphone);
+        if(selected<0 && settings.Microphone!=null && sound.Checked)
+        {
+            sound.Checked=false;
+            State("Выбранный микрофон отключён. Проверьте вход перед записью.");
+        }
+        microphones.Set(input,Math.Max(0,selected));
         initial=false;
         Available();
     }
@@ -227,7 +302,7 @@ class Tool : Orbit
         if (stopping || selecting || draining || editor!=null) return;
         if (countdownActive) {CancelCountdown();return;}
         if (recording!=null) {StopRecording();return;}
-        if (!Visible) {Open();return;}
+        if (!Visible)Open();
         Prepare(false);
     }
     bool Accept(int command)
@@ -276,10 +351,13 @@ class Tool : Orbit
         camera=CameraSource(cameras.SelectedIndex,gesture);
         Directory.CreateDirectory(Folder);
         Save();
-        if (!gesture && !delay.Checked) { BeginSession();return; }
+        countdownSeconds=Delays[Math.Max(0,delay.SelectedIndex)];
+        if(gesture)countdownSeconds=Math.Max(3,countdownSeconds);
+        if (countdownSeconds==0) { BeginSession();return; }
         countdownActive=true;
         details=gesture?"Жест V · основной экран":"Отсчёт до записи";
-        details+=sound.Checked?" · с микрофоном":" · без звука";
+        details+=sound.Checked?system.Checked?" · микрофон и Windows":" · с микрофоном":
+            system.Checked?" · звук Windows":" · без звука";
         countdown.Restart();ticker.Start();Available();Tick();
     }
     void CancelCountdown()
@@ -292,7 +370,7 @@ class Tool : Orbit
         if (countdownActive)
         {
             if (!Visible || WindowState==FormWindowState.Minimized) {CancelCountdown();return;}
-            int seconds=3-(int)(countdown.ElapsedMilliseconds/1000);
+            int seconds=countdownSeconds-(int)(countdown.ElapsedMilliseconds/1000);
             if (seconds>0) State(details+"   ·   "+seconds+" с   ·   Esc — отменить");
             else { countdownActive=false;countdown.Stop();BeginSession(); }
         }
@@ -301,13 +379,14 @@ class Tool : Orbit
     void BeginSession()
     {
         file=Path.Combine(Folder,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".strec");
-        details="DXGI";warning=null;frames=0;
+        details="DXGI";warning=null;frames=0;markedUntil=0;
         rateText="Запуск…";
         try
         {
             overlay=new StudioOverlay(new Point(capture.X+16,capture.Y+16),sound.Checked,camera!=-1,
-                ()=>Safe(()=>Pause(false)),()=>Safe(StopRecording),()=>Safe(Mute));
-            bool protectedWindow=overlay.Protect();
+                ()=>Safe(()=>Pause(false)),()=>Safe(StopRecording),()=>Safe(Mute),
+                system.Checked?(Action)(()=>Safe(MuteWindows)):null);
+            bool protectedWindow=!trayOnly.Checked && overlay.Protect();
             if (camera!=-1)
             {
                 feed=new StudioFeed(camera,frequency,output,bake.Checked,
@@ -318,10 +397,11 @@ class Tool : Orbit
             {
                 FallbackTray();
                 WindowState=FormWindowState.Minimized;
-                warning="Панель не скрывается от захвата. Управление перенесено в трей.";
+                if(!trayOnly.Checked)warning="Панель не скрывается от захвата. Управление перенесено в трей.";
             }
             recording=new Recording(file,capture,output,frequency,sound.Checked,bake.Checked?feed:null,
-                message=>Post(()=>details=message),()=>Post(Finished));
+                message=>Post(()=>details=message),()=>Post(Finished),system.Checked,
+                sound.Checked && microphones.SelectedIndex>0?microphones.SelectedItem as string:null);
             fpsClock.Restart();
             ticker.Start();
             Text="sTools · Идёт запись";
@@ -339,11 +419,13 @@ class Tool : Orbit
         trayMenu=new ContextMenuStrip();
         trayMenu.Items.Add("Пауза / Продолжить",null,delegate{Safe(()=>Pause(false));});
         if(sound.Checked) trayMenu.Items.Add("Микрофон",null,delegate{Safe(Mute);});
+        if(system.Checked)trayMenu.Items.Add("Звук Windows",null,delegate{Safe(MuteWindows);});
         trayMenu.Items.Add("Остановить запись",null,delegate{Safe(StopRecording);});
         tray=new NotifyIcon{Icon=Icon??SystemIcons.Application,Text="sTools · Идёт запись",
             Visible=true,ContextMenuStrip=trayMenu};
         tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)trayMenu.Show(Cursor.Position);};
-        tray.ShowBalloonTip(2200,"sTools · Запись","Панель не скрывается от захвата. Управляйте записью в трее.",
+        tray.ShowBalloonTip(2200,"sTools · Запись",trayOnly.Checked?"Запись началась. Управление в трее.":
+                            "Панель не скрывается от захвата. Управляйте записью в трее.",
                             ToolTipIcon.Info);
     }
     void Pause(bool onlyPause)
@@ -358,6 +440,18 @@ class Tool : Orbit
     {
         if (recording==null || draining || !sound.Checked) return;
         recording.Mute();
+        UpdateStats();
+    }
+    void MuteWindows()
+    {
+        if(recording==null || draining || !system.Checked)return;
+        recording.MuteWindows();UpdateStats();
+    }
+    void Mark()
+    {
+        if(recording==null || draining || recording.Paused)return;
+        markerAccepted=recording.Mark();
+        markedUntil=Stopwatch.GetTimestamp()+Stopwatch.Frequency;
         UpdateStats();
     }
     void UpdateStats()
@@ -376,9 +470,10 @@ class Tool : Orbit
         string info=details+"   ·   "+output.Width+" × "+output.Height+
             "   ·   пропущено "+missed+"   ·   новых кадров "+recording.Updates;
         if (!String.IsNullOrEmpty(warning)) info+="   ·   "+warning;
-        overlay.SetStats(time,rateText,recording.Paused,recording.Muted,info);
+        string label=Stopwatch.GetTimestamp()<markedUntil?(markerAccepted?"Метка":"Нет метки"):rateText;
+        overlay.SetStats(time,label,recording.Paused,recording.Muted,info,recording.WindowsMuted);
         if (tray!=null) tray.Text="sTools · "+(recording.Paused?"Пауза":"Запись")+" "+time+
-                                   (recording.Muted?" · микрофон выкл.":"");
+                                   (recording.Muted?" · микрофон выкл.":"")+(recording.WindowsMuted?" · звук выкл.":"");
         State(time+"   ·   "+rateText+"   ·   "+info);
     }
     void StopRecording()

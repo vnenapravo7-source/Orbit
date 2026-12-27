@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 
 partial class Tool : Orbit
 {
-    const int WidthSide=304, FieldWidth=264;
+    const int WidthSide=394, FieldWidth=342;
     readonly string SettingsFile,Models;
     sealed class HardwareValue
     {
@@ -26,7 +26,7 @@ partial class Tool : Orbit
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
         public int Temporal=42,QualityVersion;
         public bool AutoWhite=true,Protect=true,ProtectSkin=true;
-        public bool Mirror=true,Enabled,Auto=true,Cover,Palm,Victory,Fist,Wave,Clap,KeepTray,ShareStudio;
+        public bool Mirror=true,Enabled=true,Auto=true,Cover,Palm,Victory,Fist,Wave,Clap,KeepTray,ShareStudio;
         public List<string> Photos=new List<string>();
         public Dictionary<string,HardwareValue> Controls=new Dictionary<string,HardwareValue>();
     }
@@ -43,7 +43,7 @@ partial class Tool : Orbit
         mode=new MediaChoice("Фон",FieldWidth,"Исходный фон","Удалить фон","Размыть фон","Заменить фон"),
         photos=new MediaChoice("Выберите изображение",FieldWidth);
     readonly MediaCheck mirror=new MediaCheck("Зеркало",108,true),
-        improve=new MediaCheck("Улучшение",159), auto=new MediaCheck("Автоэкспозиция",FieldWidth,true),
+        improve=new MediaCheck("Коррекция",159), auto=new MediaCheck("Автоэкспозиция",FieldWidth,true),
         balance=new MediaCheck("Автобаланс белого",FieldWidth,true),
         protect=new MediaCheck("Смягчить пересветы",FieldWidth,true),
         protectSkin=new MediaCheck("Сохранить цвет кожи",FieldWidth,true),
@@ -60,14 +60,16 @@ partial class Tool : Orbit
         shadows=new MediaSlider("Тени",-80,80,0,FieldWidth),
         highlights=new MediaSlider("Светлые области",-80,80,0,FieldWidth),
         blur=new MediaSlider("Степень размытия",5,100,48,FieldWidth);
-    readonly MediaView preview=new MediaView{Placeholder="Камера выключена",AccessibleName="Предпросмотр камеры"};
+    readonly CameraPreview preview=new CameraPreview{Placeholder="Камера выключена",AccessibleName="Предпросмотр камеры"};
+    readonly MediaChoice inspect=new MediaChoice("Лупа",82,"×1","×2","×4");
+    bool splitPreview;
     readonly List<string> deviceIds=new List<string>();
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=46,ForeColor=MediaStyle.Sub,
         TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(5,0,5,0)},
-        stats=new Label{Dock=DockStyle.Top,Height=32,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
+        stats=new Label{Dock=DockStyle.Fill,AutoSize=false,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
             TextAlign=ContentAlignment.MiddleLeft};
-    readonly MediaPage[] pages=new MediaPage[6];
-    readonly MediaButton[] tabs=new MediaButton[6];
+    readonly Panel metrics=new Panel{Dock=DockStyle.Top,Height=32};
+    readonly CameraGroup[] pages=new CameraGroup[10];
     readonly MediaButton start,refresh,privacy,shot,compare,add,remove,handDownload,personDownload;
     readonly Stopwatch clock=new Stopwatch();
     readonly ToolTip hint=new ToolTip{AutoPopDelay=12000};
@@ -90,57 +92,47 @@ partial class Tool : Orbit
         SettingsFile=Path.Combine(root,"camera.json");
         Models=Path.Combine(root,"camera-models");
         Text="sTools · Камера";
-        Size=new Size(1040,712);
-        MinimumSize=new Size(788,534);
+        Size=new Size(1184,778);
+        MinimumSize=new Size(872,570);
         sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
         var top=MediaStyle.Row();
         var body=new Panel{Dock=DockStyle.Fill};
         var sidebar=new Panel{Dock=DockStyle.Right,Width=WidthSide,Padding=new Padding(10,0,0,0)};
-        var nav=MediaStyle.Row();
-        string[] names={"Видео","Фон","Жесты","Вывод","Устройство","Качество"};
-        int[] widths={92,74,90,90,126,108};
-        for (int i=0;i<pages.Length;i++)
-        {
-            int k=i;
-            pages[i]=new MediaPage{Visible=false};
-            sidebar.Controls.Add(pages[i]);
-            tabs[i]=Button(names[i],widths[i],()=>SelectTab(k));
-        }
-        foreach(int i in new[]{0,5,4,1,2,3})nav.Controls.Add(tabs[i]);
+        CreateWorkbench(sidebar);
         top.Controls.AddRange(new Control[]{devices,size,rate,refresh=Button("Обновить",99,RefreshDevices),
-            start=Button("Включить",112,Toggle,true),mirror,orientation,zoom});
+            start=Button("Включить",112,Toggle,true),profiles,saveView});
         var tools=MediaStyle.Row();
         tools.Dock=DockStyle.Bottom;
         tools.Padding=new Padding(0,9,0,0);
         privacy=Button(PrivacyTitle(),222,Black);
         shot=Button("Снимок",92,()=>Snapshot(true));
-        compare=Button("До / после",110,()=>{});
-        hint.SetToolTip(compare,"Удерживайте, чтобы сравнить с исходным светом и цветом. Фон не меняется.");
-        compare.MouseDown+=(s,e)=>{ if(e.Button==MouseButtons.Left) Configure(false,true); };
-        compare.MouseCaptureChanged+=delegate{ if (!compare.Capture) Configure(false); };
-        compare.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Space) Configure(false,true); };
-        compare.KeyUp+=(s,e)=>{ if(e.KeyCode==Keys.Space) Configure(false); };
-        compare.LostFocus+=delegate{ Configure(false); };
-        tools.Controls.AddRange(new Control[]{privacy,shot,compare});
-        body.Controls.AddRange(new Control[]{preview,stats,tools,state});
-        Controls.AddRange(new Control[]{body,sidebar,nav,top});
+        compare=Button("До / после",117,ToggleComparison);
+        hint.SetToolTip(compare,"Перетягивайте границу на кадре. В звонок и запись идёт только результат.");
+        inspect.SelectedIndexChanged+=delegate{preview.Zoom(1<<Math.Max(0,inspect.SelectedIndex));};
+        hint.SetToolTip(inspect,"Увеличение для проверки деталей. Перетаскивайте кадр мышью.");
+        tools.Controls.AddRange(new Control[]{privacy,shot,compare,inspect});
+        metrics.Controls.Add(stats);
+        body.Controls.AddRange(new Control[]{preview,metrics,tools,state,insight});
+        Controls.AddRange(new Control[]{body,sidebar,profileForm,top});
 
-        pages[0].Body.Controls.AddRange(new Control[]{improve,engine,preset,auto,balance,protect,protectSkin,
+        pages[0].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom,
+            improve,engine,preset,auto,balance,protect,protectSkin,
             temporal,noise,detail,exposure,shadows,highlights,contrast,saturation,warmth});
-        pages[0].Body.Controls.Add(MediaStyle.Label("Дважды нажмите на шкалу для сброса.",FieldWidth,42));
+        pages[0].Body.Controls.Add(Help("Двойной щелчок по шкале сбрасывает значение. Остальные эффекты работают независимо от коррекции."));
         pages[1].Body.Controls.AddRange(new Control[]{
-            MediaStyle.Label("Распознавание",159),ai,
+            MediaStyle.Label("Распознавание",204),ai,
             MediaStyle.Label("Общий режим для фона и жестов",FieldWidth),
             personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
             mode,blur,photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
             MediaStyle.Label("При удалении фона PNG сохраняет прозрачность. На экране прозрачные участки выглядят чёрными.",FieldWidth,82),
             MediaStyle.Label("Обработка на компьютере. Модели загружаются с GitHub.",FieldWidth,55)});
         pages[2].Body.Controls.AddRange(new Control[]{
-            cover,Help("Спрячьте или верните изображение, закрыв объектив на полсекунды."),
-            clap,Help("Отключают микрофон Windows. Нужен доступ к микрофону."),
+            cover,Help("Закройте объектив, затем откройте. Повторите для возврата картинки."),
+            clap,Help("Два хлопка меняют состояние микрофона Windows. Если звук обрывается, выберите другой источник."),
             handDownload=Button("Загрузить жесты · 7,6 МБ",FieldWidth,()=>Fetch(true)),
-            palm,Help("Подержите ладонь секунду для чёрного кадра."),
-            wave,Help("Махните влево и вправо дважды. Снимок откроется в редакторе."),
+            palm,Help("Ладонь вверх на секунду. Опустите и поднимите снова для возврата картинки."),
+            wave,Help("Проведите открытой ладонью по схеме. Снимок откроется в редакторе."),
+            new GestureGuide(FieldWidth),
             victory,Help("Знак V на секунду запускает запись основного экрана в «Студии»."),
             fist,Help("Сожмите кулак на секунду, чтобы приостановить запись.")});
         CreateVirtualPanel(pages[3].Body);
@@ -154,7 +146,7 @@ partial class Tool : Orbit
         hint.SetToolTip(remove,"Убрать фон из списка. Оригинал файла останется на диске.");
         hint.SetToolTip(exposure,"20 делений соответствуют одной ступени экспозиции.");
         hint.SetToolTip(engine,"Авто использует Direct3D 11. При медленной обработке без фона сравнит скорость с CPU.");
-        hint.SetToolTip(auto,"Коррекция света по центру кадра. Выдержка самой камеры доступна на вкладке «Устройство».");
+        hint.SetToolTip(auto,"Коррекция света по центру. Выдержка объектива регулируется ниже в настройках датчика.");
         hint.SetToolTip(balance,"Оценивать оттенок освещения по нейтральным участкам изображения.");
         hint.SetToolTip(protect,"Плавно смягчает самые светлые участки, сохраняя различия между ними.");
         hint.SetToolTip(protectSkin,"Меньшая поправка баланса белого и насыщенности для тёплых тонов кожи.");
@@ -168,12 +160,15 @@ partial class Tool : Orbit
         State("При закрытии окна устройство освобождается. Настройки сохраняются.");
         LoadConfig();
         Wire();
+        LoadViews();
+        AttachClapSelector(pages[2].Body,pages[2].Body.Controls.GetChildIndex(clap)+2);
         CheckModels();
         Availability();
         initial=false;
-        stats.SizeChanged+=delegate{
-            if(stats.Width!=measuredWidth)ShowTelemetry(shownFormat,shownRate);
+        body.SizeChanged+=delegate{
+            if(body.Width!=measuredWidth)ShowTelemetry(shownFormat,shownRate);
         };
+        Shown+=delegate{ShowTelemetry(shownFormat,shownRate);};
         VisibleChanged+=delegate{
             if (!Visible) HideCamera();
             else if(session!=null)Configure(false);
@@ -189,8 +184,16 @@ partial class Tool : Orbit
     }
     static Label Help(string value)
     {
-        var label=MediaStyle.Label(value,FieldWidth,44);
+        var label=MediaStyle.Label(value,FieldWidth,64);
         label.Margin=new Padding(6,0,3,7);
+        Action resize=delegate{
+            var measure=TextRenderer.MeasureText(label.Text,label.Font,new Size(Math.Max(32,label.Width-8),600),
+                TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+            int height=measure.Height+5;
+            if(label.Height!=height)label.Height=height;
+        };
+        label.FontChanged+=delegate{resize();};label.SizeChanged+=delegate{resize();};
+        resize();
         return label;
     }
     MediaButton Button(string text,int width,Action run,bool primary=false)
@@ -213,11 +216,7 @@ partial class Tool : Orbit
     void SelectTab(int index)
     {
         if(index==3 && !changing)InspectComponent();
-        for(int i=0;i<pages.Length;i++)
-        {
-            pages[i].Visible=i==index;
-            tabs[i].Highlighted=i==index;
-        }
+        Jump(index);
         if(index==4)ReadHardware();
     }
     void LoadConfig()
@@ -243,6 +242,10 @@ partial class Tool : Orbit
         if (c.Controls==null) c.Controls=new Dictionary<string,HardwareValue>();
         if (c.Photos==null) c.Photos=new List<string>();
         c.Photos=c.Photos.Where(BackdropMixer.Local).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToList();
+        LoadValues(c);
+    }
+    void LoadValues(Settings c)
+    {
         rate.SelectedIndex=c.Rate;size.SelectedIndex=c.Resolution;preset.SelectedIndex=c.Preset;
         improve.Checked=c.Enabled;mirror.Checked=c.Mirror;auto.Checked=c.Auto;
         engine.SelectedIndex=c.Engine;ai.SelectedIndex=c.Vision;
@@ -316,7 +319,7 @@ partial class Tool : Orbit
         blur.ValueChanged+=delegate{ Changed(false); };
         preset.SelectedIndexChanged+=delegate
         {
-            if (applying || preset.SelectedIndex==6) return;
+            if (initial || applying || preset.SelectedIndex==6) return;
             applying=true;
             int[][] profiles={
                 new[]{0,0,0,0,0,0,0,0,0},new[]{0,5,9,0,16,-8,43,35,42},
@@ -365,7 +368,7 @@ partial class Tool : Orbit
         blur.Visible=mode.SelectedIndex==(int)Backdrop.Blur;
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
         remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
-        engine.Enabled=improve.Checked;
+        engine.Enabled=true;
     }
     async void Fetch(bool hands)
     {
@@ -375,14 +378,19 @@ partial class Tool : Orbit
         State("Загружаю и проверяю файлы OpenCV Zoo…");
         try
         {
-            await Task.Run(delegate{
-                if (hands)
-                {
-                    VisionModel.Palm.Fetch(Models,cancel.Token);
-                    VisionModel.Hand.Fetch(Models,cancel.Token);
-                }
-                else VisionModel.Person.Fetch(Models,cancel.Token);
-            });
+            await downloads.WaitAsync(cancel.Token);
+            try
+            {
+                await Task.Run(delegate{
+                    if (hands)
+                    {
+                        VisionModel.Palm.Fetch(Models,cancel.Token);
+                        VisionModel.Hand.Fetch(Models,cancel.Token);
+                    }
+                    else VisionModel.Person.Fetch(Models,cancel.Token);
+                },cancel.Token);
+            }
+            finally{downloads.Release();}
             if (!cancel.IsCancellationRequested)
             {
                 CheckModels();
@@ -483,8 +491,9 @@ partial class Tool : Orbit
                 CaptureHeight,Models,
                 text=>Post(id,()=>State(text)),
                 text=>Post(id,()=>{Disconnect(); State(text);}),
-                ()=>Post(id,()=>{ if (cover.Checked) Black(); }),
-                pose=>Post(id,()=>Gesture(pose)),DeviceId,qualityMode.SelectedIndex==1);
+                ()=>Post(id,()=>Gesture(Pose.Cover)),
+                pose=>Post(id,()=>Gesture(pose)),DeviceId,qualityMode.SelectedIndex==1,
+                info=>Post(id,()=>ShowGesture(info)));
             devices.Enabled=size.Enabled=rate.Enabled=refresh.Enabled=false;
             start.Text="Отключить";
             privacy.Enabled=true;
@@ -523,6 +532,13 @@ partial class Tool : Orbit
         State(hidden ? "Кадр скрыт. Камера остаётся активна. Для остановки нажмите «Отключить»." :
                        "Изображение включено.");
     }
+    void ToggleComparison()
+    {
+        splitPreview=!splitPreview;
+        compare.Highlighted=splitPreview;
+        if(!splitPreview)preview.ClearReference();
+        Configure(false);
+    }
     void Configure(bool reset,bool original=false)
     {
         if (session==null) return;
@@ -537,14 +553,15 @@ partial class Tool : Orbit
             report=new QualityReport();
             telemetryRate="";
             if (mailbox!=null) mailbox.Dispose();
-            mailbox=new FrameMailbox(this,frame=>{
-                if (session==null || hidden) { frame.Dispose(); return; }
-                preview.Present(frame);frames++;
+            mailbox=new FrameMailbox(this,(frame,before)=>{
+                if (session==null || hidden) {frame.Dispose();if(before!=null)before.Dispose();return;}
+                if(!splitPreview && before!=null){before.Dispose();before=null;}
+                preview.Pair(frame,before);frames++;
                 shot.Enabled=!sending;
             });
             shot.Enabled=false;
             preview.Black=hidden;
-            preview.Present(null);
+            preview.Pair(null,null);
             preview.Placeholder=missing?"Выберите доступный фон":unavailable?"Загрузите модель фона":
                 background==Backdrop.Off?"Подключение…":"Подготовка фона…";
         }
@@ -557,7 +574,7 @@ partial class Tool : Orbit
             Revision=revision,Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,
             Hidden=hidden || missing || unavailable,Cover=cover.Checked,Clap=clap.Checked,Flip=mirror.Checked,
             Hardware=engine.SelectedIndex!=1,VisionGpu=ai.SelectedIndex==0,
-            AutoBackend=engine.SelectedIndex==2,CompareOriginal=compareOnly,
+            AutoBackend=engine.SelectedIndex==2,CompareOriginal=compareOnly,CompareSplit=splitPreview && Visible,
             Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked || wave.Checked),
             Background=background,Image=path,Blur=blur.Value,Display=mailbox,
             Correction=compareOnly || !improve.Checked?null:new Adjustment{
@@ -566,6 +583,7 @@ partial class Tool : Orbit
                 Noise=noise.Value,Detail=detail.Value,Temporal=temporal.Value,
                 AutoWhite=balance.Checked,Protect=protect.Checked,ProtectSkin=protectSkin.Checked}};
         SetResolutionOptions(options);
+        ConfigureGestures(options);
         session.Configure(options);
         RefreshTelemetry();
     }
@@ -593,8 +611,8 @@ partial class Tool : Orbit
     void ShowTelemetry(string format,string speed)
     {
         shownFormat=format;shownRate=speed;
-        measuredWidth=stats.Width;
-        stats.Visible=format.Length!=0;
+        measuredWidth=metrics.Parent.ClientSize.Width;
+        metrics.Visible=format.Length!=0;
         if(format.Length==0){MediaStyle.Status(stats,"");return;}
         string text=speed.Length==0?format:format+"  ·  "+speed;
         int available=Math.Max(1,measuredWidth-stats.Padding.Horizontal-6);
@@ -603,7 +621,7 @@ partial class Tool : Orbit
         MediaStyle.Status(stats,text);
         int height=TextRenderer.MeasureText(text,stats.Font,new Size(available,Int32.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
-        stats.Height=Math.Max(32,height+7);
+        metrics.Height=Math.Max(stats.Font.Height+14,height+7);
     }
     void Measure()
     {
@@ -625,7 +643,7 @@ partial class Tool : Orbit
         if(original>0 && enhanced>0)
             info+=" До "+original.ToString("0.#")+" мс, после "+enhanced.ToString("0.#")+" мс.";
         hint.SetToolTip(stats,info);
-        hint.SetToolTip(compare,"Удерживайте для сравнения с исходным светом и цветом. Фон сохраняется. "+info);
+        hint.SetToolTip(compare,"Перетащите границу на кадре. Фон сохраняется. "+info);
         frames=0;clock.Restart();
     }
     void Disconnect()
@@ -644,7 +662,8 @@ partial class Tool : Orbit
         if (mailbox!=null) { mailbox.Dispose();mailbox=null; }
         hidden=false;
         preview.Black=false;
-        preview.Present(null);
+        preview.Pair(null,null);
+        preview.Feedback(null);
         preview.Placeholder=empty;
         start.Text="Включить";
         privacy.Text=PrivacyTitle();
@@ -659,12 +678,9 @@ partial class Tool : Orbit
     }
     void Gesture(Pose pose)
     {
-        if (hidden) return;
-        if (pose==Pose.Palm && palm.Checked) Black();
-        else if (pose==Pose.Wave && wave.Checked) Snapshot(false);
-        else if (pose==Pose.Victory && victory.Checked) Command(1);
-        else if (pose==Pose.Fist && fist.Checked) Command(2);
+        HandleGesture(pose);
     }
+    void ShowGesture(GestureInfo info){preview.Feedback(info);}
     async void Command(byte code)
     {
         int id=generation;

@@ -148,10 +148,10 @@ sealed class VisionModel
     }
 }
 
-// Windows.AI.MachineLearning is part of Windows 11. Calling its WinRT ABI keeps
-// the optional camera free of a private ONNX Runtime / DirectML distribution.
+// Windows ML is present on Windows 11. If it cannot open a newer single-input
+// model, an already downloaded runtime can handle the same computation.
 // Every model, tensor and result is owned by a single dedicated MTA thread.
-sealed class WinModel : IDisposable
+sealed partial class WinModel : IDisposable
 {
     const string Namespace="Windows.AI.MachineLearning.";
     [DllImport("combase.dll", ExactSpelling=true)] static extern int RoInitialize(uint mode);
@@ -198,10 +198,20 @@ sealed class WinModel : IDisposable
     readonly VisionModel spec;
     readonly float[][] results;
     IntPtr session,binding,tensorClass;
+    NativeInference portable;
     bool initialized;
     internal WinModel(string folder, VisionModel model, bool gpu)
     {
         spec=model;
+        // Windows ML can open the dynamic RVM graph and fail only when
+        // binding its recurrent states. Prefer our tested six-input path
+        // when the user has fetched the RVM package with the local runtime.
+        if(model.FileName==PortraitEngine.VideoModel.FileName &&
+            File.Exists(Path.Combine(folder,ProModels.Runtime.FileName)))
+        {
+            portable=new NativeInference(folder,model,gpu);
+            return;
+        }
         results=new float[model.Lengths.Length][];
         for (int i=0;i<results.Length;i++) results[i]=new float[model.Lengths[i]];
         IntPtr ml=IntPtr.Zero,device=IntPtr.Zero,modelFactory=IntPtr.Zero,deviceFactory=IntPtr.Zero,
@@ -225,10 +235,15 @@ sealed class WinModel : IDisposable
             Check(Method<Make>(bindingFactory,6)(bindingFactory,session,out binding));
             tensorClass=Factory("TensorFloat","24610bc1-5e44-5713-b281-8f4ad4d555e8");
         }
-        catch
+        catch(Exception winmlError)
         {
             Free(ref binding); Free(ref session); Free(ref tensorClass);
-            throw;
+            if(!File.Exists(Path.Combine(folder,ProModels.Runtime.FileName)))throw;
+            try {portable=new NativeInference(folder,model,gpu);}
+            catch(Exception runtimeError) {
+                throw new InvalidOperationException("Windows ML · "+winmlError.Message+
+                    " / ONNX Runtime · "+runtimeError.Message, runtimeError);
+            }
         }
         finally
         {
@@ -260,6 +275,7 @@ sealed class WinModel : IDisposable
     // The returned arrays are reused by the next call.
     internal float[][] Evaluate(float[] input)
     {
+        if(portable!=null)return portable.Evaluate(input);
         long expected=1;
         foreach(long n in spec.Shape) expected=checked(expected*n);
         if (input.Length!=expected) throw new ArgumentException("Размер входного кадра.");
@@ -281,6 +297,7 @@ sealed class WinModel : IDisposable
     }
     public void Dispose()
     {
+        if(portable!=null){portable.Dispose();portable=null;}
         Free(ref binding); Free(ref session); Free(ref tensorClass);
         if (initialized) { RoUninitialize(); initialized=false; }
     }

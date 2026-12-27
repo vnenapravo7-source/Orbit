@@ -464,37 +464,44 @@ static class StudioVideo
 sealed class FrameMailbox : IDisposable
 {
     readonly Control handle;
-    readonly Action<Bitmap> display;
+    readonly Action<Bitmap,Bitmap> display;
     readonly object gate=new object();
-    Bitmap pending;
+    Bitmap pending,comparison;
     bool scheduled,closed;
-    internal FrameMailbox(Control owner, Action<Bitmap> present) { handle=owner; display=present; }
-    internal void Offer(Bitmap next)
+    internal FrameMailbox(Control owner, Action<Bitmap> present)
+        :this(owner,(frame,before)=>{if(before!=null)before.Dispose();present(frame);}) {}
+    internal FrameMailbox(Control owner, Action<Bitmap,Bitmap> present) { handle=owner; display=present; }
+    internal void Offer(Bitmap next,Bitmap original=null)
     {
         bool enqueue=false;
-        Bitmap old;
+        Bitmap old,before;
         lock(gate)
         {
-            if (closed) { next.Dispose(); return; }
+            if (closed) { next.Dispose(); if(original!=null)original.Dispose(); return; }
             old=pending;
+            before=comparison;
             pending=next;
+            comparison=original;
             if (!scheduled) enqueue=scheduled=true;
         }
         if (old!=null) old.Dispose();
+        if (before!=null) before.Dispose();
         if (!enqueue) return;
         try { handle.BeginInvoke((Action)Show); }
         catch (InvalidOperationException) { Dispose(); } // handle destroyed during shutdown
     }
     void Show()
     {
-        Bitmap frame;
+        Bitmap frame,original;
         lock(gate)
         {
             frame=pending;
+            original=comparison;
+            comparison=null;
             scheduled=false;
             pending=null;
         }
-        if(frame!=null) display(frame);
+        if(frame!=null) display(frame,original);
     }
     public void Dispose()
     {
@@ -502,6 +509,8 @@ sealed class FrameMailbox : IDisposable
         {
             closed=true;
             if (pending!=null) pending.Dispose();
+            if (comparison!=null) comparison.Dispose();
+            comparison=null;
             pending=null;
         }
     }
@@ -602,10 +611,23 @@ sealed class MediaPage : Panel
     void Reveal(object sender,EventArgs e)
     {
         var control=(Control)sender;
+        // A whole inspector group can be taller than the viewport. Moving
+        // its parent during MouseDown would put MouseUp on another control.
+        if(control.Height>=Height || MouseButtons!=MouseButtons.None)return;
         if (control.Top<offset) ScrollTo(control.Top);
         else if (control.Bottom>offset+Height) ScrollTo(control.Bottom-Height);
     }
     public void ShowStart() { ScrollTo(0); }
+    internal void ScrollToChild(Control child)
+    {
+        int y=0;
+        for(var c=child;c!=Body;c=c.Parent)
+        {
+            if(c==null)return;
+            y+=c.Top;
+        }
+        ScrollTo(y-3);
+    }
     int Rail { get { return Math.Max(12,(int)Font.Size); } }
     int MaxOffset { get { return Math.Max(0,Body.Height-Height); } }
     int ThumbHeight { get { return Math.Min(Height,Math.Max(25,(int)((long)Height*Height/Math.Max(1,Body.Height)))); } }

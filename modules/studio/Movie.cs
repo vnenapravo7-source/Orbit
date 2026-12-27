@@ -256,7 +256,15 @@ sealed class Movie : IDisposable
 // One append-only project per session. A clean prefix remains readable on interruption.
 sealed class Project : IDisposable
 {
+    [Flags] internal enum Tracks { Legacy=-1, None=0, Mic=1, Windows=2, Camera=4 }
     readonly FileStream file;
+    Project camera;
+    readonly Tracks tracks;
+    internal bool HasMic {get{return (tracks&Tracks.Mic)!=0 && File.Exists(Path.ChangeExtension(Name,".wav"));}}
+    internal bool HasWindows {get{return tracks!=Tracks.Legacy && (tracks&Tracks.Windows)!=0 && File.Exists(EditedPcm.SystemPath(Name));}}
+    internal bool HasCamera {get{return camera!=null && camera.Count>0;}}
+    internal string Missing {get;private set;}
+    internal static string CameraPath(string path){return Path.ChangeExtension(path,".stcam");}
     readonly bool repeatedFrames;
     readonly List<Frame> entries = new List<Frame>();
     public struct Frame
@@ -284,8 +292,10 @@ sealed class Project : IDisposable
             return file.Name;
         }
     }
-    public Project(string path, int width, int height, int fps)
+    public Project(string path, int width, int height, int fps) : this(path,width,height,fps,Tracks.Legacy) {}
+    internal Project(string path,int width,int height,int fps,Tracks sources)
     {
+        tracks=sources;
         if (width<16 || width>3840 || height<16 || height>2160 || fps<1 || fps>60)
             throw new ArgumentOutOfRangeException();
         file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read,65536);
@@ -295,13 +305,15 @@ sealed class Project : IDisposable
         Fps = fps;
         using (var w = new BinaryWriter(file, Encoding.UTF8, true))
         {
-            w.Write(0x32525453); // STR2 stores unchanged desktop samples as length 0.
+            w.Write(tracks==Tracks.Legacy?0x32525453:0x33525453);
             w.Write(width);
             w.Write(height);
             w.Write(fps);
+            if(tracks!=Tracks.Legacy)w.Write((int)tracks);
         }
     }
-    public Project(string path)
+    public Project(string path) : this(path,false){}
+    Project(string path,bool layer)
     {
         file = File.OpenRead(path);
         try
@@ -309,12 +321,16 @@ sealed class Project : IDisposable
             using (var r = new BinaryReader(file, Encoding.UTF8, true))
             {
                 int magic=r.ReadInt32();
-                repeatedFrames=magic==0x32525453;
+                bool modern=magic==0x33525453;
+                if(layer && magic!=0x32525453)throw new InvalidDataException("Неизвестный формат камеры.");
+                repeatedFrames=modern || magic==0x32525453;
                 if (!repeatedFrames && magic!=0x31525453)
                     throw new InvalidDataException("Неизвестный проект");
                 Width = r.ReadInt32();
                 Height = r.ReadInt32();
                 Fps = r.ReadInt32();
+                tracks=modern?(Tracks)r.ReadInt32():Tracks.Legacy;
+                if(modern && (uint)tracks>7)throw new InvalidDataException("Неизвестная дорожка проекта.");
                 if (Width < 16 || Height < 16 || Width > 3840 || Height > 2160 || Fps < 1 || Fps > 60)
                     throw new InvalidDataException("Размер проекта вне диапазона");
                 while (file.Position + 20 <= file.Length)
@@ -333,9 +349,32 @@ sealed class Project : IDisposable
                     entries.Add(e);
                 }
             }
+            if(tracks!=Tracks.Legacy)
+            {
+                var missing=new List<string>();
+                if((tracks&Tracks.Camera)!=0)
+                {
+                    try
+                    {
+                        camera=new Project(CameraPath(Name),true);
+                        if(camera.Fps!=Fps || camera.Width!=960 || camera.Height!=540 || camera.Count==0)
+                        {
+                            camera.Dispose();camera=null;
+                        }
+                    }
+                    catch(IOException){camera=null;}
+                    catch(InvalidDataException){camera=null;}
+                    catch(UnauthorizedAccessException){camera=null;}
+                    if(!HasCamera)missing.Add("камера");
+                }
+                if((tracks&Tracks.Mic)!=0 && !HasMic)missing.Add("микрофон");
+                if((tracks&Tracks.Windows)!=0 && !HasWindows)missing.Add("звук Windows");
+                if(missing.Count>0)Missing="Нет дорожек · "+String.Join(", ",missing)+". Проверьте файлы проекта.";
+            }
         }
         catch
         {
+            if(camera!=null)camera.Dispose();
             file.Dispose();
             throw;
         }
@@ -412,6 +451,24 @@ sealed class Project : IDisposable
             }
         }
     }
+    internal Bitmap CameraFrame(int index)
+    {
+        if(!HasCamera || index<camera.entries[0].Index)return null;
+        var item=camera.Find(index);
+        // A stopped camera must never freeze a previously visible portrait
+        // over the rest of the recording.
+        if(index-item.Index>Math.Max(1,Fps/2))return null;
+        if(item.X<1 || item.Y<1 || item.X>camera.Width || item.Y>camera.Height ||
+           item.Length>3000000)throw new InvalidDataException("Повреждена дорожка камеры.");
+        using(var bytes=new MemoryStream(camera.Read(item)))
+        using(var image=new Bitmap(bytes))
+        {
+            if(image.Width!=item.X || image.Height!=item.Y ||
+               image.RawFormat.Guid!=ImageFormat.Jpeg.Guid && image.RawFormat.Guid!=ImageFormat.Png.Guid)
+                throw new InvalidDataException("Размер или формат кадра камеры изменился.");
+            return image.Clone(new Rectangle(Point.Empty,image.Size),PixelFormat.Format32bppArgb);
+        }
+    }
     internal Edition Plan(int first,int last,int zoom,bool pointer,bool border)
     {
         return new Edition{First=first,Last=last,Zoom=zoom,Cursor=pointer?1:0,Padding=border?4:0};
@@ -439,12 +496,13 @@ sealed class Project : IDisposable
     public void Export(string dest,Edition plan,Action<int> progress,Func<bool> cancel)
     {
         int[] timeline=plan.Timeline(this);
+        var output=plan.Canvas(this);
         string part=dest+"."+Guid.NewGuid().ToString("N")+".part";
         try
         {
             using(var pcm=EditedPcm.Open(this,plan,timeline.Length))
             using(var stream=File.Open(part,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var avi=new Movie(stream,Width,Height,Fps,pcm!=null))
+            using(var avi=new Movie(stream,output.Width,output.Height,Fps,pcm!=null))
             {
                 for(int i=0;i<timeline.Length;i++)
                 {
@@ -452,7 +510,7 @@ sealed class Project : IDisposable
                     int index=timeline[i];
                     using(var audio=pcm==null?null:new MemoryStream(pcm.Block,0,pcm.Read(i,index),false))
                     {
-                        if (plan.Direct) avi.Add(Read(Find(index)),audio);
+                        if (plan.Direct && (!HasCamera || !plan.Camera)) avi.Add(Read(Find(index)),audio);
                         else using(var img=Render(index,plan)) avi.Add(Jpeg(img),audio);
                     }
                     if(i%Math.Max(1,Fps/2)==0) progress(i*100/timeline.Length);
@@ -465,6 +523,7 @@ sealed class Project : IDisposable
     }
     public void Dispose()
     {
+        if(camera!=null)camera.Dispose();
         lock(file) file.Dispose();
     }
 }

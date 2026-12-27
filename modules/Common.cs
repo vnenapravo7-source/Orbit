@@ -252,6 +252,34 @@ abstract class Orbit : Form
     int windowDpi = 96;
     Size roundedSize;
     int roundedDpi;
+    System.Drawing.Drawing2D.GraphicsPath WindowOutline(float inset)
+    {
+        float x=ClientSize.Width-inset, y=ClientSize.Height-inset;
+        float d=Math.Min(Math.Min(ClientSize.Width,ClientSize.Height),Math.Max(12,24*windowDpi/96))-2*inset;
+        var path=new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(inset,inset,d,d,180,90); path.AddArc(x-d,inset,d,d,270,90);
+        path.AddArc(x-d,y-d,d,d,0,90); path.AddArc(inset,y-d,d,d,90,90);
+        path.CloseFigure();
+        return path;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        // A popup can have exactly the same background as its parent, and
+        // borderless windows are not guaranteed a shadow by the compositor.
+        if(!framed || !fixedSize || WindowState!=FormWindowState.Normal ||
+           ClientSize.Width<32 || ClientSize.Height<32) return;
+        float line=Math.Max(1f,windowDpi/96f);
+        var edge=SystemInformation.HighContrast ? SystemColors.WindowText :
+            Dark ? Color.FromArgb(86,90,99) : Color.FromArgb(163,160,156);
+        var g=e.Graphics;
+        var state=g.Save();
+        try {
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using(var path=WindowOutline(.5f+line/2))
+            using(var pen=new Pen(edge,line)) g.DrawPath(pen,path);
+        } finally { g.Restore(state); }
+    }
     void UpdateCorners()
     {
         if(!framed || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
@@ -264,14 +292,7 @@ abstract class Orbit : Form
         int w=ClientSize.Width,h=ClientSize.Height;
         if(w<32 || h<32 || (roundedSize==ClientSize && roundedDpi==windowDpi && Region!=null))return;
         roundedSize=ClientSize;roundedDpi=windowDpi;
-        int d=Math.Min(Math.Min(w,h),Math.Max(12,24*windowDpi/96));
-        using(var path=new System.Drawing.Drawing2D.GraphicsPath())
-        {
-            path.AddArc(0,0,d,d,180,90);path.AddArc(w-d,0,d,d,270,90);
-            path.AddArc(w-d,h-d,d,d,0,90);path.AddArc(0,h-d,d,d,90,90);
-            path.CloseFigure();
-            Region=new Region(path);
-        }
+        using(var path=WindowOutline(0)) Region=new Region(path);
     }
     void RoundWindow()
     {
@@ -352,6 +373,12 @@ abstract class Orbit : Form
         {
             Padding = new Padding(Math.Max(12,Padding.Left),4,Math.Max(12,Padding.Right),Math.Max(12,Padding.Bottom));
             if (MinimumSize.IsEmpty) MinimumSize = new Size(480, 300);
+        }
+        if(fixedSize)
+        {
+            int space=Math.Max(0,3-Padding.Top);
+            Padding=new Padding(Padding.Left,Padding.Top+space,Padding.Right,Padding.Bottom);
+            size.Height+=space;
         }
         ClientSize = new Size(size.Width, size.Height + (fixedSize ? title.Height : 18));
         if (Windows && IsHandleCreated)

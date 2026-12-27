@@ -27,6 +27,18 @@ try {
     $cameraManifest = 'modules/camera/virtual/Cargo.toml'
     cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
     if ($LASTEXITCODE) { throw 'Virtual camera source build failed' }
+    $raisr = "$bin\stools_raisr.dll"
+    rustc tools/raisr/lib.rs --edition=2021 --crate-type=cdylib --crate-name stools_raisr --target $target -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB -C link-arg=/NOENTRY -o $raisr
+    if ($LASTEXITCODE) { throw 'RAISR accelerator build failed' }
+    $bytes = [IO.File]::ReadAllBytes((Resolve-Path $raisr).Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+    $out = [IO.File]::Create("$($PWD.Path)\$raisr.gz")
+    try {
+        $out.Write($hash, 0, $hash.Length)
+        $gz = [IO.Compression.GZipStream]::new($out, [IO.Compression.CompressionLevel]::Optimal)
+        try { $gz.Write($bytes, 0, $bytes.Length) } finally { $gz.Dispose() }
+    } finally { $out.Dispose() }
     $prevSource = $env:STOOLS_CAMERA_DLL
     try {
         $env:STOOLS_CAMERA_DLL = (Resolve-Path "$bin\stools_camera_source.dll").Path
@@ -54,7 +66,7 @@ try {
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
         if ($id -in @('home','voice','wall','tasks','history','cooling','trace','layout','cat')) { $sources += 'modules/camera/MediaUi.cs' }
-        if ($id -eq 'camera') { $sources += @('modules/convert/Package.cs',"/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
+        if ($id -eq 'camera') { $sources += @('modules/convert/Package.cs',"/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256","/resource:$raisr.gz,sTools.Raisr.bin") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         if ($Test -and $id -in @('camera','studio')) {
@@ -65,7 +77,7 @@ try {
             if ($LASTEXITCODE) { throw "$entry tests failed" }
         }
         if ($Test -and $id -eq 'camera') {
-            foreach ($suite in @('Resolution','Portrait')) {
+            foreach ($suite in @('Resolution','Portrait','Matte','Gesture','Workbench','Relight','Raisr','Pro')) {
                 $testSources = $sources + @("/main:${suite}Tests", "tests/$suite.cs")
                 Build-ManagedModule exe "target/${suite}Tests.exe" $testSources
                 & "./target/${suite}Tests.exe"

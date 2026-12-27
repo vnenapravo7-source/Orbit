@@ -15,9 +15,11 @@ Texture2D<float4> video : register(t0);
 Texture2D<float> matte : register(t1);
 Texture2D<float4> background : register(t2);
 Texture2D<float4> history : register(t3);
+Texture2D<float4> defocus : register(t4);
 SamplerState edgeClamp : register(s0);
 RWTexture2D<unorm float4> result : register(u0);
 RWTexture2D<unorm float4> accumulated : register(u1);
+RWTexture2D<float4> sourceBlur : register(u2);
 cbuffer Settings : register(b0)
 {
     float4 levels;
@@ -27,6 +29,27 @@ cbuffer Settings : register(b0)
     float4 motion;
     float4 flags;
 };
+// Premultiplied background samples. Generating mip levels for the raw video
+// would spread foreground colours over the wall around the subject.
+float4 backgroundTap(float2 uv)
+{
+    float visibility = 1.0-matte.SampleLevel(edgeClamp,uv,0);
+    return float4(video.SampleLevel(edgeClamp,uv,0).rgb,1.0)*(visibility*visibility);
+}
+[numthreads(16,16,1)]
+void PrepareBackground(uint3 id : SV_DispatchThreadID)
+{
+    uint width,height;
+    video.GetDimensions(width,height);
+    width=(width+3)/4;
+    height=(height+3)/4;
+    if(id.x>=width || id.y>=height)return;
+    float2 dim=float2(width,height);
+    float2 uv=(float2(id.xy)+.5)/dim;
+    float2 d=.25/dim;
+    sourceBlur[id.xy]=.25*(backgroundTap(uv+d)+backgroundTap(uv-d)+
+        backgroundTap(uv+float2(d.x,-d.y))+backgroundTap(uv+float2(-d.x,d.y)));
+}
 float luminance(float3 c)
 {
     return dot(c,float3(.07421875,.71484375,.2109375));
@@ -122,15 +145,15 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             if(stages.y>2.5) bg = background.Load(int3(at,0)).rgb;
             else
             {
-                // Trilinear downsampling uses the hardware mip chain.
-                // Four offsets soften transitions at large blur radii.
+                // GenerateMips filters the colour and its support together.
+                // Normalise only after accumulating the complete kernel.
                 float2 d = stages.z/dim*.48;
-                float lod = log2(stages.z);
-                bg = video.SampleLevel(edgeClamp,uv+d,lod).rgb;
-                bg += video.SampleLevel(edgeClamp,uv-d,lod).rgb;
-                bg += video.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod).rgb;
-                bg += video.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod).rgb;
-                bg = saturate(tone(bg*.25));
+                float lod = max(0.0,log2(stages.z*.25));
+                float4 value = defocus.SampleLevel(edgeClamp,uv+d,lod);
+                value += defocus.SampleLevel(edgeClamp,uv-d,lod);
+                value += defocus.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod);
+                value += defocus.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod);
+                bg = saturate(tone(value.rgb/max(.0001,value.a)));
             }
             rgb = lerp(bg,rgb,a);
         }
@@ -191,6 +214,9 @@ void Enhance(uint3 id : SV_DispatchThreadID)
     delegate void Clear(IntPtr self);
 
     IntPtr device, context, shader, input, output, stage, srv, uav, constants, dxgi;
+    IntPtr prepare,weighted,weightedIn,weightedOut;
+    int blurWidth,blurHeight;
+    SetShader setShader;
     IntPtr sampler,mask,maskView,photo,photoView;
     readonly IntPtr[] history=new IntPtr[2],historyIn=new IntPtr[2],historyOut=new IntPtr[2];
     int matteSize,read;
@@ -222,11 +248,27 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Marshal.Release(p);
         p = IntPtr.Zero;
     }
+    IntPtr Compile(string entry)
+    {
+        IntPtr code=IntPtr.Zero,error=IntPtr.Zero,compiled;
+        try
+        {
+            byte[] source=Encoding.ASCII.GetBytes(Code);
+            int hr=D3DCompile(source,(UIntPtr)source.Length,null,IntPtr.Zero,IntPtr.Zero,entry,"cs_5_0",0,
+                0,out code,out error);
+            if(hr<0 && error!=IntPtr.Zero)
+                throw new InvalidOperationException(Marshal.PtrToStringAnsi(Method<BlobPtr>(error,3)(error)));
+            Marshal.ThrowExceptionForHR(hr);
+            Marshal.ThrowExceptionForHR(Method<MakeShader>(device,18)(device,Method<BlobPtr>(code,3)(code),
+                Method<BlobLength>(code,4)(code),IntPtr.Zero,out compiled));
+            return compiled;
+        }
+        finally { Release(ref error);Release(ref code); }
+    }
     internal GpuEnhance()
     {
         if (Environment.OSVersion.Platform != PlatformID.Win32NT)
             throw new PlatformNotSupportedException("Нужны Windows и Direct3D 11.");
-        IntPtr code = IntPtr.Zero, error = IntPtr.Zero;
         try
         {
             int feature;
@@ -234,14 +276,8 @@ void Enhance(uint3 id : SV_DispatchThreadID)
                                                           out feature, out context));
             if (feature < 0xb000)
                 throw new NotSupportedException("Требуется Direct3D 11, уровень 11.0.");
-            byte[] source = Encoding.ASCII.GetBytes(Code);
-            int hr = D3DCompile(source, (UIntPtr)source.Length, null, IntPtr.Zero, IntPtr.Zero, "Enhance", "cs_5_0", 0,
-                                0, out code, out error);
-            if (hr < 0 && error != IntPtr.Zero)
-                throw new InvalidOperationException(Marshal.PtrToStringAnsi(Method<BlobPtr>(error, 3)(error)));
-            Marshal.ThrowExceptionForHR(hr);
-            Marshal.ThrowExceptionForHR(Method<MakeShader>(device, 18)(
-                device, Method<BlobPtr>(code, 3)(code), Method<BlobLength>(code, 4)(code), IntPtr.Zero, out shader));
+            shader=Compile("Enhance");
+            setShader=Method<SetShader>(context,69);
             var iid=new Guid("05008617-fbfd-4051-a790-144884b4f6a9"); // IDXGIDevice2
             Marshal.ThrowExceptionForHR(Marshal.QueryInterface(device,ref iid,out dxgi));
             enqueue=Method<Enqueue>(dxgi,16);
@@ -264,16 +300,31 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             Dispose();
             throw;
         }
-        finally
+    }
+    void ResizeMask(int side)
+    {
+        // Transitioning between RVM, MODNet and the compact segmenter
+        // changes only the alpha texture. Keep video, photo and history.
+        var desc=new Texture{width=side,height=side,levels=1,array=1,format=61,samples=1,bind=8};
+        IntPtr texture=IntPtr.Zero,view=IntPtr.Zero;
+        try
         {
-            Release(ref error);
-            Release(ref code);
+            Marshal.ThrowExceptionForHR(Method<MakeTexture>(device,5)(device,ref desc,IntPtr.Zero,out texture));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,texture,IntPtr.Zero,out view));
+            setResource(context,1,1,ref view);
+            Release(ref maskView);Release(ref mask);
+            mask=texture;maskView=view;texture=view=IntPtr.Zero;
+            matteSize=side;lastMask=null;
         }
+        finally { Release(ref view);Release(ref texture); }
     }
     void Allocate(int w,int h,Backdrop mode,int side)
     {
-        if (width==w && height==h && mode==kind && matteSize==side)
+        if (width==w && height==h && mode==kind)
+        {
+            if(matteSize!=side && mode!=Backdrop.Off)ResizeMask(side);
             return;
+        }
         if (w < 1 || h < 1 || (long)w * h > 9000000)
             throw new NotSupportedException("Для фильтра требуется кадр до 9 Мп.");
         FreeFrames();
@@ -282,9 +333,15 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         kind=mode;matteSize=side;
         if(mode==Backdrop.Blur)
         {
-            desc.levels=0;
-            desc.bind=8|32; // SRV | RENDER_TARGET for GenerateMips
-            desc.misc=1;
+            if(prepare==IntPtr.Zero)prepare=Compile("PrepareBackground");
+            blurWidth=(w+3)/4;blurHeight=(h+3)/4;
+            // DXGI_FORMAT_R16G16B16A16_FLOAT avoids quantisation when only
+            // a small fraction of a cell contains background.
+            var down=new Texture { width=blurWidth,height=blurHeight,levels=0,array=1,format=10,
+                samples=1,bind=8|32|128,misc=1 };
+            Marshal.ThrowExceptionForHR(create(device,ref down,IntPtr.Zero,out weighted));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,weighted,IntPtr.Zero,out weightedIn));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,8)(device,weighted,IntPtr.Zero,out weightedOut));
         }
         Marshal.ThrowExceptionForHR(create(device, ref desc, IntPtr.Zero, out input));
         desc.bind=128;desc.levels=1;desc.misc=0;
@@ -295,23 +352,19 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Marshal.ThrowExceptionForHR(create(device, ref desc, IntPtr.Zero, out stage));
         Marshal.ThrowExceptionForHR(Method<MakeView>(device, 7)(device, input, IntPtr.Zero, out srv));
         Marshal.ThrowExceptionForHR(Method<MakeView>(device, 8)(device, output, IntPtr.Zero, out uav));
-        Method<SetShader>(context, 69)(context, shader, IntPtr.Zero, 0);
+        setShader(context,shader,IntPtr.Zero,0);
         Method<SetResources>(context, 71)(context,0,1,ref constants);
         Method<SetResources>(context,70)(context,0,1,ref sampler);
         var bind=Method<SetResources>(context,67);
         bind(context,0,1,ref srv);
         if(mode!=Backdrop.Off)
         {
-            var matte=new Texture{width=side,height=side,levels=1,array=1,format=61,samples=1,bind=8};
-            Marshal.ThrowExceptionForHR(create(device,ref matte,IntPtr.Zero,out mask));
-            var view=Method<MakeView>(device,7);
-            Marshal.ThrowExceptionForHR(view(device,mask,IntPtr.Zero,out maskView));
-            bind(context,1,1,ref maskView);
+            ResizeMask(side);
             if(mode==Backdrop.Picture)
             {
                 desc.bind=8;desc.usage=0;desc.cpu=0;
                 Marshal.ThrowExceptionForHR(create(device,ref desc,IntPtr.Zero,out photo));
-                Marshal.ThrowExceptionForHR(view(device,photo,IntPtr.Zero,out photoView));
+                Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,photo,IntPtr.Zero,out photoView));
                 bind(context,2,1,ref photoView);
             }
         }
@@ -411,7 +464,18 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             if (bits.Stride < width * 4)
                 throw new NotSupportedException("Неподдерживаемая развёртка кадра.");
             upload(context, input, 0, IntPtr.Zero, bits.Scan0, bits.Stride, 0);
-            if(mode==Backdrop.Blur)generate(context,srv);
+            if(mode==Backdrop.Blur)
+            {
+                IntPtr none=IntPtr.Zero;
+                setResource(context,4,1,ref none);
+                setShader(context,prepare,IntPtr.Zero,0);
+                setOutput(context,2,1,ref weightedOut,IntPtr.Zero);
+                dispatch(context,(blurWidth+15)/16,(blurHeight+15)/16,1);
+                setOutput(context,2,1,ref none,IntPtr.Zero);
+                generate(context,weightedIn);
+                setResource(context,4,1,ref weightedIn);
+                setShader(context,shader,IntPtr.Zero,0);
+            }
             if(temporal)PrepareHistory();
             dispatch(context, (width + 15) / 16, (height + 15) / 16, 1);
             if(temporal)FinishHistory();
@@ -459,6 +523,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         lastMask=null;photoPath=null;
         Release(ref maskView);Release(ref mask);
         Release(ref photoView);Release(ref photo);
+        Release(ref weightedIn);Release(ref weightedOut);Release(ref weighted);
         Release(ref srv);
         Release(ref uav);
         Release(ref input);
@@ -472,6 +537,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Release(ref sampler);
         Release(ref dxgi);
         Release(ref constants);
+        Release(ref prepare);
         Release(ref shader);
         Release(ref context);
         Release(ref device);

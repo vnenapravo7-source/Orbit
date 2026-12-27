@@ -94,6 +94,47 @@ static class MonitoringTests
         var table=tasks.GetType("MonitorWorkspace+Table`1",true).MakeGenericType(typeof(string));
         Check((string)Call(table,"CsvField",null,"a\"b")=="\"a\"\"b\"","CSV quote escaping");
         Check(((string)Call(table,"CsvField",null,"\t=2+2")).StartsWith("\"'"),"CSV formula neutralisation");
+        Check((double)Call(t,"Rate",null,100UL,2097252UL,2d)==1,"bytes to MiB/s");
+        Check((double)Call(t,"Rate",null,90UL,80UL,2d)<0 && (double)Call(t,"Rate",null,0UL,90UL,0d)<0,
+            "unknown throughput on counter reset or missing interval");
+        var type=tasks.GetType("Tool+Row",true);
+        object row=Make(type),previous=Make(type);
+        Func<object,string,object> get=(target,key)=>type.GetField(key,Methods).GetValue(target);
+        Action<object,string,object> set=(target,key,value)=>type.GetField(key,Methods).SetValue(target,value);
+        foreach(var entry in new[]{previous,row})
+        {
+            set(entry,"id",291);
+            set(entry,"start",5000L);
+            set(entry,"elapsed",1000d);
+        }
+        set(row,"start",6000L);
+        set(row,"elapsed",5000d);
+        Call(t,"Delta",null,row,previous,2d,4);
+        Check((double)get(row,"cpu")<0 && !(bool)Call(t,"Same",null,row,previous),"do not mix reused PIDs");
+        set(row,"start",5000L);
+        Call(t,"Delta",null,row,previous,300d,4);
+        Check((double)get(row,"cpu")<0,"do not join samples over a long pause");
+        Call(t,"Delta",null,row,previous,2d,4);
+        Check((double)get(row,"cpu")==50,"CPU percent normalised to all processors");
+        Check((bool)Call(t,"Include",null,3,row) && !(bool)Call(t,"Include",null,1,row) &&
+            !(bool)Call(t,"Include",null,2,row) && !(bool)Call(t,"Include",null,4,row) &&
+            !(bool)Call(t,"Include",null,5,row),"quick filters on unloaded rows");
+        set(row,"window",true);
+        set(row,"endpoints","TCP 127.0.0.1:8080");
+        set(row,"gpu",1d);
+        set(row,"read",.001d);
+        set(row,"write",.002d);
+        for(int mode=0;mode<=5;mode++)Check((bool)Call(t,"Include",null,mode,row),"process filter "+mode);
+        DateTime first=DateTime.UtcNow;
+        Call(t,"Remember",null,row,previous,first);
+        for(int i=1;i<=200;i++)Call(t,"Remember",null,row,row,first.AddSeconds(i*2));
+        var samples=(System.Collections.ICollection)get(row,"samples");
+        Check(samples.Count==61,"two-minute process graph is bounded");
+        Call(t,"Remember",null,row,row,first.AddSeconds(750));
+        Check(samples.Count==1,"discard stale graph after pause");
+        set(previous,"start",7500L);
+        Call(t,"Remember",null,previous,row,first.AddSeconds(752));
+        Check(!Object.ReferenceEquals(get(previous,"samples"),samples),"new use of PID has its own graph");
     }
     static void Timeline(Assembly history)
     {
@@ -107,8 +148,59 @@ static class MonitoringTests
         var sample=Call(t,"Parse",null,row);
         Check(sample!=null && (bool)Call(t,"Matches",null,sample,"photo") && (bool)Call(t,"Matches",null,sample,"23"),
             "history search");
+        Check(sample.ToString().Contains("85 МБ") && !Call(t,"Parse",null,row.Replace("85","0")).ToString().Contains(" МБ"),
+            "unknown RAM is consistent in the summary and the table");
         foreach(string malformed in new[]{"",row.Replace("Пик","x"),row.Replace("6.2","NaN"),row+"\textra",row.Replace("85","-1")})
             Check(Call(t,"Parse",null,malformed)==null,"malformed history");
+        foreach(string value in new[]{"Камера +","Камера −","Микрофон +","Микрофон −"})
+        {
+            var source=Call(t,"Parse",null,row.Replace("Пик",value).Replace("6.2","0"));
+            string expected=value.Split(' ')[0];
+            Check(source!=null && (bool)Call(t,"OfKind",null,source,expected) &&
+                (bool)Call(t,"OfKind",null,source,"Активность") && !(bool)Call(t,"OfKind",null,source,"Пик"),"session filters "+value);
+        }
+        Check(!(bool)Call(t,"OfKind",null,sample,"Активность"),"launch filter removes periodic readings");
+        var slice=Call(t,"Parse",null,row.Replace("Пик","Срез"));
+        Check(slice.ToString().Contains("CPU") && !(bool)Call(t,"OfKind",null,slice,"Активность"),"selected PID samples");
+        Check(Call(t,"Parse",null,row.Replace("PhotoApp","Poison\rName"))==null &&
+            Call(t,"Parse",null,row+"\tWMI")==null,"reject multiline or forged peak");
+        var sourceType=history.GetType("ProcessTransitions",true);
+        var inbox=Make(sourceType);
+        Func<int,string,bool> noMatches=(pid,name)=>false;
+        Func<DateTime,Func<int,string,bool>,List<string>> drain=(now,seen)=>
+            (List<string>)Call(sourceType,"Drain",inbox,now,seen);
+        Action<int,string,bool,int> post=(pid,name,launch,ms)=>Call(sourceType,"Post",inbox,end.AddMilliseconds(ms),pid,name,launch);
+        post(513,"Encoder.exe",true,-300);
+        post(513,"Encoder.exe",false,-100);
+        post(501,"PhotoApp.exe",false,-25);
+        post(501,"PhotoApp.exe",true,-200);
+        post(0,"No.exe",true,-123);
+        post(5011,"Other.exe",true,-300);
+        post(5011,"Other.exe",false,-100);
+        var events=drain(end,(pid,name)=>pid==5011);
+        Check(events.Count==4 && events[0].Contains("Запуск\t513") && events[1].Contains("Выход\t513") &&
+            events[2].Contains("Запуск\t501") && events[3].Contains("Выход\t501"),"short processes and reverse callback order");
+        foreach(string line in events)
+        {
+            var item=Call(t,"Parse",null,line);
+            Check(item!=null && !(bool)item.GetType().GetProperty("CanOpen",Methods).GetValue(item,null),
+                "WMI timestamps cannot target a current process");
+        }
+        Check(drain(end,noMatches).Count==0,"process events not replayed");
+        post(514,"TooOld.exe",true,-40000);
+        post(514,"TooOld.exe",false,-39000);
+        post(515,"One.exe",true,-1000);
+        post(515,"Two.exe",false,-100);
+        Check(drain(end,noMatches).Count==0,"stale notification and reused PID");
+        post(516,"one\tpart\nname.exe",true,-300);
+        Check(drain(end,noMatches).Count==0,"pending short process starts");
+        post(516,"one\tpart\nname.exe",false,100);
+        events=drain(end.AddSeconds(3),noMatches);
+        Check(events.Count==2 && events[0].Contains("one part name") && Call(t,"Parse",null,events[0])!=null,"event name sanitization");
+        post(517,"Normal.exe",true,-500);
+        drain(end,noMatches);
+        post(517,"Normal.exe",false,200);
+        Check(drain(end.AddSeconds(3),(pid,name)=>pid==517).Count==0,"long process recorded by the normal snapshots");
     }
     static void Curves(Assembly cooling)
     {

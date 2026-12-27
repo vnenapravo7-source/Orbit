@@ -4,7 +4,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 
-enum Pose { None, Palm, Victory, Fist, Wave }
+enum Pose { None, Palm, Victory, Fist, Wave, Cover, Clap }
 
 // A small, immutable RGB copy. Never keep a pointer to a DirectShow sample on
 // the inference thread. Resample before applying any virtual background.
@@ -54,55 +54,90 @@ sealed class VisionImage
     public void Input(float[] data,bool person)
     {
         if (data.Length!=192*192*3) throw new ArgumentException();
+        if(person) { BackgroundGuide.Input(rgb,Width,Height,data); return; }
         int max=Math.Max(Width,Height);
-        double dx=(person?Width:max)/192.0,dy=(person?Height:max)/192.0;
-        double ox=person?0:(Width-max)*.5,oy=person?0:(Height-max)*.5;
+        double dx=max/192.0,dy=max/192.0;
+        double ox=(Width-max)*.5,oy=(Height-max)*.5;
         int n=0;
         for(int y=0;y<192;y++)
             for(int x=0;x<192;x++)
-                Sample(data,n++,person?192*192:1,(x+.5)*dx+ox,(y+.5)*dy+oy,person);
+                Sample(data,n++,1,(x+.5)*dx+ox,(y+.5)*dy+oy,false);
     }
-    // MediaPipe palm detector. Each anchor predicts seven palm keypoints. The
-    // best one determines a centred crop rotated wrist-down for the hand model.
+    internal PersonMask Segment(float[] scores,long time,PersonMask previous)
+    {
+        var result=new PersonMask(scores,time,previous);
+        BackgroundGuide.Refine(result,rgb,Width,Height);
+        return result;
+    }
+    // MediaPipe palm detector, 192px input with letterboxing. Prefer a raised
+    // hand and a continuous track when several anchors (or hands) compete.
     public bool CropHand(float[][] outputs,float[] input,out float position)
     {
-        position=0;
-        float[] boxes=outputs[0],scores=outputs[1];
-        if (scores.Length!=2016 || boxes.Length!=2016*18 || input.Length!=224*224*3)
+        HandDetection detected;
+        bool found=CropHand(outputs,input,new HandDetection(),out detected);
+        position=detected.X;
+        return found;
+    }
+    internal bool CropHand(float[][] outputs,float[] input,HandDetection previous,out HandDetection detected)
+    {
+        detected=new HandDetection();
+        if(outputs==null || outputs.Length<2 || outputs[0]==null || outputs[1]==null || input==null ||
+           outputs[0].Length!=2016*18 || outputs[1].Length!=2016 || input.Length!=224*224*3)
             throw new InvalidDataException("Проверьте модель ладони.");
-        int best=0;
-        for(int i=1;i<scores.Length;i++) if (scores[i]>scores[best]) best=i;
-        if (!(scores[best]>1.39f)) return false; // logit, confidence > 80%
-        int cell=best<1152?best/2:(best-1152)/6;
-        int grid=best<1152?24:12;
-        double side=Math.Max(Width,Height), scale=side/192;
-        double ax=((cell%grid)+.5)*side/grid+(Width-side)/2;
-        double ay=((cell/grid)+.5)*side/grid+(Height-side)/2;
-        int start=best*18+4;
-        double dx=boxes[start+4]-boxes[start],dy=boxes[start+5]-boxes[start+1];
-        double len=Math.Sqrt(dx*dx+dy*dy);
-        if (!(len>3)) return false;
-        dx/=len;dy/=len;
-        double left=1e6,right=-1e6,top=1e6,bottom=-1e6;
-        for(int k=0;k<7;k++)
+        float[] boxes=outputs[0],scores=outputs[1];
+        double side=Math.Max(Width,Height),scale=side/192,rank=-1;
+        double cx=0,cy=0,dx=0,dy=0,size=0;
+        for(int i=0;i<scores.Length;i++)
         {
-            double x=boxes[start+k*2]*scale,y=boxes[start+k*2+1]*scale;
-            double u=-dy*x+dx*y,v=-dx*x-dy*y;
-            left=Math.Min(left,u);right=Math.Max(right,u);
-            top=Math.Min(top,v);bottom=Math.Max(bottom,v);
+            if(!(scores[i]>.7f) || Single.IsInfinity(scores[i]))continue;
+            int cell=i<1152?i/2:(i-1152)/6;
+            int grid=i<1152?24:12;
+            double ax=((cell%grid)+.5)*side/grid+(Width-side)/2;
+            double ay=((cell/grid)+.5)*side/grid+(Height-side)/2;
+            int start=i*18+4;
+            double ux=boxes[start+4]-boxes[start],uy=boxes[start+5]-boxes[start+1];
+            double len=Math.Sqrt(ux*ux+uy*uy);
+            if(!(len>3 && len<190))continue;
+            ux/=len;uy/=len;
+            double left=1e6,right=-1e6,top=1e6,bottom=-1e6;
+            for(int k=0;k<7;k++)
+            {
+                double x=boxes[start+k*2]*scale,y=boxes[start+k*2+1]*scale;
+                double u=-uy*x+ux*y,v=-ux*x-uy*y;
+                left=Math.Min(left,u);right=Math.Max(right,u);
+                top=Math.Min(top,v);bottom=Math.Max(bottom,v);
+            }
+            double span=Math.Max(right-left,bottom-top);
+            if(!(span>=.022*side && span<side))continue;
+            double u0=(left+right)*.5,v0=(top+bottom)*.5;
+            double px=(ax-uy*u0-ux*v0)/Width,py=(ay+ux*u0-uy*v0)/Height;
+            if(!(px>=0 && px<=1 && py>=0 && py<=1))continue;
+            double jump=Math.Sqrt((px-previous.X)*(px-previous.X)+(py-previous.Y)*(py-previous.Y));
+            bool tracked=previous.Confidence>0 && jump<.27 &&
+                span/Width>previous.Span*.49 && span/Width<previous.Span*2.05;
+            // Keep a brief low-score observation only on a continuous track.
+            if(scores[i]<(tracked?.76f:.94f))continue;
+            double confidence=1/(1+Math.Exp(-scores[i]));
+            double score=confidence-.09*uy+(tracked?.25-.72*jump:0);
+            if(score<=rank)continue;
+            rank=score;
+            detected=new HandDetection{X=(float)px,Y=(float)py,Span=(float)(span/Width),
+                Upright=(float)-uy,Confidence=(float)confidence};
+            size=3*span;
+            dx=ux;dy=uy;
+            v0-=.4*(bottom-top);
+            cx=ax-dy*u0-dx*v0;
+            cy=ay+dx*u0-dy*v0;
         }
-        double size=3*Math.Max(right-left,bottom-top);
-        if (!(size>=.06*side && size<=3*side)) return false;
-        double cx=(left+right)*.5,cy=(top+bottom)*.5-.4*(bottom-top);
-        position=(float)Math.Max(0,Math.Min(1,(ax-dy*cx-dx*cy)/Width));
+        if(rank<0)return false;
         int at=0;
         for(int j=0;j<224;j++)
         {
-            double v=cy+((j+.5)/224-.5)*size;
+            double v=((j+.5)/224-.5)*size;
             for(int i=0;i<224;i++)
             {
-                double u=cx+((i+.5)/224-.5)*size;
-                Sample(input,at++,1,ax-dy*u-dx*v,ay+dx*u-dy*v,false);
+                double u=((i+.5)/224-.5)*size;
+                Sample(input,at++,1,cx-dy*u-dx*v,cy+dx*u-dy*v,false);
             }
         }
         return true;
@@ -127,78 +162,151 @@ static class HandPose
         if (!(confidence>=.78f) || points==null || points.Length!=63) return Pose.None;
         for(int i=0;i<points.Length;i++) if (!(Math.Abs(points[i])<1024)) return Pose.None;
         double palm=Distance(points,0,9);
-        if (palm<10) return Pose.None;
+        double span=Distance(points,5,17);
+        if (!(palm>=14 && palm<=175 && span>.26*palm && span<1.6*palm))return Pose.None;
         bool index=Extended(points,5), middle=Extended(points,9), ring=Extended(points,13), little=Extended(points,17);
-        if (index && middle && ring && little) return Pose.Palm;
-        if (index && middle && !ring && !little && Distance(points,8,12)>.28*palm) return Pose.Victory;
-        if (!index && !middle && !ring && !little && Distance(points,4,5)<.68*palm && Distance(points,4,0)<1.38*palm &&
-            Distance(points,8,0)<1.32*palm && Distance(points,12,0)<1.26*palm &&
-            Distance(points,16,0)<1.24*palm && Distance(points,20,0)<1.19*palm) return Pose.Fist;
+        // A raised, open palm has a thumb on the outside. A V tucks
+        // that thumb over the curled fingers. A fist tucks all five.
+        double thumb=Distance(points,4,17);
+        if(index && middle && ring && little && Distance(points,8,20)>.68*span &&
+           Distance(points,4,8)>.58*palm && thumb>.9*palm &&
+           Distance(points,4,12)>.96*palm)return Pose.Palm;
+        double reach=Math.Min(Distance(points,8,0),Distance(points,12,0));
+        if(index && middle && !ring && !little && Distance(points,8,12)>.32*palm &&
+           thumb<.98*palm && Distance(points,16,0)<.80*reach && Distance(points,20,0)<.72*reach)
+            return Pose.Victory;
+        double unit=Math.Max(palm,.99*span);
+        if(!index && !middle && !ring && !little &&
+           Distance(points,4,8)<.53*unit && Distance(points,4,12)<.61*unit &&
+           Distance(points,8,0)<1.50*unit && Distance(points,12,0)<1.37*unit &&
+           Distance(points,16,0)<1.29*unit && Distance(points,20,0)<1.19*unit)return Pose.Fist;
         return Pose.None;
     }
 }
 
-// A fixed pose must remain stable. A moving hand can trigger a photograph but
-// never triggers the palm shortcut on the way across the frame.
+// Interpret a held pose once, then require a real release before repeating.
+// Missing video, slow inference and switches to black output are not releases.
 sealed class GestureLatch
 {
-    Pose candidate=Pose.None;
-    long last, began, moved, firstTurn, cooldown;
-    int direction, turns;
-    float anchor,extreme;
-    bool fired,seen;
-    public void Reset() { seen=false; turns=direction=0; fired=false; candidate=Pose.None; }
+    Pose candidate,held;
+    long last,began,moved,firstTurn,cooldown,absent=-1;
+    int direction,turns,evidence,missing;
+    float anchor,anchorY,extreme,prevX,prevY,prevSpan;
+    bool startedWave;
+    public Pose Current {get;private set;}
+    public double Progress {get;private set;}
+    public bool Held {get{return held!=Pose.None && held==candidate;}}
+
+    internal void CancelCandidate(bool switchingPrivacy=false)
+    {
+        if(switchingPrivacy && candidate==Pose.Palm)held=Pose.Palm;
+        Current=candidate=Pose.None;
+        Progress=0;
+        direction=turns=evidence=missing=0;
+        absent=-1;
+        startedWave=false;
+    }
+    public void Reset() {CancelCandidate();held=Pose.None;cooldown=last=0;}
     public Pose Observe(Pose pose,float x,long now)
     {
-        if (now<cooldown) return Pose.None;
-        if (pose==Pose.None)
+        return Observe(pose,new HandDetection{X=x,Y=.5f,Span=.14f,Upright=1,Confidence=1},
+                       pose!=Pose.None,HandActions.All,now);
+    }
+    internal static bool Raised(Pose pose,float upright)
+    {
+        return pose==Pose.Fist || upright>(pose==Pose.Victory?.04f:.25f);
+    }
+    internal Pose Observe(Pose pose,HandDetection hand,bool detected,HandActions enabled,long now)
+    {
+        if(now<last)CancelCandidate();
+        if(!detected || !(Raised(pose,hand.Upright) && hand.Confidence>.68f && hand.X>=0 && hand.X<=1 &&
+                          hand.Y>=0 && hand.Y<=1 && hand.Span>0))
         {
-            if (now-last>350) Reset();
+            if(absent<0)absent=now;
+            missing++;
+            // Long gaps only count with an actual, confirmed empty frame.
+            if((now-absent>=255 && missing>=3) || (!detected && now-last>950 && candidate!=Pose.None))
+            {
+                held=Pose.None;
+                CancelCandidate();
+            }
             return Pose.None;
         }
-        if (!seen || pose!=candidate || now-last>420 || now<last)
+        absent=-1;missing=0;
+        bool canPalm=(enabled&HandActions.Palm)!=0,canWave=(enabled&HandActions.Wave)!=0;
+        if((pose==Pose.Palm && !canPalm && !canWave) ||
+           (pose==Pose.Victory && (enabled&HandActions.Victory)==0) ||
+           (pose==Pose.Fist && (enabled&HandActions.Fist)==0) ||
+           pose==Pose.None || now<cooldown)
         {
-            Reset();
-            candidate=pose; anchor=extreme=x;
-            began=moved=last=now;
-            seen=true;
+            if(held!=Pose.None && pose!=held && hand.Confidence>.81f && now-last>415)held=Pose.None;
+            if(now-last>290)CancelCandidate();
             return Pose.None;
         }
+        float x=hand.X,y=hand.Y;
+        bool jump=Math.Abs(prevX-x)>.345 || Math.Abs(prevY-y)>.28 ||
+                  hand.Span>prevSpan*1.95 || hand.Span<prevSpan*.51;
+        if(pose!=candidate || now-last>390 || jump)
+        {
+            CancelCandidate();
+            candidate=pose;
+            anchor=extreme=x;
+            anchorY=y;
+            began=moved=now;
+        }
+        prevX=x;prevY=y;prevSpan=hand.Span;
         last=now;
-        if (fired) return Pose.None;
-        if (pose==Pose.Palm)
+        Current=pose==Pose.Palm && !canPalm?Pose.Wave:pose;
+        if(held==pose){Progress=1;return Pose.None;}
+        if(hand.Confidence>=.77f)evidence=Math.Min(evidence+1,60);
+        if(pose==Pose.Palm)
         {
-            if (now-firstTurn>1800 && direction!=0)
+            double step=Math.Max(.058,Math.Min(.14,.69*hand.Span));
+            if(direction!=0 && now-firstTurn>1580)
             {
-                anchor=extreme=x;direction=turns=0;
+                extreme=x;
+                direction=turns=0;
             }
-            if (direction==0 && Math.Abs(x-extreme)>.10)
+            if(direction==0 && Math.Abs(x-extreme)>step)
             {
-                direction=x>extreme?1:-1; firstTurn=now; extreme=x;
+                direction=x>extreme?1:-1;firstTurn=now;extreme=x;
             }
-            if (direction!=0)
+            if(direction!=0)
             {
-                if ((x-extreme)*direction>0) extreme=x;
-                else if ((x-extreme)*direction<-.10)
+                if((x-extreme)*direction>0)extreme=x;
+                else if((x-extreme)*direction < -step)
                 {
                     direction=-direction;
                     extreme=x;
-                    if (++turns>=2 && now-firstTurn>=190)
+                    startedWave=true;
+                    turns++;
+                    if(canWave && turns>=2 && evidence>=4 && now-firstTurn>=185)
                     {
-                        fired=true; cooldown=now+1700;
+                        held=pose;cooldown=now+800;
+                        Progress=1;
+                        Current=Pose.Wave;
                         return Pose.Wave;
                     }
                 }
             }
+            // A wave must never become a privacy toggle when the user stops.
+            if(startedWave || !canPalm)
+            {
+                Current=canWave?Pose.Wave:Pose.None;
+                Progress=canWave && direction!=0?Math.Min(.85,(turns+1)/3.0):0;
+                return Pose.None;
+            }
         }
-        if (Math.Abs(x-anchor)>.047)
+        if(Math.Abs(x-anchor)>.05 || Math.Abs(y-anchorY)>.09)
         {
-            anchor=x;
             moved=now;
+            anchor=x;anchorY=y;
         }
-        int hold=pose==Pose.Palm ? 950 : pose==Pose.Victory ? 900 : 650;
-        if (now-began<hold || now-moved<hold-150) return Pose.None;
-        fired=true;
+        int hold=pose==Pose.Palm?925:pose==Pose.Victory?900:690;
+        Progress=Math.Max(0,Math.Min(1,Math.Min((now-began)/(double)hold,(now-moved)/(double)(hold-125))));
+        if(Progress<1 || evidence<5 || hand.Confidence<.77f)return Pose.None;
+        held=pose;
+        cooldown=now+330;
         return pose;
     }
 }
@@ -225,12 +333,15 @@ sealed class PersonMask
             if(!(p>=0 && p<=1.001f)) continue;
             float a=Math.Max(0,Math.Min(1,(p-.16f)/.68f));
             a=255*a*a*(3-2*a);
-            if(previous!=null && time-previous.Time<220)
+            if(previous!=null && time>=previous.Time && time-previous.Time<220)
             {
                 float last=previous.Alpha[i];
-                a+=(last-a)*(Math.Abs(a-last)<60?.46f:.12f);
+                // Stop blending immediately on large transitions. Retaining
+                // even 12% of the old subject leaves a visible moving trail.
+                float difference=Math.Abs(a-last);
+                if(difference<96)a+=(last-a)*(difference<28?.57f:.22f*(96-difference)/68);
             }
-            Alpha[i]=(byte)(a+.5f);
+            Alpha[i]=(byte)(a<2?0:a>253?255:a+.5f);
         }
     }
 }
@@ -242,21 +353,22 @@ sealed class VisionWorker : IDisposable
     readonly AutoResetEvent ready=new AutoResetEvent(false);
     readonly string folder;
     readonly bool background,hands,gpu;
-    readonly Action<Pose> onPose;
+    readonly System.Diagnostics.Stopwatch clock;
     readonly Action<string> onMessage;
     readonly Thread worker;
-    readonly GestureLatch gestures=new GestureLatch();
+    readonly GestureStream gestures;
     WinModel person,palm,hand;
     volatile bool stopping;
     int busy;
-    long next, nextHand, timestamp;
+    long next,timestamp;
     VisionImage input;
     volatile PersonMask mask;
-    public VisionWorker(string path,bool backdrop,bool gesture,bool directX,Action<Pose> action,Action<string> message)
+    public VisionWorker(string path,bool backdrop,bool directX,Action<string> message,
+                        GestureStream stream=null,System.Diagnostics.Stopwatch timer=null)
     {
-        folder=path; background=backdrop; hands=gesture; gpu=directX;
-        onPose=action; onMessage=message;
-        worker=new Thread(Run){IsBackground=true,Name="sTools Camera ML"};
+        folder=path; background=backdrop; hands=stream!=null; gpu=directX;
+        gestures=stream;clock=timer;onMessage=message;
+        worker=new Thread(Run){IsBackground=true,Name=hands?"sTools Camera hands":"sTools Camera ML"};
         worker.SetApartmentState(ApartmentState.MTA);
         worker.Start();
     }
@@ -267,7 +379,7 @@ sealed class VisionWorker : IDisposable
         {
             input=new VisionImage(frame);
             timestamp=now;
-            next=now+(background?(fullQuality?0:43):68);
+            next=now+(background?(fullQuality?0:43):56);
             ready.Set();
         }
         catch { Interlocked.Exchange(ref busy,0); throw; }
@@ -299,7 +411,9 @@ sealed class VisionWorker : IDisposable
         try
         {
             var square=new float[192*192*3];
-            var crop=new float[224*224*3];
+            var crop=hands?new float[224*224*3]:null;
+            var prior=new HandDetection();
+            long priorTime=-1000;
             while (!stopping)
             {
                 try
@@ -313,21 +427,24 @@ sealed class VisionWorker : IDisposable
                             if (background)
                             {
                                 photo.Input(square,true);
-                                mask=new PersonMask(person.Evaluate(square)[0],timestamp,mask);
+                                mask=photo.Segment(person.Evaluate(square)[0],timestamp,mask);
                             }
-                            if (hands && timestamp>=nextHand)
+                            if(hands)
                             {
-                                nextHand=timestamp+66;
+                                if(timestamp-priorTime>280)prior=new HandDetection();
                                 photo.Input(square,false);
-                                float position;
+                                HandDetection observed;
                                 Pose pose=Pose.None;
-                                if (photo.CropHand(palm.Evaluate(square),crop,out position))
+                                bool found=photo.CropHand(palm.Evaluate(square),crop,prior,out observed);
+                                if(found)
                                 {
                                     var result=hand.Evaluate(crop);
-                                    pose=HandPose.Classify(result[0],result[1][0]);
+                                    float certainty=result[1][0];
+                                    observed.Confidence=.45f*observed.Confidence+.55f*certainty;
+                                    pose=HandPose.Classify(result[0],certainty);
+                                    if(certainty>=.78f){prior=observed;priorTime=timestamp;}
                                 }
-                                var action=gestures.Observe(pose,position,timestamp);
-                                if (action!=Pose.None && !stopping) onPose(action);
+                                if(!stopping)gestures.Observe(pose,observed,found,timestamp,clock.ElapsedMilliseconds);
                             }
                         }
                         finally { input=null; Interlocked.Exchange(ref busy,0); }
@@ -345,7 +462,7 @@ sealed class VisionWorker : IDisposable
         }
         catch(Exception e)
         {
-            if (!stopping) onMessage("Windows ML недоступен. "+e.GetBaseException().Message);
+            if (!stopping) onMessage((hands?"Жесты рук приостановлены. ":"")+"Windows ML недоступен. "+e.GetBaseException().Message);
             stopping=true;
         }
         finally { input=null; }

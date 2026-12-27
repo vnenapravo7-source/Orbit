@@ -23,8 +23,12 @@ class Tool : MonitorWorkspace
     bool sampling;
     int sampleVersion;
     ManagementEventWatcher starts,stops;
-    bool traces;
-    int watchEpoch;
+    ProcessTransitions transitions;
+    readonly List<string> deviceEvents=new List<string>();
+    ActivityBanner activity;
+    int order;
+    bool ascending;
+    bool navigating;
     readonly Label summary = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
     readonly Label metrics = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
     readonly Chart graph = new Chart { Dock=DockStyle.Top,Height=88 };
@@ -59,12 +63,34 @@ class Tool : MonitorWorkspace
         public long start;
         public DateTime time;
         public string line, kind, name;
+        public bool estimated;
+        public bool CanOpen { get { return !estimated && start>0 && kind!="Выход"; } }
+        public string Load
+        {
+            get
+            {
+                return kind=="Пик" || kind=="Срез" ? "CPU "+load.ToString("F1")+"%" :
+                    kind=="GPU" ? "GPU "+load.ToString("F1")+"%" : "—";
+            }
+        }
+        public object Key(int column)
+        {
+            switch(column)
+            {
+                case 1:return kind;
+                case 2:return name;
+                case 3:return pid;
+                case 4:return load;
+                case 5:return ram;
+                default:return time;
+            }
+        }
         public double cpu, load;
         public long ram;
         public string[] Describe()
         {
             return new[]{time.ToLocalTime().ToString("dd.MM HH:mm:ss"),kind,name,pid.ToString(),
-                kind=="Пик"?"CPU "+load.ToString("F1")+"%":kind=="GPU"?"GPU "+load.ToString("F1")+"%":"—",
+                Load,
                 ram<=0?"—":ram.ToString("N0")};
         }
         public override string ToString() { return line; }
@@ -106,25 +132,26 @@ class Tool : MonitorWorkspace
         catch (PlatformNotSupportedException) { return null; }
         return result.Count == 0 ? null : result;
     }
-    readonly MediaCheck alerts=new MediaCheck("Микрофон и камера",216);
+    readonly MediaCheck alerts=new MediaCheck("Камера и микрофон",204);
+    readonly ToolTip explanations=new ToolTip { InitialDelay=420,AutoPopDelay=10000 };
     readonly Label devices = new Label { Dock = DockStyle.Top, Height = 30, AutoEllipsis = true };
-    readonly NotifyIcon icon = new NotifyIcon { Icon = SystemIcons.Information, Text = "sTools · Доступ к устройствам" };
+
     CameraActivity camera;
-    HashSet<int> micUsers = new HashSet<int>(), cameraUsers = new HashSet<int>();
+    readonly Dictionary<int,Entry> micUsers=new Dictionary<int,Entry>(), cameraUsers=new Dictionary<int,Entry>();
     string micState, cameraState;
     int alertVersion;
     DateTime cameraDeadline;
     bool polling;
     void DisplayDevices()
     {
-        devices.Text = !alerts.Checked ? "Уведомления об использовании устройств выключены" :
-            "Вход аудио · " + micState + "     Камера · " + cameraState;
+        devices.Visible=alerts.Checked;
+        devices.Text=alerts.Checked ? "Вход аудио · " + micState + "     Камера · " + cameraState : "";
     }
     void StopAlerts()
     {
         alertVersion++;
         if (camera != null) { camera.Dispose(); camera = null; }
-        icon.Visible = false;
+        if(activity!=null)activity.Dismiss();
         micUsers.Clear();
         cameraUsers.Clear();
     }
@@ -133,7 +160,7 @@ class Tool : MonitorWorkspace
         StopAlerts();
         if (alerts.Checked)
         {
-            icon.Visible = true;
+
             micState = "проверка…";
             cameraState = "ожидание отчёта";
             cameraDeadline = DateTime.UtcNow.AddSeconds(12);
@@ -182,41 +209,68 @@ class Tool : MonitorWorkspace
         }
         finally { polling = false; }
     }
-    static string Source(int pid)
+    static Entry Session(int pid)
     {
-        if (pid <= 0) return "неизвестный источник";
-        try
+        if(pid>0)
         {
-            using (var process = Process.GetProcessById(pid)) return process.ProcessName + " (PID " + pid + ")";
+            try
+            {
+                using(var p=Process.GetProcessById(pid))
+                    return new Entry { name=ProcessTransitions.Clean(p.ProcessName),start=p.StartTime.ToFileTimeUtc() };
+            }
+            catch(ArgumentException) {}
+            catch(InvalidOperationException) {}
+            catch(System.ComponentModel.Win32Exception) {}
         }
-        catch (ArgumentException) { return "неизвестный источник, PID " + pid; }
-        catch (InvalidOperationException) { return "неизвестный источник, PID " + pid; }
-        catch (System.ComponentModel.Win32Exception) { return "неизвестный источник, PID " + pid; }
+        return new Entry { name="Неизвестный источник" };
     }
-    void Report(bool video, HashSet<int> users)
+    void Report(bool video,HashSet<int> users)
     {
-        string state = "нет данных";
-        if (users != null)
+        string state="нет данных";
+        if(users!=null)
         {
-            var before = video ? cameraUsers : micUsers;
-            var fresh = users.Except(before).Select(Source).ToArray();
-            if (fresh.Length > 0)
-                icon.ShowBalloonTip(4500, video ? "Камера · активный поток" : "Микрофон · активный вход аудио",
-                    String.Join(", ",fresh), ToolTipIcon.Info);
-            if (video) cameraUsers = users;
-            else micUsers = users;
-            state = users.Count == 0 ? "нет активных потоков" : String.Join(", ",users.Select(Source));
+            var current=video?cameraUsers:micUsers;
+            var messages=new List<string>();
+            string source=video?"Камера":"Микрофон";
+            DateTime now=DateTime.UtcNow;
+            Action<int,Entry,bool> changed=(id,session,on)=>{
+                if(on)messages.Add(source+"   ·   "+session.name+(id>0?"   ·   "+id:""));
+                if(id>0 && recording && deviceEvents.Count<256)
+                    deviceEvents.Add(String.Join("\t",now.ToString("yyyyMMddHHmmss",inv),source+(on?" +":" −"),
+                        id.ToString(),session.start.ToString(),session.name,"0","0"));
+            };
+            foreach(var pair in current.ToArray())
+                if(!users.Contains(pair.Key)) { changed(pair.Key,pair.Value,false); current.Remove(pair.Key); }
+            foreach(int id in users)
+            {
+                Entry old,next=Session(id);
+                if(current.TryGetValue(id,out old))
+                {
+                    if(next.start==0 || next.start==old.start)continue;
+                    if(old.start!=0)changed(id,old,false);
+                }
+                current[id]=next;
+                changed(id,next,true);
+            }
+            if(messages.Count>0)activity.Offer(messages);
+            state=users.Count==0?"нет активных потоков":String.Join(", ",current.Select(p=>p.Value.name+
+                (p.Key>0?" ("+p.Key+")":"")));
         }
-        if (video) cameraState = state;
-        else micState = state;
+        if(video)cameraState=state;
+        else micState=state;
         DisplayDevices();
     }
-    readonly MediaCheck launches=new MediaCheck("Уведомлять о запусках",230);
-    readonly NotifyIcon events = new NotifyIcon { Text = "sTools · процессы", Icon = SystemIcons.Information };
+    readonly MediaCheck launches=new MediaCheck("Оповещения о запуске",218);
     readonly Chart timeline=new Chart { Dock=DockStyle.Top,Height=74,Cursor=Cursors.Cross };
     readonly Label caption = new Label { Dock = DockStyle.Top, Height = 24, AutoEllipsis = true };
-    readonly MediaChoice kind=new MediaChoice("События",171,"Все события","Запуски","Завершения","Пики ЦП","Пики GPU");
-    readonly string[] kinds = { "", "Запуск", "Выход", "Пик", "GPU" };
+    readonly MediaChoice kind=new MediaChoice("События",171,"Все события","Запуски","Завершения","Пики ЦП","Пики GPU",
+        "Камера","Микрофон","Срезы","Активность");
+    static readonly string[] kinds={ "", "Запуск", "Выход", "Пик", "GPU", "Камера", "Микрофон", "Срез", "Активность" };
+    static bool OfKind(Item item,string kind)
+    {
+        if(kind=="Активность")return item.kind!="Пик" && item.kind!="GPU" && item.kind!="Срез";
+        return kind=="" || item.kind==kind || item.kind.StartsWith(kind+" ",StringComparison.Ordinal);
+    }
     const int Buckets = 144;
     Item[] peaks = new Item[Buckets];
     DateTime rangeStart, rangeEnd;
@@ -268,13 +322,29 @@ class Tool : MonitorWorkspace
     }
     void NotifyProcesses(List<string> records)
     {
-        if (!launches.Checked || traces) return;
-        var activity = records.Select(Parse).Where(x => x != null && (x.kind == "Запуск" || x.kind == "Выход") &&
-            (filter == 0 || x.pid == filter && (filterStart == 0 || x.start == filterStart))).Select(x => x.kind + " · " + x.name + " (" + x.pid + ")").ToArray();
-        if (activity.Length == 0) return;
-        string text = String.Join("\n",activity.Take(4));
-        if (activity.Length > 4) text += "\nЕщё событий · " + (activity.Length-4);
-        events.ShowBalloonTip(4500,"sTools · процессы",text,ToolTipIcon.Info);
+        if(!launches.Checked || !recording)return;
+        var messages=records.Select(Parse).Where(x=>x!=null && (x.kind=="Запуск" || x.kind=="Выход"))
+            .Select(x=>x.kind+"   ·   "+x.name+"   ·   PID "+x.pid).ToArray();
+        if(messages.Length!=0)activity.Offer(messages);
+    }
+    void Activity()
+    {
+        if(closing || IsDisposed)return;
+        navigating=true;
+        try
+        {
+            filter=0;
+            filterStart=0;
+            Unselect();
+            order=0;
+            ascending=false;
+            log.ToStart();
+            search.Edit.Clear();
+            debounce.Stop();
+            kind.SelectedIndex=kinds.Length-1;
+        }
+        finally { navigating=false; }
+        Open();
     }
     void SaveOptions()
     {
@@ -290,32 +360,35 @@ class Tool : MonitorWorkspace
         }
         catch(Exception e) { summary.Text="Параметры не сохранены. "+e.Message; }
     }
+    void StopWatching()
+    {
+        transitions=null;
+        foreach(var watcher in new[]{starts,stops})
+        {
+            if(watcher==null)continue;
+            try { watcher.Dispose(); }
+            catch(Exception e) { Console.Error.WriteLine("Остановка наблюдения. "+e.Message); }
+        }
+        starts=stops=null;
+    }
     void WatchProcesses()
     {
-        int epoch=++watchEpoch;
-        traces=false;
-        if(starts!=null) { starts.Dispose(); starts=null; }
-        if(stops!=null) { stops.Dispose(); stops=null; }
-        events.Visible=launches.Checked && recording && !closing;
-        if(!events.Visible)return;
-        // A WMI trace catches short-lived apps that finish between samples.
-        // On systems without access, use our existing snapshot notifications.
+        StopWatching();
+        if(activity!=null)activity.Dismiss();
+        if(!launches.Checked || !recording || closing)return;
         try
         {
-            starts=new ManagementEventWatcher("SELECT * FROM Win32_ProcessStartTrace");
+            // Callbacks enqueue bounded metadata only. The UI drains it once per
+            // sample rather than scheduling one UI invocation for each process.
+            var source=new ProcessTransitions();
+            var first=starts=new ManagementEventWatcher("SELECT * FROM Win32_ProcessStartTrace");
             stops=new ManagementEventWatcher("SELECT * FROM Win32_ProcessStopTrace");
             EventArrivedEventHandler callback=(sender,args)=>{
                 try
                 {
-                    if(closing || !IsHandleCreated)return;
-                    string name=Convert.ToString(args.NewEvent["ProcessName"]);
-                    int pid=Convert.ToInt32(args.NewEvent["ProcessID"]);
-                    bool started=sender==starts;
-                    BeginInvoke((Action)delegate {
-                        if(closing || epoch!=watchEpoch || !traces || !events.Visible)return;
-                        events.ShowBalloonTip(3500,started?"Запуск приложения":"Выход из приложения",
-                            name+"   ·   PID "+pid,ToolTipIcon.Info);
-                    });
+                    var item=args.NewEvent;
+                    DateTime stamp=DateTime.FromFileTimeUtc(Convert.ToInt64(item["TIME_CREATED"]));
+                    source.Post(stamp,Convert.ToInt32(item["ProcessID"]),Convert.ToString(item["ProcessName"]),sender==first);
                 }
                 catch(Exception e) { if(!closing)Console.Error.WriteLine(e.Message); }
             };
@@ -323,17 +396,17 @@ class Tool : MonitorWorkspace
             stops.EventArrived+=callback;
             starts.Start();
             stops.Start();
-            traces=true;
+            transitions=source;
         }
         catch(Exception ex)
         {
             Console.Error.WriteLine("Уведомления по опросу. "+ex.Message);
-            if(starts!=null) { starts.Dispose(); starts=null; }
-            if(stops!=null) { stops.Dispose(); stops=null; }
+            StopWatching();
         }
     }
     protected override void StartModule()
     {
+        activity=new ActivityBanner(Activity);
         Hotkey(Keys.I,Open);
         Text="sTools · История приложений    ·    "+HotkeyLabel(Keys.I);
         Size=new Size(1110,730);
@@ -342,7 +415,8 @@ class Tool : MonitorWorkspace
         if(File.Exists(options))
         {
             string preferences=new FileInfo(options).Length==3?File.ReadAllText(options):"";
-            if(preferences.Length==3)
+            if(preferences.Length==3 && (preferences[0]=='1' || preferences[0]=='0') &&
+                (preferences[1]=='1' || preferences[1]=='0') && preferences[2]>='0' && preferences[2]<='3')
             {
                 period.SelectedIndex=preferences[2]-'0';
                 alerts.Checked=preferences[0]=='1';
@@ -350,33 +424,43 @@ class Tool : MonitorWorkspace
             }
         }
         var buttons=MediaStyle.Row();
-        var actions=MediaStyle.Row();
         period.SelectedIndexChanged+=delegate { SaveOptions(); Unselect(); LoadHistory(); };
-        kind.SelectedIndexChanged+=delegate { Unselect(); LoadHistory(); };
+        kind.SelectedIndexChanged+=delegate { if(navigating)return; log.ToStart(); Unselect(); LoadHistory(); };
         search.Edit.TextChanged+=delegate { debounce.Stop(); debounce.Start(); };
-        debounce.Tick+=delegate { debounce.Stop(); Unselect(); LoadHistory(); };
+        debounce.Tick+=delegate { debounce.Stop(); log.ToStart(); Unselect(); LoadHistory(); };
         var reset=Command("Сброс",91,delegate {
-            Unselect(); filter=0; filterStart=0; search.Edit.Clear(); debounce.Stop();
+            Unselect(); filter=0; filterStart=0; search.Edit.Clear(); debounce.Stop(); log.ToStart(); order=0; ascending=false;
             if(kind.SelectedIndex==0)LoadHistory(); else kind.SelectedIndex=0;
         });
         var only=Command("Этот PID",114,delegate {
             var item=log.SelectedItem;
             if(item==null)return;
-            filter=item.pid; filterStart=item.start; Unselect(); LoadHistory();
+            FocusRun(item);
         });
         var jump=Command("К процессу",142,GoToProcess);
-        jump.Enabled=only.Enabled=false;
-        log.Changed=delegate { only.Enabled=log.SelectedItem!=null; jump.Enabled=only.Enabled && log.SelectedItem.start>0; };
+        var info=Command("Сведения",119,Details);
+        jump.Enabled=only.Enabled=info.Enabled=false;
+        log.Changed=delegate {
+            info.Enabled=log.SelectedItem!=null;
+            only.Enabled=info.Enabled && log.SelectedItem.start>0;
+            jump.Enabled=info.Enabled && log.SelectedItem.CanOpen;
+        };
+        log.Sort=col=>{ ascending=order==col?!ascending:col==1 || col==2; order=col; Render(log.Snapshot()); };
         log.Tint=(item,col)=>col!=1 ? Ink : item.kind=="Пик"?MediaStyle.Accent:
-            item.kind=="GPU"?Color.SteelBlue:item.kind=="Запуск"?(MediaStyle.Dark?Color.Turquoise:Color.Teal):MediaStyle.Sub;
-        log.DoubleClick+=delegate { if(jump.Enabled)jump.PerformClick(); };
+            item.kind=="GPU"?Color.SteelBlue:item.kind=="Запуск" || item.kind.EndsWith("+")?
+                (MediaStyle.Dark?Color.Turquoise:Color.Teal):MediaStyle.Sub;
+        log.DoubleClick+=delegate { if(info.Enabled)info.PerformClick(); };
         toggle=Command("Запись",176,Toggle);
-        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,Connect("history")});
-        actions.Controls.AddRange(new Control[]{only,jump,Command("CSV",73,delegate { log.Export(this,"history"); }),
-            Command("Очистить",122,ClearHistory),launches,alerts});
+        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,Connect("history"),
+            info,only,Command("CSV",73,delegate { log.Export(this,"history"); }),
+            jump,Command("Очистить",109,ClearHistory),launches,alerts});
+        explanations.SetToolTip(launches,"Показывать всплывающие сообщения о запусках и завершениях. Если доступен WMI, учитываются и короткие запуски.");
+        explanations.SetToolTip(alerts,"Показывать доступ к устройствам. При включённой записи события сохраняются в журнале. Видео и звук не считываются.");
+        explanations.SetToolTip(only,"Показать этот запуск. Если программа работает, в журнал добавляются замеры ЦП и памяти, пока открыто окно.");
+        explanations.SetToolTip(graph,"Оранжевая линия — загрузка ЦП доступных программ, синяя — использование оперативной памяти.");
         launches.CheckedChanged+=delegate { SaveOptions(); WatchProcesses(); };
         alerts.CheckedChanged+=delegate { SaveOptions(); ChangeAlerts(); };
-        events.BalloonTipClicked+=delegate { Open(); };
+
         timeline.Paint+=PaintTimeline;
         timeline.MouseMove+=(s,e)=>{
             int bin=BinAt(e.X);
@@ -412,7 +496,19 @@ class Tool : MonitorWorkspace
             label.Padding=new Padding(4,0,4,0);
             label.ForeColor=label==metrics ? Ink : MediaStyle.Sub;
         }
-        Controls.AddRange(new Control[]{log,summary,timeline,caption,graph,metrics,devices,actions,buttons});
+        var body=new Panel { Dock=DockStyle.Fill };
+        body.Controls.AddRange(new Control[]{log,summary,timeline,caption,graph});
+        // The toolbar can wrap to three lines on a small monitor. Leave room
+        // for the column header and five events before growing both charts.
+        EventHandler resize=delegate {
+            int em=body.Font.Height;
+            int space=body.ClientSize.Height-summary.Height-caption.Height-11*em;
+            timeline.Height=Math.Max(2*em,Math.Min(9*em/2,space/2));
+            graph.Height=Math.Max(2*em,Math.Min(11*em/2,space-timeline.Height));
+        };
+        body.SizeChanged+=resize;
+        body.FontChanged+=resize;
+        Controls.AddRange(new Control[]{body,metrics,devices,buttons});
         KeyPreview=true;
         KeyDown+=(s,e)=> {
             if(e.Control && e.KeyCode==Keys.F) { search.Edit.Focus(); search.Edit.SelectAll(); e.SuppressKeyPress=true; }
@@ -448,7 +544,9 @@ class Tool : MonitorWorkspace
         search.Edit.Clear();
         debounce.Stop();
         Unselect();
-        kind.SelectedIndex=0;
+        log.ToStart();
+        navigating=true;
+        try { kind.SelectedIndex=0; } finally { navigating=false; }
         Open();
     }
     protected override void Open()
@@ -461,10 +559,10 @@ class Tool : MonitorWorkspace
         base.StopModule();
         version++; sampleVersion++;
         debounce.Dispose();
+        explanations.Dispose();
         WatchProcesses();
         StopAlerts();
-        events.Dispose();
-        icon.Dispose();
+        if(activity!=null)activity.Dispose();
         if(query!=IntPtr.Zero) PdhCloseQuery(query);
     }
     void Toggle()
@@ -482,6 +580,7 @@ class Tool : MonitorWorkspace
         gpuRetry = DateTime.MinValue;
         gpuText = "—";
         previous.Clear();
+        deviceEvents.Clear();
         chart.Clear();
         bytes.Clear();
         initialized = false;
@@ -506,6 +605,8 @@ class Tool : MonitorWorkspace
         sampleVersion++;
         version++;
         loading = false;
+        deviceEvents.Clear();
+        WatchProcesses();
         foreach (var file in Files()) file.Delete();
         File.Delete(Path.Combine(Root, "activity.log"));
         log.Replace(new Item[0],"История очищена");
@@ -517,16 +618,146 @@ class Tool : MonitorWorkspace
         timeline.Invalidate();
         summary.Text = "История очищена";
     }
-    void GoToProcess()
+    void FocusRun(Item item)
     {
-        var item = log.SelectedItem as Item;
-        if (item == null) { Warn("Выберите запись."); return; }
-        using (var process = Process.GetProcessById(item.pid))
+        if(item==null || item.start<=0)return;
+        ReceiveProcess(item.pid,item.start);
+    }
+    void Details()
+    {
+        var item=log.SelectedItem;
+        if(item==null)return;
+        using(var dialog=new StoryWindow(item,Files().ToArray(),DateTime.UtcNow.AddMinutes(-minutes[period.SelectedIndex])))
         {
-            if (process.StartTime.ToFileTimeUtc() != item.start)
-                throw new InvalidOperationException("Исходный процесс уже завершён.");
-            if(!bridge.Notify("tasks",item.pid,item.start)) Warn("Включите модуль «Процессы» в каталоге.");
+            var action=dialog.ShowDialog(this);
+            if(action==DialogResult.OK)FocusRun(item);
+            else if(action==DialogResult.Yes)Jump(item);
+            else if(action==DialogResult.Retry)
+            {
+                filter=0;
+                filterStart=0;
+                Unselect();
+                search.Edit.Text=item.name;
+                debounce.Stop();
+                log.ToStart();
+                if(kind.SelectedIndex==0)LoadHistory(); else kind.SelectedIndex=0;
+            }
         }
+    }
+    sealed class StoryWindow : Orbit
+    {
+        readonly Item selected;
+        readonly Label summary=new Label { Dock=DockStyle.Top,Height=75,UseMnemonic=false,
+            TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true };
+        readonly Table<Item> list=new Table<Item>("События запуска",new[]{"Время","Событие","Нагрузка","ОЗУ, МБ"},
+            new[]{31,28,24,17},item=>{
+                var values=item.Describe();
+                return new[]{values[0],values[1],values[4],values[5]};
+            },(a,b)=>a.time==b.time && a.kind==b.kind);
+        readonly FileInfo[] files;
+        readonly DateTime from;
+        readonly MediaButton jump;
+        volatile bool cancelled;
+        public StoryWindow(Item chosen,FileInfo[] paths,DateTime first)
+        {
+            selected=chosen;
+            files=paths;
+            from=first;
+            Text=chosen.name+"   ·   PID "+chosen.pid;
+            FormBorderStyle=FormBorderStyle.FixedToolWindow;
+            Padding=new Padding(18,0,18,16);
+            ClientSize=new Size(676,424);
+            summary.Text=chosen.line+"\r\nЧитаю события выбранного запуска…";
+            var actions=MediaStyle.Row();
+            actions.Dock=DockStyle.Bottom;
+            jump=new MediaButton("К процессу",142,()=>DialogResult=DialogResult.Yes);
+            jump.Enabled=false;
+            var filter=new MediaButton("Этот запуск",154,()=>DialogResult=DialogResult.OK,true) { Enabled=chosen.start>0 };
+            var search=new MediaButton("Все запуски",144,()=>DialogResult=DialogResult.Retry);
+            var done=new MediaButton("Закрыть",125,()=>DialogResult=DialogResult.Cancel);
+            actions.Controls.AddRange(new Control[]{filter,search,jump,done});
+            Controls.AddRange(new Control[]{list,summary,actions});
+            CancelButton=done;
+            FormClosing+=delegate { cancelled=true; };
+            Shown+=delegate { Read(); };
+        }
+        async void Read()
+        {
+            try
+            {
+                var history=await Task.Run(delegate {
+                    var recent=new Queue<Item>();
+                    string key="\t"+selected.pid+"\t"+selected.start+"\t";
+                    DateTime? finished=null;
+                    int count=0;
+                    double cpu=-1,gpu=-1;
+                    long ram=0;
+                    if(selected.start>0)
+                    foreach(var file in files)
+                    {
+                        if(cancelled)return null;
+                        if(!file.Exists || file.LastWriteTimeUtc<from)continue;
+                        using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                        using(var reader=new StreamReader(stream))
+                        {
+                            string line;
+                            while((line=reader.ReadLine())!=null)
+                            {
+                                if(cancelled)return null;
+                                if(!line.Contains(key))continue;
+                                var item=Parse(line);
+                                if(item==null || item.time<from || item.start!=selected.start || item.pid!=selected.pid ||
+                                    item.estimated!=selected.estimated || !String.Equals(item.name,selected.name,StringComparison.OrdinalIgnoreCase))continue;
+                                count++;
+                                if(item.kind=="Пик" || item.kind=="Срез")cpu=Math.Max(cpu,item.load);
+                                if(item.kind=="GPU")gpu=Math.Max(gpu,item.load);
+                                ram=Math.Max(ram,item.ram);
+                                if(item.kind=="Выход")finished=item.time;
+                                recent.Enqueue(item);
+                                if(recent.Count>1500)recent.Dequeue();
+                            }
+                        }
+                    }
+                    if(recent.Count==0) { count=1; recent.Enqueue(selected); }
+                    bool live=false;
+                    if(selected.CanOpen && finished==null)
+                    {
+                        try { using(var p=Process.GetProcessById(selected.pid))live=p.StartTime.ToFileTimeUtc()==selected.start; }
+                        catch(InvalidOperationException) {}
+                        catch(ArgumentException) {}
+                        catch(System.ComponentModel.Win32Exception) {}
+                    }
+                    return new { recent,finished,live,cpu,gpu,ram,count };
+                });
+                if(cancelled || IsDisposed || history==null)return;
+                jump.Enabled=history.live;
+                string started=selected.start>0 && selected.start<=DateTime.UtcNow.ToFileTimeUtc()?
+                    DateTime.FromFileTimeUtc(selected.start).ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss"):"неизвестен";
+                string state=history.finished.HasValue?
+                    "Завершён   "+history.finished.Value.ToLocalTime().ToString("dd.MM HH:mm:ss"):
+                    history.live?"Сейчас работает":"Недоступен";
+                summary.Text="Запуск   "+started+"     ·     "+state+(selected.estimated?"     ·     WMI":"")+
+                    "\r\nСобытий   "+history.count+"     ·     Пики за период    CPU "+Percent(history.cpu)+"    GPU "+Percent(history.gpu)+
+                    "    ОЗУ "+(history.ram>0?history.ram+" МБ":"—");
+                list.Replace(history.recent.Reverse().OrderByDescending(x=>x.time),"Нет событий.");
+            }
+            catch(Exception e) { if(!cancelled && !IsDisposed)summary.Text="Ошибка журнала. "+e.Message; }
+        }
+        static string Percent(double value) { return value<0?"—":value.ToString("F1")+"%"; }
+    }
+    void GoToProcess() { Jump(log.SelectedItem); }
+    void Jump(Item item)
+    {
+        if(item==null || !item.CanOpen) { Warn("Программа уже завершена или время запуска неизвестно."); return; }
+        try
+        {
+            using(var process=Process.GetProcessById(item.pid))
+            {
+                if(process.StartTime.ToFileTimeUtc()!=item.start)throw new InvalidOperationException("Исходный процесс уже завершён.");
+                if(!bridge.Notify("tasks",item.pid,item.start))Warn("Включите модуль «Процессы» в каталоге.");
+            }
+        }
+        catch(ArgumentException) { Warn("Программа уже завершена. Нажмите «Сведения» для просмотра её истории."); }
     }
     IEnumerable<FileInfo> Files()
     {
@@ -548,17 +779,25 @@ class Tool : MonitorWorkspace
     {
         string[] fields = record.Split('\t');
         int pid; long start,ram; DateTime time; double cpu;
-        if (fields.Length != 7 || !DateTime.TryParseExact(fields[0], "yyyyMMddHHmmss", inv,
+        bool estimated=fields.Length==8 && fields[7]=="WMI" && (fields[1]=="Запуск" || fields[1]=="Выход");
+        if (fields.Length!=7 && !estimated || !DateTime.TryParseExact(fields[0], "yyyyMMddHHmmss", inv,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time) ||
             !Int32.TryParse(fields[2], out pid) || !Int64.TryParse(fields[3], out start) ||
             !Double.TryParse(fields[5], NumberStyles.Float, inv, out cpu) || Double.IsNaN(cpu) || Double.IsInfinity(cpu) ||
             !long.TryParse(fields[6],out ram) || pid<=0 || start<0 || ram<0 || cpu<0 ||
-            fields[4].Length>512 || String.IsNullOrWhiteSpace(fields[4]) ||
-            fields[1]!="Запуск" && fields[1]!="Выход" && fields[1]!="Пик" && fields[1]!="GPU") return null;
-        return new Item { ram=ram,pid = pid, start = start, time = time, kind = fields[1], name = fields[4], load = cpu, cpu = fields[1] == "Пик" ? cpu : 0,
-            line = time.ToLocalTime().ToString("dd.MM HH:mm:ss") + "    " + fields[1] + "    " + fields[4] +
-                "    PID " + pid + (fields[1] == "Пик" ? "    CPU " + fields[5] + "%    " + fields[6] + " МБ" :
-                fields[1] == "GPU" ? "    " + fields[5] + "%" : "") };
+            fields[4].Length>512 || String.IsNullOrWhiteSpace(fields[4]) || fields[4].Any(Char.IsControl) ||
+            fields[1]!="Запуск" && fields[1]!="Выход" && fields[1]!="Пик" && fields[1]!="GPU" && fields[1]!="Срез" &&
+            fields[1]!="Камера +" && fields[1]!="Камера −" && fields[1]!="Микрофон +" && fields[1]!="Микрофон −")return null;
+        var item=new Item { ram=ram,pid=pid,start=start,time=time,kind=fields[1],name=fields[4],load=cpu,
+            cpu=fields[1]=="Пик" || fields[1]=="Срез"?cpu:0,estimated=estimated };
+        item.line=time.ToLocalTime().ToString("dd.MM HH:mm:ss")+"    "+item.kind+"    "+item.name+
+            "    PID "+pid+(item.Load=="—"?"":"    "+item.Load)+(ram>0?"    "+ram+" МБ":"");
+        return item;
+    }
+    void Render(IEnumerable<Item> items)
+    {
+        var sorted=ascending?items.OrderBy(row=>row.Key(order)):items.OrderByDescending(row=>row.Key(order));
+        log.Replace(sorted.ThenByDescending(row=>row.time),"Нет событий за выбранный период.",order,ascending);
     }
     async void LoadHistory()
     {
@@ -587,7 +826,7 @@ class Tool : MonitorWorkspace
                         if (token != version) return null;
                         var item = Parse(line);
                         if (item == null || item.time < from || (pid != 0 && (item.pid != pid || processStart != 0 && processStart != item.start))) continue;
-                        if(eventType.Length>0 && eventType!=item.kind)continue;
+                        if(!OfKind(item,eventType))continue;
                         if(!Matches(item,searchText))continue;
                         int index = Bin(item.time,from,until);
                         if (index < 0) continue;
@@ -609,7 +848,7 @@ class Tool : MonitorWorkspace
             if (bin < 0) nextTrim = until.AddSeconds(Math.Min(60, (until-from).TotalSeconds/Buckets));
             timeline.Invalidate();
             TimelineCaption(-1);
-            log.Replace(results.recent.Reverse(),"Нет событий за выбранный период.");
+            Render(results.recent.Reverse());
             peak = results.leader == null ? 0 : results.leader.cpu;
             ShowPeak(results.leader);
         }
@@ -687,13 +926,16 @@ class Tool : MonitorWorkspace
     async Task Measure()
     {
         int epoch=sampleVersion;
+        int detail=Visible?filter:0;
+        long detailStart=filterStart;
+        var events=transitions;
         bool ready=initialized;
         var beforeSample=new Dictionary<int,Entry>(previous);
         var now = DateTime.UtcNow;
         double seconds = Math.Max(0.001, (now - last).TotalSeconds);
         var current = new Dictionary<int, Entry>();
         var records = new List<string>();
-        double max = 0, cpu = 0;
+        double max=0,cpu=0,detailUsage=-1;
         int winner = 0;
         Action<string,int,Entry,double> add = (kind, id, entry, load) => records.Add(String.Join("\t",
             now.ToString("yyyyMMddHHmmss", inv), kind, id.ToString(), entry.start.ToString(), entry.name,
@@ -705,14 +947,16 @@ class Tool : MonitorWorkspace
                     try
                     {
                         if (p.Id == 0) continue;
-                        var item = new Entry { start = p.StartTime.ToFileTimeUtc(), name = p.ProcessName.Replace('\t', ' '),
+                        var item = new Entry { start = p.StartTime.ToFileTimeUtc(), name = ProcessTransitions.Clean(p.ProcessName),
                             elapsed = p.TotalProcessorTime.TotalSeconds, ram = p.WorkingSet64 >> 20 };
                         current[p.Id] = item;
                         Entry before;
                         if (beforeSample.TryGetValue(p.Id, out before) && before.start == item.start)
                         {
                             double usage = Math.Max(0, item.elapsed - before.elapsed) * 100 / seconds / Environment.ProcessorCount;
+                            usage=Math.Min(100,usage);
                             cpu += usage;
+                            if(p.Id==detail && item.start==detailStart)detailUsage=usage;
                             if (usage > max) { winner = p.Id; max = usage; }
                         }
                         else if (ready)
@@ -720,7 +964,7 @@ class Tool : MonitorWorkspace
                             add("Запуск", p.Id, item, 0);
                             if (item.start >= last.ToFileTimeUtc())
                             {
-                                double usage = item.elapsed * 100 / seconds / Environment.ProcessorCount;
+                                double usage = Math.Min(100,item.elapsed * 100 / seconds / Environment.ProcessorCount);
                                 cpu += usage;
                                 if (usage > max) { winner = p.Id; max = usage; }
                             }
@@ -732,7 +976,8 @@ class Tool : MonitorWorkspace
             foreach (var old in beforeSample)
                 if (!current.ContainsKey(old.Key) || current[old.Key].start != old.Value.start)
                     add("Выход", old.Key, old.Value, 0);
-            if (winner != 0) add("Пик", winner, current[winner], max);
+            if(winner!=0)add("Пик",winner,current[winner],max);
+            if(detailUsage>=0 && detail!=winner)add("Срез",detail,current[detail],detailUsage);
         });
         if(epoch!=sampleVersion || closing || !recording || IsDisposed)return;
         if (gpuTask != null && (now - gpuStarted).TotalSeconds > 7)
@@ -770,6 +1015,14 @@ class Tool : MonitorWorkspace
             gpuStarted = now;
             gpuTask = Task.Run(() => ReadGpu());
         }
+        if(events!=null && events==transitions)
+            records.AddRange(events.Drain(DateTime.UtcNow,(pid,name)=>{
+                Entry row;
+                return current.TryGetValue(pid,out row) && String.Equals(row.name,name,StringComparison.OrdinalIgnoreCase) ||
+                    beforeSample.TryGetValue(pid,out row) && String.Equals(row.name,name,StringComparison.OrdinalIgnoreCase);
+            }));
+        records.AddRange(deviceEvents);
+        deviceEvents.Clear();
         Metrics(Math.Min(100, cpu), seconds);
         previous = current;
         last = now;
@@ -795,14 +1048,14 @@ class Tool : MonitorWorkspace
             rangeStart+=now-rangeEnd;
             rangeEnd=now;
         }
+        var added=new List<Item>();
         foreach (var record in records)
         {
             var item = Parse(record);
             if (item == null || (filter != 0 && (filter != item.pid || filterStart != 0 && filterStart != item.start))) continue;
-            if (kind.SelectedIndex > 0 && item.kind != kinds[kind.SelectedIndex]) continue;
+            if(!OfKind(item,kinds[kind.SelectedIndex]))continue;
             if(!Matches(item,search.Edit.Text.Trim()))continue;
-            log.Insert(item,1500);
-            if(peak<=0)ShowPeak(null);
+            added.Add(item);
             if(rangeEnd>rangeStart)
             {
                 int bin=Bin(item.time,rangeStart,rangeEnd);
@@ -811,6 +1064,11 @@ class Tool : MonitorWorkspace
             }
             if (item.cpu > peak) { peak = item.cpu; ShowPeak(item); }
         }
+        if(added.Count==0)return;
+        if(order==0 && !ascending && added.All(item=>item.time>=now.AddSeconds(-1)))
+            foreach(var item in added.OrderBy(row=>row.time))log.Insert(item,1500);
+        else Render(added.Concat(log.Snapshot()).OrderByDescending(row=>row.time).Take(1500));
+        if(peak<=0)ShowPeak(null);
     }
 }
 
@@ -999,5 +1257,188 @@ public sealed class CameraActivity : IActivityCallback, IDisposable
             if (hr < 0) Trace.TraceWarning("MFShutdown HRESULT " + hr);
             started = false;
         }
+    }
+}
+
+// WMI can report a start and a stop between two three-second snapshots.
+// Reconcile only such pairs. Normal observations remain authoritative, and
+// launch/exit notifications still work when Windows denies WMI access.
+sealed class ProcessTransitions
+{
+    internal sealed class Signal
+    {
+        internal readonly DateTime Time;
+        internal readonly int Id;
+        internal readonly string Name;
+        internal readonly bool Started;
+        internal Signal(DateTime time,int id,string name,bool started)
+        {
+            Time=time;
+            Id=id;
+            Name=Clean(name);
+            Started=started;
+        }
+    }
+    const int Capacity=2048;
+    readonly Queue<Signal> received=new Queue<Signal>();
+    readonly Dictionary<int,Signal> pending=new Dictionary<int,Signal>();
+    internal static string Clean(string name)
+    {
+        if(String.IsNullOrWhiteSpace(name))return "";
+        string text=new string(name.Take(512).Select(c=>Char.IsControl(c)?' ':c).ToArray()).Trim();
+        if(text.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))text=text.Substring(0,text.Length-4);
+        return text.Trim();
+    }
+    internal void Post(DateTime time,int pid,string name,bool started)
+    {
+        if(pid<=0)return;
+        var item=new Signal(time,pid,name,started);
+        if(item.Name.Length==0)return;
+        lock(received)
+        {
+            if(received.Count==Capacity)received.Dequeue();
+            received.Enqueue(item);
+        }
+    }
+    internal List<string> Drain(DateTime now,Func<int,string,bool> observed)
+    {
+        Signal[] changes;
+        lock(received) { changes=received.ToArray(); received.Clear(); }
+        var records=new List<string>();
+        DateTime limit=now.AddSeconds(-30);
+        foreach(var id in pending.Where(x=>x.Value.Time<limit || observed(x.Key,x.Value.Name)).Select(x=>x.Key).ToArray())
+            pending.Remove(id);
+        foreach(var item in changes.OrderBy(s=>s.Time))
+        {
+            if(item.Time<limit || item.Time>now.AddSeconds(3) || observed(item.Id,item.Name))continue;
+            if(item.Started)
+            {
+                if(pending.Count<Capacity)pending[item.Id]=item;
+                continue;
+            }
+            Signal start;
+            if(!pending.TryGetValue(item.Id,out start))continue;
+            pending.Remove(item.Id);
+            if(!String.Equals(start.Name,item.Name,StringComparison.OrdinalIgnoreCase) || start.Time>item.Time)continue;
+            // A WMI timestamp is an event time, not a process creation handle.
+            // Mark it as an estimated identity, never use it to target a live process.
+            long identity=start.Time.ToFileTimeUtc();
+            foreach(var s in new[]{start,item})
+                records.Add(String.Join("\t",s.Time.ToString("yyyyMMddHHmmss",CultureInfo.InvariantCulture),
+                    s.Started?"Запуск":"Выход",s.Id.ToString(),identity.ToString(),start.Name,"0","0","WMI"));
+        }
+        return records;
+    }
+}
+
+sealed class ActivityBanner : Form
+{
+    readonly Timer expiry=new Timer { Interval=5500 };
+    readonly Action activate;
+    readonly List<string> lines=new List<string>();
+    int total,em;
+    Rectangle close;
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    internal static bool Allowed()
+    {
+        // Respect presentation mode, full-screen games and Windows quiet time.
+        int state;
+        try { return SHQueryUserNotificationState(out state)!=0 || state==5; }
+        catch(EntryPointNotFoundException) { return true; }
+    }
+    internal ActivityBanner(Action show)
+    {
+        activate=show;
+        FormBorderStyle=FormBorderStyle.None;
+        TopMost=true;
+        ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual;
+        Text=AccessibleName="sTools · События";
+        AccessibleRole=AccessibleRole.Alert;
+        AutoScaleMode=AutoScaleMode.None;
+        BackColor=MediaStyle.Surface;
+        ForeColor=MediaStyle.Text;
+        DoubleBuffered=true;
+        Cursor=Cursors.Hand;
+        expiry.Tick+=delegate { Dismiss(); };
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get { var p=base.CreateParams; p.ExStyle|=0x08000080; return p; } // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if(m.Msg==0x21) { m.Result=(IntPtr)3; return; }
+        base.WndProc(ref m);
+    }
+    internal void Dismiss()
+    {
+        expiry.Stop();
+        Hide();
+        total=0;
+        lines.Clear();
+    }
+    internal void Offer(IEnumerable<string> messages)
+    {
+        if(!Allowed()) { if(Visible)Dismiss(); return; }
+        Present(messages);
+    }
+    void Present(IEnumerable<string> messages)
+    {
+        foreach(string value in messages)
+        {
+            if(lines.Count==3)lines.RemoveAt(0);
+            lines.Add(value);
+            total++;
+        }
+        if(total==0)return;
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        if(em==0)
+        {
+            using(var g=CreateGraphics()) Font=new Font("Segoe UI",14f*g.DpiX/96f,GraphicsUnit.Pixel);
+            em=Math.Max(13,Font.Height);
+        }
+        int width=Math.Min(24*em,area.Width-2*em);
+        int height=em*(4+lines.Count*3/2);
+        var bounds=new Rectangle(area.Right-width-em,area.Bottom-height-em,width,height);
+        if(Bounds!=bounds)
+        {
+            Bounds=bounds;
+            MediaStyle.ShapeWindow(this,em);
+            close=new Rectangle(width-2*em,0,2*em,2*em);
+        }
+        AccessibleDescription=String.Join(". ",lines);
+        if(!Visible) { Show(); expiry.Start(); }
+        Invalidate();
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g=e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        MediaStyle.Pill(g,new Rectangle(0,0,Width-1,Height-1),em,MediaStyle.Surface,MediaStyle.Edge);
+        var title=total==1?"sTools   ·   Событие":"sTools   ·   Событий   "+total;
+        MediaStyle.Draw(g,title,Font,new Rectangle(em,0,Width-3*em,2*em),MediaStyle.Sub);
+        int x=close.Left+em,y=em,r=em/4;
+        using(var line=new Pen(MediaStyle.Sub,Math.Max(1f,em/10f)))
+        {
+            g.DrawLine(line,x-r,y-r,x+r,y+r);
+            g.DrawLine(line,x-r,y+r,x+r,y-r);
+        }
+        for(int i=0;i<lines.Count;i++)
+            MediaStyle.Draw(g,lines[i],Font,new Rectangle(em,2*em+i*em*3/2,Width-2*em,em*3/2),ForeColor);
+        MediaStyle.Draw(g,"Открыть журнал  →",Font,new Rectangle(em,Height-2*em,Width-2*em,2*em),MediaStyle.Accent);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        Dismiss();
+        if(e.Button==MouseButtons.Left && !close.Contains(e.Location))activate();
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing)expiry.Dispose();
+        base.Dispose(disposing);
     }
 }

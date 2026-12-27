@@ -28,6 +28,12 @@ static class PortraitTests
         data[6][4*n]=x/8-ix;data[6][4*n+1]=y/8-iy;
         data[6][4*n+2]=(float)Math.Log(width/8);
         data[6][4*n+3]=(float)Math.Log(height/8);
+        float[] dx={-.2f,.2f,0f,-.15f,.15f},dy={-.2f,-.2f,0f,.19f,.19f};
+        for(int i=0;i<5;i++)
+        {
+            data[9][n*10+2*i]=(x+width*dx[i])/8-ix;
+            data[9][n*10+2*i+1]=(y+height*dy[i])/8-iy;
+        }
         return data;
     }
     static void InputsAndBoxes()
@@ -61,6 +67,18 @@ static class PortraitTests
         }
         var src=Detection(480,284,100,120);
         var box=PortraitInference.Face(src,640,360,RectangleF.Empty);
+        PointF[] points;
+        PortraitInference.Detect(src,640,360,RectangleF.Empty,null,out points);
+        Check(points.Length==5 && points[0].X<points[1].X && points[0].Y<points[2].Y,"five aligned landmarks");
+        Near(points[2].X,.75,"nose horizontal");
+        Near(points[2].Y,.4,"nose vertical padding");
+        PointF[] smoothed;
+        PortraitInference.Detect(Detection(482,284,100,120),640,360,box,points,out smoothed);
+        Check(smoothed[2].X>points[2].X && smoothed[2].X<482f/640,"landmark jitter suppression");
+        var partial=Detection(480,284,100,120);
+        partial[9][10*(35*80+60)]=Single.NaN;
+        Check(!PortraitInference.Detect(partial,640,360,box,points,out smoothed).IsEmpty &&
+            smoothed.Length==0,"invalid landmarks do not invalidate face detection");
         Near(box.X+box.Width*.5,.75,"remove horizontal padding");
         Near(box.Y+box.Height*.5,.4,"remove vertical padding");
         Near(box.Height,120.0/360,"height");
@@ -80,6 +98,9 @@ static class PortraitTests
         Check(crop.X>0 && crop.Y>=0 && crop.Right<=1.00001f && crop.Bottom<=1.00001f,"crop stays in camera frame");
         Near(crop.Width,crop.Height,"preserve image proportions");
         var output=PortraitFocus.Project(box,crop);
+        var projected=PortraitInference.Project(points,crop);
+        Check(projected.Length==5 && output.Contains(projected[2]),"landmarks follow crop");
+        Check(PortraitInference.Project(points,new RectangleF(0,0,.2f,.2f)).Length==0,"off-screen landmarks hidden");
         Check(output.Width>box.Width && output.X>=0 && output.Right<=1.00001f,"output coordinates");
         var hold=track.Step(RectangleF.Empty,1720);
         Check(Math.Abs(hold.Width-crop.Width)<.01,"brief missed detection");
@@ -191,9 +212,14 @@ static class PortraitTests
             var before=engine.Face;
             engine.Apply(ref bmp);
             Check(engine.OutputFace.Width>before.Width,"post-crop face supplied");
+            var references=engine.Landmarks;
+            Check(references.Length==5 && engine.OutputLandmarks.Length==5,"tracked landmarks supplied");
+            references[0]=PointF.Empty;
+            Check(engine.Landmarks[0]!=PointF.Empty,"mutable point arrays never shared with caller");
             engine.Update(false,false,false,false,2);
             Check(SpinWait.SpinUntil(delegate{return closed==1;},1000),"model releases on disable");
-            Check(engine.Face.IsEmpty && engine.OutputFace.IsEmpty,"disabled results cleared");
+            Check(engine.Face.IsEmpty && engine.OutputFace.IsEmpty && engine.Landmarks.Length==0 &&
+                engine.OutputLandmarks.Length==0,"disabled results cleared");
             engine.Update(false,false,false,false,0,true);
             engine.Submit(bmp);
             Check(SpinWait.SpinUntil(delegate{return !engine.Face.IsEmpty;},1000),"detection independently of crop");
@@ -229,7 +255,10 @@ static class PortraitTests
             Check(SpinWait.SpinUntil(delegate{return engine.Refine(null)!=null;},2000),"hair survives missing face model");
             var mask=engine.Refine(fallback);
             Check(mask!=fallback && mask.HighSize==512 && mask.Alpha[0]>190,"hair alpha supplied");
-            Check(warnings==1 && engine.Face.IsEmpty,"file failure reported separately");
+            // The background result is published before the independent face
+            // detector runs. Wait for its own completion signal.
+            Check(SpinWait.SpinUntil(()=>Volatile.Read(ref warnings)==1,1500) && engine.Face.IsEmpty,
+                "file failure reported separately");
             Check(SpinWait.SpinUntil(delegate{return engine.Refine(fallback)==fallback;},1500),"fallback after expired inference");
             engine.Update(false,false,false,false,0);
             Check(SpinWait.SpinUntil(delegate{return unloaded==1;},1000),"hair session released");
@@ -364,7 +393,10 @@ static class PortraitTests
             matte=Read(folder,"output.f32",size.Width*size.Height);
             depthMap=Read(folder,"797.f32",256*256);
         }
-        var box=PortraitInference.Face(inferred,image.Width,image.Height,RectangleF.Empty);
+        PointF[] landmarks;
+        var box=PortraitInference.Detect(inferred,image.Width,image.Height,RectangleF.Empty,null,out landmarks);
+        Check(landmarks.Length==5 && landmarks[0].X<landmarks[1].X && landmarks[2].Y>landmarks[0].Y,
+            "real YuNet eyes and nose");
         var person=PortraitInference.Matte(matte,size.Width,size.Height,0,null);
         var field=PortraitInference.Defocus(depthMap,box,null);
         Console.WriteLine("Face {0} · mask {1} · depth {2}",box,person.HighSize,field.Length);

@@ -39,7 +39,8 @@ partial class Tool
     }
     CameraOptions ExportOptions(bool snapshot)
     {
-        var pending=requested&~AvailableEffects()&(snapshot?CameraAssets.StillOnly:CameraAssets.Compact|CameraAssets.StillOnly);
+        var pending=requested&~AvailableEffects()&(snapshot?CameraAssets.StillOnly:
+            CameraAssets.Compact|CameraAssets.StillOnly|CameraAssets.LiveScale|Effect.Dvd|Effect.RealVideo|CameraAssets.Retouch|Effect.Relight);
         if(pending!=0)throw new IOException("Сначала загрузите выбранные модели в таблице эффектов.");
         var o=new CameraOptions{Hardware=engine.SelectedIndex!=1};
         SetResolutionOptions(o);
@@ -182,14 +183,19 @@ static class FileQuality
             using(var high=new HighQuality(options,s=>progress((movie?"Кадр "+index+" · ":"")+s),cancel))
             using(var enhance=new SuperResolution(progress))
             {
-                bool reconstruct=CameraAssets.Has(options.Features,CameraAssets.HeavyScale);
+                bool videoRestore=movie && CameraAssets.Has(options.Features,Effect.RealVideo);
+                bool reconstruct=videoRestore || CameraAssets.Has(options.Features,CameraAssets.HeavyScale);
                 var compact=new CameraOptions{
                     Hardware=options.Hardware,Strength=options.Strength,ModelFolder=options.ModelFolder,
-                    Features=options.Features&(CameraAssets.Compact|Effect.MultiFrame|Effect.Lens|Effect.Stabilize),
+                    NvidiaCleanMode=options.NvidiaCleanMode,NvidiaSuperMode=options.NvidiaSuperMode,NvidiaSharp=options.NvidiaSharp,
+                    FileJob=true,Recipe=options.Recipe,LightX=options.LightX,LightY=options.LightY,LightZ=options.LightZ,
+                    LightPower=options.LightPower,LightWarmth=options.LightWarmth,
+                    Features=options.Features&(CameraAssets.Compact|CameraAssets.LiveScale|CameraAssets.Maxine|CameraAssets.Retouch|Effect.Relight|
+                        Effect.MultiFrame|Effect.Lens|Effect.Stabilize),
                     PrioritizeQuality=true,FrameBudgetMs=Double.MaxValue,
                     Lens=options.Lens,TargetHeight=reconstruct?0:options.TargetHeight,Report=new QualityReport()
                 };
-                if(reconstruct)compact.Features&=~Effect.Upscale;
+                if(reconstruct)compact.Features&=~CameraAssets.LiveScale;
                 enhance.Abort=()=>cancel.IsCancellationRequested;
                 var light=new AutoExposure();
                 var basic=new CpuEnhance();
@@ -214,7 +220,8 @@ static class FileQuality
                     finally{frame.Dispose();}
                 };
                 if(movie)
-                    codecs.ProcessMovie(input,tmp,Size.Empty,render,cancel,i=>{index=i;progress("Кадр "+i);});
+                    codecs.ProcessMovie(input,tmp,Size.Empty,render,cancel,i=>{index=i;progress("Кадр "+i);},
+                        frames=>TemporalSequence.Process(frames,options,progress,cancel));
                 else
                 {
                     if(file.Length>128*1024*1024)throw new InvalidDataException("Фото больше 128 МиБ.");

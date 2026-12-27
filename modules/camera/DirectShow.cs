@@ -368,6 +368,18 @@ public sealed class VideoInput : IDisposable
         using(var hash=System.Security.Cryptography.SHA256.Create())
             return Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(title)));
     }
+    internal static string CameraName(int number,Func<string> read)
+    {
+        string title=null;
+        try{title=read();}
+        catch(Exception ex)
+        {
+            if(!(ex is COMException || ex is InvalidCastException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is System.IO.IOException))throw;
+            System.Diagnostics.Trace.WriteLine("Camera "+number+" label: "+ex.Message);
+        }
+        return number+" · "+(String.IsNullOrWhiteSpace(title)?"Камера":title.Trim());
+    }
     static object Enumerate(List<string> names,int index,List<string> ids,string expected)
     {
         object system = Make("62BE5D10-60EB-11D0-BD3B-00A0C911CE86");
@@ -396,19 +408,22 @@ public sealed class VideoInput : IDisposable
                     }
                     if (names != null)
                     {
-                        Guid bag = typeof(Bag).GUID;
-                        m[0].BindToStorage(null, null, ref bag, out result);
-                        try
-                        {
-                            object value;
-                            ((Bag)result).Read("FriendlyName", out value, IntPtr.Zero);
-                            names.Add(n + " · " + value);
-                            if(ids!=null)ids.Add(Key(m[0]));
-                        }
-                        finally
-                        {
-                            Release(result);
-                        }
+                        // Preserve the index even if this camera's property
+                        // store is broken. Never shift the following devices.
+                        names.Add(CameraName(n,()=>{
+                            Guid bag=typeof(Bag).GUID;
+                            object store=null;
+                            try
+                            {
+                                m[0].BindToStorage(null,null,ref bag,out store);
+                                if(store==null)return null;
+                                object value;
+                                ((Bag)store).Read("FriendlyName",out value,IntPtr.Zero);
+                                return value as string;
+                            }
+                            finally{Release(store);}
+                        }));
+                        if(ids!=null)ids.Add(Key(m[0]));
                     }
                 }
                 finally
@@ -443,6 +458,25 @@ public sealed class VideoInput : IDisposable
     }
     public VideoInput(int index, int fps = 30, Action ready = null, int requestedHeight = 720,string expected=null,bool qualityFirst=false)
     {
+        try{Connect(index,fps,ready,requestedHeight,expected,qualityFirst,true);}
+        catch(COMException error)
+        {
+            // Some capture pins accept an MJPEG/YUY2 profile but the
+            // DirectShow decoder cannot connect it to RGB24. Rebuild once
+            // with the driver's default on the very same device only.
+            if(String.IsNullOrEmpty(expected) || !FormatError(error.ErrorCode))throw;
+            System.Diagnostics.Trace.WriteLine("Camera profile failed, retrying driver default. "+error.Message);
+            closing=false;
+            Connect(index,fps,ready,requestedHeight,expected,qualityFirst,false);
+        }
+    }
+    internal static bool FormatError(int code)
+    {
+        return code==unchecked((int)0x80040207) || code==unchecked((int)0x80040217) ||
+               code==unchecked((int)0x80040218) || code==unchecked((int)0x8004022a);
+    }
+    void Connect(int index,int fps,Action ready,int requestedHeight,string expected,bool qualityFirst,bool chooseFormat)
+    {
         try
         {
             source = Enumerate(null,index,null,expected);
@@ -463,7 +497,7 @@ public sealed class VideoInput : IDisposable
             var video = new Guid("73646976-0000-0010-8000-00AA00389B71");
             var rgb = new Guid("E436EB7D-524F-11CE-9F53-0020AF0BA770");
             var info = new Guid("05589F80-C356-11CE-BF01-00AA0055595A");
-            SelectMode(b,capture,video,info,fps,requestedHeight,qualityFirst);
+            if(chooseFormat)SelectMode(b,capture,video,info,fps,requestedHeight,qualityFirst);
             Media format = new Media { type = video, subtype = rgb, format = info };
             grab.SetType(ref format);
             b.RenderStream(ref capture, ref video, source, (Filter)grabber, (Filter)sink);

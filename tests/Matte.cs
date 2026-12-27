@@ -1,0 +1,280 @@
+using System;
+using System.IO;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// No camera, microphone, downloads, display capture or driver changes.
+// Optional tensor folders and native GPU checks are selected explicitly.
+static class MatteTests
+{
+    const int Size=384,Area=192*192;
+    static int checks;
+    static void Check(bool success,string label)
+    {
+        if(!success)throw new InvalidOperationException("Matte: "+label);
+        checks++;
+    }
+    static void Put(Bitmap image,int[] values)
+    {
+        var data=Pixels.Lock(image,ImageLockMode.WriteOnly);
+        try
+        {
+            for(int y=0;y<image.Height;y++)
+                Marshal.Copy(values,y*image.Width,IntPtr.Add(data.Scan0,y*data.Stride),image.Width);
+        }
+        finally { image.UnlockBits(data); }
+    }
+    static int[] PixelsOf(Bitmap image)
+    {
+        var data=Pixels.Lock(image,ImageLockMode.ReadOnly);
+        try { var result=new int[image.Width*image.Height];Pixels.Copy(data,result);return result; }
+        finally { image.UnlockBits(data); }
+    }
+    static double Edge(double y)
+    {
+        return 192+48*Math.Sin(y*.04)+7*Math.Cos(y*.29);
+    }
+    static void Input()
+    {
+        var data=new float[3*Area];
+        using(var image=new Bitmap(257,145))
+        {
+            using(var g=Graphics.FromImage(image))g.Clear(Color.FromArgb(8,129,244));
+            new VisionImage(image).Input(data,true);
+        }
+        Check(Math.Abs(data[0]-(16.0/255-1))<.0001 && Math.Abs(data[Area]-(258.0/255-1))<.0001 &&
+            Math.Abs(data[3*Area-1]-(488.0/255-1))<.0001,"PPHumanSeg RGB planes and normalisation");
+        var neutral=new byte[]{0,0,0,255,255,255};
+        BackgroundGuide.Input(neutral,2,1,data);
+        Check(data[95]<0 && data[96]>0 && data[96]-data[95]<.03,"bilinear transition");
+        using(var image=new Bitmap(1,1))
+        {
+            var mask=new VisionImage(image).Segment(new float[Area*2],0,null);
+            Check(mask.HighSize==384 && Array.TrueForAll(mask.HighRes,v=>v==0),"one-pixel image and empty silhouette");
+        }
+    }
+    static void Contour()
+    {
+        var source=new int[Size*Size];
+        var scores=new float[2*Area];
+        for(int y=0;y<Size;y++)
+        for(int x=0;x<Size;x++)
+        {
+            double d=(x+.5)-Edge(y+.5);
+            // A soft low-resolution transition, with two narrow, isolated
+            // strands on the high-resolution side of the silhouette.
+            bool hair=y>27 && y<350 && (Math.Abs(d+3)<.66 || Math.Abs(d+5)<.51);
+            source[y*Size+x]=d>=0 || hair?unchecked((int)0xff403226):unchecked((int)0xffb5cce5);
+            if((x&1)==0 && (y&1)==0)
+                scores[Area+y/2*192+x/2]=(float)Math.Max(0,Math.Min(1,.5+(x+1-Edge(y+1))/18));
+        }
+        using(var frame=new Bitmap(Size,Size))
+        {
+            Put(frame,source);
+            var view=new VisionImage(frame);
+            var before=new PersonMask(scores,50,null);
+            var after=view.Segment(scores,50,null);
+            Check(after.Side==384 && after.Matte.Length==Size*Size,"guided high-resolution mask");
+            var mixer=new BackdropMixer();
+            mixer.Apply(frame,Backdrop.Remove,before,null,0);
+            var baseline=PixelsOf(frame);
+            Put(frame,source);
+            mixer.Apply(frame,Backdrop.Remove,after,null,0);
+            var refined=PixelsOf(frame);
+            long prior=0,current=0;int total=0;
+            for(int i=0;i<source.Length;i++)
+            {
+                if(Math.Abs(i%Size+.5-Edge(i/Size+.5))>8)continue;
+                int truth=(source[i]&255)<60?255:0;
+                prior+=Math.Abs((int)((uint)baseline[i]>>24)-truth);
+                current+=Math.Abs((int)((uint)refined[i]>>24)-truth);
+                total++;
+            }
+            Console.WriteLine("Contour MAE /255: bilinear {0:F3}, guided {1:F3} ({2} band pixels)",
+                (double)prior/total,(double)current/total,total);
+            Check(current<prior*.65,"colour-guided contour improves soft edge");
+            Check(refined[0]==0 && refined[Size-1]==source[Size-1],"background RGB removed, opaque source intact");
+        }
+    }
+    static void Motion()
+    {
+        var data=new float[2*Area];
+        for(int i=Area;i<data.Length;i++)data[i]=1;
+        var prior=new PersonMask(data,20,null);
+        Array.Clear(data,0,data.Length);
+        var changed=new PersonMask(data,55,prior);
+        Check(changed.Alpha[0]==0,"no trailing foreground when a subject moves away");
+        data[Area]=.48f;
+        var a=new PersonMask(data,80,null);
+        data[Area]=.52f;
+        var b=new PersonMask(data,112,a);
+        var unfiltered=new PersonMask(data,112,null);
+        Check(Math.Abs(b.Alpha[0]-a.Alpha[0])<Math.Abs(unfiltered.Alpha[0]-a.Alpha[0]),"stationary contour jitter");
+        Check(new PersonMask(data,1000,a).Alpha[0]==unfiltered.Alpha[0],"discard old estimates");
+        data[Area]=Single.NaN;
+        Check(new PersonMask(data,114,b).Alpha[0]==0,"invalid foreground rejected");
+    }
+    static void Occlusion(GpuEnhance gpu)
+    {
+        const int width=768,height=432;
+        var scores=new float[Area*2];
+        for(int i=0;i<Area;i++)scores[i+Area]=(i%192<96)?0:1;
+        var mask=new PersonMask(scores,0,null);
+        var data=new int[width*height];
+        for(int y=0;y<height;y++)
+        for(int x=0;x<width;x++)data[y*width+x]=x>=width/2?unchecked((int)0xffff0000):unchecked((int)0xff0000ff);
+        var mixer=new BackdropMixer();
+        using(var image=new Bitmap(width,height))
+        {
+            Put(image,data);
+            if(gpu==null)mixer.Apply(image,Backdrop.Blur,mask,null,100);
+            else gpu.Apply(image,null,0,Backdrop.Blur,mask,null,100);
+            var result=PixelsOf(image);
+            int spill=0;
+            for(int x=width/2-48;x<width/2-2;x++)
+                spill=Math.Max(spill,(result[height/2*width+x]>>16)&255);
+            Console.WriteLine("{0} maximum foreground spill /255: {1}",gpu==null?"CPU":"GPU",spill);
+            Check(spill<=3,"foreground cannot bleed into a blurred blue wall");
+            Check((result[height/2*width+width/2+8]&0xffffff)==0xff0000,"foreground is unchanged");
+            foreach(int side in new[]{384,512,192})
+            {
+                var next=new PersonMask(10);
+                if(side>192) { next.HighSize=side;next.HighRes=new byte[side*side]; }
+                for(int i=0;i<side*side;i++)next.Matte[i]=i%side>=side/2?(byte)255:(byte)0;
+                Put(image,data);
+                if(gpu==null)mixer.Apply(image,Backdrop.Blur,next,null,80);
+                else gpu.Apply(image,null,0,Backdrop.Blur,next,null,80);
+                Check(image.GetPixel(width/2-9,24).R<=3 && image.GetPixel(width/2+10,24).R==255,
+                    "matte transition without changing background mode "+side);
+            }
+        }
+    }
+    sealed class Fake : PortraitEngine.IEvaluator
+    {
+        readonly Func<float[],float[][]> run;
+        readonly Action closed;
+        internal Fake(Func<float[],float[][]> task,Action exit){run=task;closed=exit;}
+        public float[][] Evaluate(float[] data){return run(data);}
+        public void Dispose(){closed();}
+    }
+    static void Fallback()
+    {
+        int failures=0,video=0,hair=0,disposed=0;
+        var fallback=new PersonMask(0);
+        using(var frame=new Bitmap(320,180))
+        using(var engine=new PortraitEngine(x=>Interlocked.Increment(ref failures),delegate(VisionModel model,bool gpu){
+            if(model.InputName=="src")
+            {
+                Interlocked.Increment(ref video);
+                if(gpu)throw new NotSupportedException("no GPU");
+                return new Fake(delegate(float[] data){
+                    if(data[0]<.90 || data[288*512]>.01 || data[2*288*512]>.01)
+                        throw new InvalidDataException("RGB input");
+                    var alpha=new float[model.Lengths[0]];alpha[0]=1;
+                    return new[]{alpha};
+                },()=>Interlocked.Increment(ref disposed));
+            }
+            Interlocked.Increment(ref hair);
+            throw new InvalidOperationException();
+        }))
+        {
+            using(var paint=Graphics.FromImage(frame))paint.Clear(Color.Red);
+            engine.Update(false,true,false,false,0,false,true,true);
+            engine.Submit(frame);
+            Check(SpinWait.SpinUntil(()=>engine.Refine(null)!=null,2500),"RVM fallback to CPU");
+            Check(failures==1 && video==2 && hair==0 && engine.Refine(null).HighRes[0]==255,
+                "GPU selection, RGB layout and no duplicate MODNet pass");
+            engine.Update(false,false,false,false,1);
+            Check(SpinWait.SpinUntil(()=>disposed==1,1200) && engine.Refine(fallback)==fallback,"disabled video session released");
+        }
+        using(var frame=new Bitmap(160,90))
+        using(var engine=new PortraitEngine(null,delegate(VisionModel model,bool hardware){
+            if(model.InputName=="src")throw new FileNotFoundException();
+            return new Fake(input=>new[]{new float[model.Lengths[0]]},delegate{});
+        }))
+        {
+            engine.Update(false,true,false,false,0,false,true);
+            engine.Submit(frame);
+            Check(SpinWait.SpinUntil(()=>engine.Refine(null)!=null,2000),"MODNet fallback when RVM absent");
+            engine.Update(false,false,false,false,0,false,true);
+            engine.Submit(frame);
+            Check(engine.Refine(fallback)==fallback,"default segmenter retained while loading");
+        }
+    }
+    static void Save(string file,float[] input)
+    {
+        var buffer=new byte[input.Length*4];
+        Buffer.BlockCopy(input,0,buffer,0,buffer.Length);
+        using(var stream=File.Open(file,FileMode.CreateNew,FileAccess.Write))stream.Write(buffer,0,buffer.Length);
+    }
+    static float[] Read(string file,int n)
+    {
+        Check(new FileInfo(file).Length==(long)n*4,"reference tensor size "+Path.GetFileName(file));
+        var data=new float[n];
+        Buffer.BlockCopy(File.ReadAllBytes(file),0,data,0,data.Length*4);
+        return data;
+    }
+    static void Actual(string folder,string mode)
+    {
+        var video=PortraitEngine.VideoModel;
+        Check(video.Installed(folder),"verified RVM file");
+        var image=new PortraitImage();
+        var low=new float[Area*3];
+        using(var portrait=new Bitmap(Path.Combine(folder,"portrait.jpg")))
+        {
+            image.Capture(portrait,512);
+            new VisionImage(portrait).Input(low,true);
+        }
+        Size size=image.MatteSize();
+        int n=size.Width*size.Height;
+        var tensor=new float[n*3];
+        image.ColorInput(tensor,size.Width,size.Height,false);
+        Check(Array.TrueForAll(tensor,x=>x>=0 && x<=1),"normalised RVM input");
+        if(mode=="--prepare")
+        {
+            Save(Path.Combine(folder,"rvm.input"),tensor);
+            Save(Path.Combine(folder,"pph.input"),low);
+            Console.WriteLine("RVM input [1,3,{0},{1}]",size.Height,size.Width);
+            return;
+        }
+        bool native=mode=="--winml" || mode=="--winml-gpu";
+        var spec=video.ForFrame(new long[]{1,3,size.Height,size.Width},n);
+        using(var evaluator=native?new PortraitEngine.Evaluator(folder,spec,mode=="--winml-gpu"):null)
+        {
+            float[] first=null;
+            for(int i=0;i<3;i++)
+            {
+                var alpha=native?evaluator.Evaluate(tensor)[0]:Read(Path.Combine(folder,"rvm-"+i+".f32"),n);
+                var result=PortraitInference.Matte(alpha,size.Width,size.Height,40*i,null);
+                Check(Array.Exists(result.HighRes,a=>a>240) && Array.Exists(result.HighRes,a=>a<8) &&
+                    Array.Exists(result.HighRes,a=>a>22 && a<210),"foreground, wall and soft edge");
+                if(first==null)first=(float[])alpha.Clone();
+                else Check(Array.Exists(Difference(alpha,first),x=>x>.001f),"recurrent outputs change");
+            }
+            if(native)
+            {
+                evaluator.Reset();
+                var fresh=evaluator.Evaluate(tensor)[0];
+                Check(Array.TrueForAll(Difference(fresh,first),x=>x<.02f),"reset removes recurrent history");
+            }
+        }
+    }
+    static float[] Difference(float[] a,float[] b)
+    {
+        var result=new float[a.Length];
+        for(int i=0;i<a.Length;i++)result[i]=Math.Abs(a[i]-b[i]);
+        return result;
+    }
+    [MTAThread]
+    public static void Main(string[] args)
+    {
+        Input();Contour();Motion();Occlusion(null);Fallback();
+        if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance())Occlusion(gpu);
+        else if(args.Length==1)Actual(args[0],"");
+        else if(args.Length==2)Actual(args[1],args[0]);
+        Console.WriteLine("Matte: "+checks+" checks passed");
+    }
+}

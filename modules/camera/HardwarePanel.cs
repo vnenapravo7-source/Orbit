@@ -157,7 +157,7 @@ partial class Tool
         hardware.AddRange(controls);
         if(controls.Length==0)
         {
-            page.Controls.Add(MediaStyle.Label("Камера не предоставляет аппаратных настроек. Коррекция в разделе «Видео» по-прежнему доступна.",FieldWidth,106));
+            page.Controls.Add(MediaStyle.Label("Драйвер не передаёт настройки датчика. Программные фильтры выше доступны.",FieldWidth,74));
             return;
         }
         if(hardware.Any(p=>p.SupportsAuto))

@@ -1227,14 +1227,14 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        if let Some(previous) = ["v0.4.2", "v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
+        if let Some(previous) = ["v0.5.0", "v0.4.2", "v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
             .map(|v| packages::root().join(v))
             .into_iter()
             .find(|p| p.is_dir())
         {
             // Earlier pets modules were a local sprite viewer. The original app
             // reads Codex events and requires a fresh, explicit activation.
-            if previous.join("pets.exe").is_file() {
+            if !previous.ends_with("v0.5.0") && previous.join("pets.exe").is_file() {
                 s.db.set("pets", false).map_err(err)?;
             }
             for m in CATALOG {

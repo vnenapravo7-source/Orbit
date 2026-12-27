@@ -117,6 +117,16 @@ sealed class StudioOverlay : Form
                         g.FillRectangle(ink,x+r/2-1,x-r,r/2,2*r);
                     }
                 }
+                else if(Role==3)
+                {
+                    g.FillPolygon(ink,new[]{new Point(x-r-1,x-3),new Point(x-r/2,x-3),new Point(x,x-r-1),
+                        new Point(x,x+r+1),new Point(x-r/2,x+3),new Point(x-r-1,x+3)});
+                    if(!Active)g.DrawArc(pen,x-r+3,x-r,2*r,2*r,-55,110);
+                    else
+                    {
+                        g.DrawLine(pen,x+3,x-3,x+9,x+3);g.DrawLine(pen,x+3,x+3,x+9,x-3);
+                    }
+                }
                 else
                 {
                     MediaStyle.Pill(g,new Rectangle(x-r/2,x-r-2,r,r*2),r/2,ink.Color,ink.Color);
@@ -129,12 +139,12 @@ sealed class StudioOverlay : Form
     }
 
     readonly ToolTip hint=new ToolTip();
-    readonly Key mic,pause,stop;
+    readonly Key mic,speaker,pause,stop;
     readonly Label clock=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
     readonly Label speed=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
     readonly int nominal;
     public readonly MediaView Camera;
-    public StudioOverlay(Point anchor,bool audio,bool video,Action toggle,Action end,Action mute)
+    public StudioOverlay(Point anchor,bool audio,bool video,Action toggle,Action end,Action mute,Action windows=null)
     {
         AutoScaleMode=AutoScaleMode.None;
         FormBorderStyle=FormBorderStyle.None;
@@ -163,6 +173,11 @@ sealed class StudioOverlay : Form
             mic=new Key(0,"Выключить микрофон",mute){Location=new Point(x,12)};
             Controls.Add(mic);
             hint.SetToolTip(mic,mic.AccessibleName);x+=38;
+        }
+        if(windows!=null)
+        {
+            speaker=new Key(3,"Заглушить звук Windows в записи",windows){Location=new Point(x,12)};
+            Controls.Add(speaker);hint.SetToolTip(speaker,speaker.AccessibleName);x+=38;
         }
         pause=new Key(1,"Пауза",toggle){Location=new Point(x,12)};
         stop=new Key(2,"Остановить запись",end){Location=new Point(x+38,12)};
@@ -202,7 +217,7 @@ sealed class StudioOverlay : Form
         ReleaseCapture();
         SendMessage(form.Handle,0x112,(IntPtr)0xF012,IntPtr.Zero);
     }
-    public void SetStats(string elapsed,string frames,bool paused,bool muted,string details)
+    public void SetStats(string elapsed,string frames,bool paused,bool muted,string details,bool silent=false)
     {
         if (elapsed!=clock.Text) clock.Text=elapsed;
         string label=paused?"Пауза":frames;
@@ -214,6 +229,13 @@ sealed class StudioOverlay : Form
             pause.AccessibleName=paused?"Продолжить":"Пауза";
             hint.SetToolTip(pause,pause.AccessibleName);
             pause.Invalidate();
+        }
+        if(speaker!=null && speaker.Active!=silent)
+        {
+            speaker.Active=silent;
+            speaker.AccessibleName=silent?"Вернуть звук Windows в запись":"Заглушить звук Windows в записи";
+            hint.SetToolTip(speaker,speaker.AccessibleName);
+            speaker.Invalidate();
         }
         if(mic!=null && mic.Active!=muted)
         {

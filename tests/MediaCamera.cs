@@ -26,6 +26,9 @@ static class MediaCamera
     static void Geometry()
     {
         Check(VideoInput.RequestedInterval(1000000,166666,1000000,60)==166667,"60 Hz negotiation");
+        Check(VideoInput.CameraName(2,()=>{throw new System.Runtime.InteropServices.COMException();})=="2 · Камера","missing camera metadata");
+        Check(VideoInput.CameraName(3,()=>" USB ")=="3 · USB","unshifted camera index");
+        Check(VideoInput.FormatError(unchecked((int)0x80040217)) && !VideoInput.FormatError(unchecked((int)0x80070005)),"format-only retry");
         Check(VideoInput.RequestedInterval(1000000,333333,1000000,60)==333333,"30 Hz hardware cap");
         Check(VideoInput.RequestedInterval(555555,0,1000000,60)==555555,"missing interval");
         Check(VideoInput.ModeScore(1280,720,166667,60,1080)>VideoInput.ModeScore(1920,1080,333333,60,1080),

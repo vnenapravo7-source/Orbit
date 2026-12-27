@@ -24,6 +24,8 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("capture.F", "Снимок · все мониторы", (3, 70)),
     ("camera.F9", "Камера · чёрный кадр", (0, 120)),
     ("studio.F10", "Студия · начать или остановить", (0, 121)),
+    ("studio.F8", "Студия · пауза или продолжение", (0, 0)),
+    ("studio.Z", "Студия · маркер приближения", (3, 90)),
     ("clicker.F6", "Автокликер · левая кнопка", (0, 117)),
     ("clicker.F7", "Автокликер · правая кнопка", (0, 118)),
     ("clicker.F8", "Автокликер · стоп", (0, 119)),
@@ -226,6 +228,11 @@ mod tests {
         assert!(validate(&db, 0, (0, 0)).is_ok());
         assert!(validate(&db, DEFAULTS.len() - 1, (0, 0)).is_err());
         assert_eq!(env(&db, "capture"), "S=3,83;W=3,87;M=3,77;F=3,70");
+        assert_eq!(env(&db, "studio"), "F10=0,121;F8=0,0;Z=3,90");
+        let pause = DEFAULTS.iter().position(|v| v.0 == "studio.F8").unwrap();
+        assert!(validate(&db, pause, (0, 119)).is_err());
+        assert!(validate(&db, pause, (3, 90)).is_err());
+        assert!(validate(&db, pause, (0, 116)).is_ok());
         assert_eq!(label((3, 65)), "Ctrl + Alt + A");
     }
 }

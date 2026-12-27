@@ -1,14 +1,15 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-// Video is decoded and encoded locally over bounded pipes. Only one decoded
-// frame and one result are in flight. A slow neural net cannot drop frames.
+// Decode and encode through bounded pipes. Temporal filters, if requested,
+// retain a fixed window only. A slow neural net cannot drop frames.
 sealed partial class Conversion
 {
     internal sealed class MovieSize
@@ -124,8 +125,20 @@ sealed partial class Conversion
         }
         finally{frame.UnlockBits(bitmap);}
     }
+    static IEnumerable<Bitmap> Decode(CodecPipe reader,Bitmap frame,CancellationToken cancel)
+    {
+        var buffer=new byte[checked(frame.Width*frame.Height*4)];
+        int n;
+        while((n=reader.Read(buffer,buffer.Length))>0)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if(n!=buffer.Length)throw new EndOfStreamException("Неполный кадр в записи.");
+            CopyPixels(frame,buffer,true);
+            yield return frame;
+        }
+    }
     internal int ProcessMovie(string source,string target,Size requested,Func<Bitmap,Bitmap> transform,
-        CancellationToken stop,Action<int> onFrame)
+        CancellationToken stop,Action<int> onFrame,Func<IEnumerable<Bitmap>,IEnumerable<Bitmap>> series=null)
     {
         string input="-threads 3 -protocol_whitelist file,pipe -i "+Quoted(source);
         string view=input+" -map 0:v:0 -vf pad=ceil(iw/2)*2:ceil(ih/2)*2 ";
@@ -144,19 +157,17 @@ sealed partial class Conversion
             using(var reader=new CodecPipe(program.Name,decode,false,stop))
             using(var frame=new Bitmap(width,height,PixelFormat.Format32bppArgb))
             {
-                var buf=new byte[width*height*4];
                 var output=new byte[0];
-                int frames=0,n;
+                int frames=0;
                 CodecPipe writer=null;
                 try
                 {
-                    while((n=reader.Read(buf,buf.Length))>0)
+                    var sequence=Decode(reader,frame,stop);
+                    foreach(var next in series==null?sequence:series(sequence))
                     {
                         stop.ThrowIfCancellationRequested();
-                        if(n!=buf.Length)throw new EndOfStreamException("Неполный кадр в записи.");
-                        CopyPixels(frame,buf,true);
                         onFrame(frames+1);
-                        using(var picture=transform(frame))
+                        using(var picture=transform(next))
                         {
                             if(writer==null)
                             {

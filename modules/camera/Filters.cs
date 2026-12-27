@@ -221,7 +221,7 @@ sealed class CpuEnhance
 enum Backdrop { Off, Remove, Blur, Picture }
 sealed class BackdropMixer
 {
-    int[] scene,small,work;
+    int[] scene,small;
     int width,height,side;
     string cached;
     int[] dx,dy;
@@ -267,18 +267,18 @@ sealed class BackdropMixer
     void Size(int w,int h,int matteSide)
     {
         if(w==width && h==height && side==matteSide)return;
+        if(w!=width || h!=height){cached=null;scene=null;}
         width=w;height=h;side=matteSide;
         dx=new int[w];dy=new int[h];
         for(int i=0;i<w;i++) dx[i]=Math.Max(0,Math.Min((side-1)*256,(int)(((long)i*2+1)*side*128/w)-128));
         for(int j=0;j<h;j++) dy[j]=Math.Max(0,Math.Min((side-1)*256,(int)(((long)j*2+1)*side*128/h)-128));
-        rows=new byte[w*side]; mask=null; cached=null; scene=null;
+        rows=new byte[w*side]; mask=null;
     }
     void Upsample(PersonMask next)
     {
         if (next==mask) return;
         byte[] source=next.Matte;
-        for(int y=0;y<side;y++)
-        {
+        Parallel.For(0,side,Pixels.Options,y=>{
             int offset=y*side;
             for(int x=0;x<width;x++)
             {
@@ -286,7 +286,7 @@ sealed class BackdropMixer
                 int a=source[offset+i],b=source[offset+Math.Min(side-1,i+1)];
                 rows[y*width+x]=(byte)(a+(((b-a)*t+128)>>8));
             }
-        }
+        });
         mask=next;
     }
     void Picture(string path)
@@ -304,47 +304,91 @@ sealed class BackdropMixer
             finally { photo.UnlockBits(bits); }
         }
     }
-    static void BlurLine(int[] source,int[] target,int start,int stride,int length,int radius)
+    struct Weighted
     {
-        int r=0,g=0,b=0,size=radius*2+1;
-        for (int i=-radius;i<length+radius;i++)
+        internal int B,G,R,W;
+        internal void Pixel(int pixel,int alpha)
         {
-            int p=source[start+Math.Min(length-1,Math.Max(0,i))*stride];
-            b+=p&255;g+=(p>>8)&255;r+=(p>>16)&255;
-            if (i<radius) continue;
-            target[start+(i-radius)*stride]=b/size | (g/size)<<8 | (r/size)<<16;
-            int leave=source[start+Math.Max(0,i-2*radius)*stride];
-            b-=leave&255;g-=(leave>>8)&255;r-=(leave>>16)&255;
+            // Foreground colour has zero weight. De-emphasise uncertain
+            // silhouette samples before spreading the background colour.
+            int weight=(255-alpha)*(255-alpha)>>8;
+            B+=(pixel&255)*weight;G+=((pixel>>8)&255)*weight;R+=((pixel>>16)&255)*weight;W+=weight;
+        }
+        internal int Color()
+        {
+            return W<1?0:Math.Min(255,(B+W/2)/W)|(Math.Min(255,(G+W/2)/W)<<8)|(Math.Min(255,(R+W/2)/W)<<16);
         }
     }
-    int sw,sh;
-    // A reduced, separable box blur and a second pass approximate a large
-    // Gaussian without per-pixel GDI+ effects or additional full-size frames.
+    static void BlurLine(Weighted[] source,Weighted[] target,int start,int stride,int length,int radius)
+    {
+        int r=0,g=0,b=0,w=0,size=radius*2+1;
+        for(int i=-radius;i<length+radius;i++)
+        {
+            int p=start+Math.Min(length-1,Math.Max(0,i))*stride;
+            b+=source[p].B;g+=source[p].G;r+=source[p].R;w+=source[p].W;
+            if(i<radius)continue;
+            int dest=start+(i-radius)*stride;
+            target[dest].B=b/size;target[dest].G=g/size;target[dest].R=r/size;
+            target[dest].W=(w+size/2)/size;
+            int leave=start+Math.Max(0,i-2*radius)*stride;
+            b-=source[leave].B;g-=source[leave].G;r-=source[leave].R;w-=source[leave].W;
+        }
+    }
+    Weighted[] reduced,work;
+    int[] blurred;
+    int sw,sh,step;
+    // Separable, background-only convolution at reduced resolution. Expand
+    // horizontal rows once, leaving a single vertical blend per output pixel.
     unsafe void Blur(BitmapData data,int amount)
     {
-        sw=(width+7)/8; sh=(height+7)/8;
-        if (small==null || sw*sh!=small.Length)
+        int longSide=Math.Max(width,height);
+        step=longSide>2560?16:longSide>960?8:4;
+        sw=(width+step-1)/step; sh=(height+step-1)/step;
+        if(small==null || sw*sh!=small.Length)
         {
-            small=new int[sw*sh]; work=new int[sw*sh];
+            small=new int[sw*sh];
+            reduced=new Weighted[sw*sh];work=new Weighted[sw*sh];
         }
-        int radius=Math.Max(1,Math.Min(20,amount*sh/1150));
-        for (int y=0;y<sh;y++)
-        {
-            int* line=(int*)((byte*)data.Scan0+Math.Min(height-1,y*8+4)*data.Stride);
-            for (int x=0;x<sw;x++) small[y*sw+x]=line[Math.Min(width-1,x*8+4)];
-        }
+        if(blurred==null || blurred.Length!=width*sh)blurred=new int[width*sh];
+        int radius=Math.Max(1,Math.Min(24,amount*sh/1550));
+        Parallel.For(0,sh,Pixels.Options,y=>{
+            int row=y*sw;
+            int a=Math.Min(height-1,y*step+step/4),b=Math.Min(height-1,y*step+3*step/4);
+            int* top=(int*)((byte*)data.Scan0+a*data.Stride);
+            int* bottom=(int*)((byte*)data.Scan0+b*data.Stride);
+            int lo=((dy[a]+128)>>8)*width,hi=((dy[b]+128)>>8)*width;
+            for(int x=0;x<sw;x++)
+            {
+                int left=Math.Min(width-1,x*step+step/4),right=Math.Min(width-1,x*step+3*step/4);
+                var sum=new Weighted();
+                sum.Pixel(top[left],rows[lo+left]);sum.Pixel(top[right],rows[lo+right]);
+                sum.Pixel(bottom[left],rows[hi+left]);sum.Pixel(bottom[right],rows[hi+right]);
+                reduced[row+x]=sum;
+            }
+        });
         for(int pass=0;pass<2;pass++)
         {
-            for(int y=0;y<sh;y++) BlurLine(small,work,y*sw,1,sw,radius);
-            for(int x=0;x<sw;x++) BlurLine(work,small,x,sw,sh,radius);
+            Parallel.For(0,sh,Pixels.Options,y=>BlurLine(reduced,work,y*sw,1,sw,radius));
+            Parallel.For(0,sw,Pixels.Options,x=>BlurLine(work,reduced,x,sw,sh,radius));
         }
+        Parallel.For(0,sh,Pixels.Options,y=>{
+            int row=y*sw;
+            for(int x=0;x<sw;x++)small[row+x]=reduced[row+x].Color();
+            int half=step/2;
+            for(int x=0,dst=y*width;x<width;x++,dst++)
+            {
+                int pos=Math.Max(0,x-half),left=pos/step,right=Math.Min(sw-1,left+1);
+                int u=(pos&(step-1))*(256/step);
+                blurred[dst]=Blend(small[row+left],small[row+right],u);
+            }
+        });
     }
     static int Blend(int a,int b,int t)
     {
         if (t==0) return a;
         if (t>=255) return b;
-        int rb=unchecked((((a&0xff00ff)*(256-t)+(b&0xff00ff)*t)>>8)&0xff00ff);
-        int g=(((a&0xff00)*(256-t)+(b&0xff00)*t)>>8)&0xff00;
+        int rb=unchecked((((a&0xff00ff)*(256-t)+(b&0xff00ff)*t+0x800080)>>8)&0xff00ff);
+        int g=(((a&0xff00)*(256-t)+(b&0xff00)*t+0x8000)>>8)&0xff00;
         return rb|g;
     }
     public unsafe void Apply(Bitmap frame,Backdrop mode,PersonMask person,string picture,int amount)
@@ -364,9 +408,14 @@ sealed class BackdropMixer
             Parallel.For(0,height,Pixels.Options,y=>{
                 int* line=(int*)((byte*)bits.Scan0+y*bits.Stride);
                 int i=dy[y]>>8,t=dy[y]&255,lo=i*width,hi=Math.Min(side-1,i+1)*width;
-                int top=Math.Max(0,y-4)>>3;
-                int bottom=Math.Min(sh-1,top+1);
-                int v=(Math.Max(0,y-4)&7)<<5;
+                int top=0,bottom=0,v=0;
+                if(mode==Backdrop.Blur)
+                {
+                    int pos=Math.Max(0,y-step/2),row=pos/step;
+                    top=row*width;
+                    bottom=Math.Min(sh-1,row+1)*width;
+                    v=(pos&(step-1))*(256/step);
+                }
                 for(int x=0;x<width;x++)
                 {
                     int a=rows[lo+x]+(((rows[hi+x]-rows[lo+x])*t+128)>>8);
@@ -377,16 +426,7 @@ sealed class BackdropMixer
                         line[x]=a==0 ? 0 : (line[x]&0xffffff) | a<<24;
                         continue;
                     }
-                    int bg;
-                    if (mode==Backdrop.Picture) bg=scene[y*width+x];
-                    else
-                    {
-                        int col=Math.Max(0,x-4),left=col>>3,right=Math.Min(sw-1,left+1);
-                        int u=(col&7)<<5;
-                        int upper=Blend(small[top*sw+left],small[top*sw+right],u);
-                        int lower=Blend(small[bottom*sw+left],small[bottom*sw+right],u);
-                        bg=Blend(upper,lower,v);
-                    }
+                    int bg=mode==Backdrop.Picture?scene[y*width+x]:Blend(blurred[top+x],blurred[bottom+x],v);
                     line[x]=unchecked((int)0xff000000)|Blend(bg,line[x],a);
                 }
             });

@@ -105,7 +105,9 @@ static class ResolutionTests
         Test(SuperResolution.Allow(options,1100,1500,false),"priority overrides preset and budget");
         var mask=CameraAssets.Toggle(Effect.Night|Effect.Detail|Effect.Real,Effect.Swin,true);
         Test(mask==(Effect.Night|Effect.Detail|Effect.Swin) && CameraAssets.Toggle(mask,Effect.Night,false)==(Effect.Detail|Effect.Swin),"independent switches");
-        Test(CameraTable.Features.Select(f=>f.Flag).Distinct().Count()==22,"22 effects");
+        Test(CameraTable.Features.Select(f=>f.Flag).Distinct().Count()==34,"34 selectable entries");
+        var exclusive=CameraAssets.Toggle(Effect.Upscale|Effect.EspcnFast|Effect.Motion,Effect.NvidiaSuper,true);
+        Test(exclusive==(Effect.NvidiaSuper|Effect.Motion),"only one live scaler runs");
         foreach(var f in CameraTable.Features)
         {
             Test(CameraAssets.Has(CameraAssets.Saved|CameraAssets.BuiltIn,f.Flag),"persisted");
@@ -240,10 +242,11 @@ partial class Tool
                 ui.table.Size=ui.table.MinimumSize;
                 Application.DoEvents();
                 var body=ui.table.Controls.OfType<MediaPage>().Single().Body;
-                ResolutionTests.Test(body.Controls.Count==22 && body.Controls[21].Bottom<=body.Height,"last effect reachable");
+                int last=CameraTable.Features.Length-1;
+                ResolutionTests.Test(body.Controls.Count==last+1 && body.Controls[last].Bottom<=body.Height,"last effect reachable");
                 ui.table.Size=new Size(880,674);
                 Application.DoEvents();
-                ResolutionTests.Test(body.Controls[21].Bottom<=body.Height,"restore table bounds");
+                ResolutionTests.Test(body.Controls[last].Bottom<=body.Height,"restore table bounds");
             }
             if(review)
             {

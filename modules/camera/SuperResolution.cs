@@ -10,6 +10,7 @@ sealed partial class CameraOptions
     internal Effect Features;
     internal bool LightPerson,PrioritizeQuality;
     internal int TargetHeight,Strength,Lens;
+    internal int DvdNoise=18,NvidiaCleanMode=1,NvidiaSuperMode=1,NvidiaSharp=55;
     internal string ModelFolder;
     internal QualityReport Report;
 }
@@ -19,13 +20,15 @@ sealed class QualityReport
 }
 sealed class FrameQuality
 {
-    internal Effect Failed,Paused,Waiting;
+    internal Effect Failed,Paused,Waiting,Applied,Cpu,Standby;
+    internal Dictionary<Effect,int> Changes;
+    internal int CorrectionChange=-1;
     internal string Note;
     internal int Width,Height;
     internal double Ms;
     internal RectangleF Face;
 }
-sealed class SuperResolution:IDisposable
+sealed partial class SuperResolution:IDisposable
 {
     readonly Action<string> message;
     readonly Dictionary<Effect,ResolutionKernel> active=new Dictionary<Effect,ResolutionKernel>();
@@ -39,6 +42,7 @@ sealed class SuperResolution:IDisposable
     CameraOptions current;
     bool refresh;
     int count;
+    int lastBaseChange=-1;
     string note;
     internal Func<bool> Abort{get;set;}
     internal SuperResolution(Action<string> message)
@@ -60,13 +64,20 @@ sealed class SuperResolution:IDisposable
         if(current!=options)
         {
             if(current==null || current.Revision!=options.Revision ||
-                options.Hardware!=current.Hardware || options.TargetHeight!=current.TargetHeight)
+                options.Hardware!=current.Hardware || options.TargetHeight!=current.TargetHeight ||
+                options.Features!=current.Features || options.PrioritizeQuality!=current.PrioritizeQuality)
                 Reset();
             else
                 foreach(var id in active.Keys.Where(id=>!Has(options.Features,id)).ToArray())Drop(id);
             current=options;
         }
         sample=new FrameQuality();
+        measure=ticker.ElapsedMilliseconds>=nextProbe;
+        if(measure)
+        {
+            changes=new Dictionary<Effect,int>();
+            nextProbe=ticker.ElapsedMilliseconds+650;
+        }
         count++;
         refresh=count%160==0;
     }
@@ -77,16 +88,34 @@ sealed class SuperResolution:IDisposable
         if(options.CompareOriginal || options.Hidden)return fallback;
         bool face=Has(mask,Effect.Framing),hair=Has(mask,Effect.Hair) && (options.LightPerson||options.Background!=Backdrop.Off);
         bool depth=Has(mask,Effect.Depth) && options.Background==Backdrop.Off;
-        bool detect=Has(mask,Effect.RestoreFace);
-        if(!face && !hair && !depth && !detect)
+        bool videoMatte=Has(mask,Effect.VideoMatte) && (options.LightPerson||options.Background!=Backdrop.Off);
+        bool detect=Has(mask,Effect.RestoreFace|CameraAssets.Retouch|Effect.Relight);
+        if(!face && !hair && !depth && !detect && !videoMatte)
         {
             if(portrait!=null){portrait.Dispose();portrait=null;}
             return fallback;
         }
         if(portrait==null)portrait=new PortraitEngine(options.ModelFolder,message);
-        portrait.Update(face,hair,depth,options.Hardware,options.PrioritizeQuality?0:options.QualityTier,detect);
+        portrait.Update(face,hair,depth,options.Hardware,options.PrioritizeQuality?0:options.QualityTier,detect,
+            videoMatte,options.VisionGpu);
         portrait.Submit(frame);
-        return hair?portrait.Refine(fallback):fallback;
+        int failures,cpu;
+        portrait.GetState(out failures,out cpu);
+        if(PortraitEngine.DetectorFlag(failures))sample.Failed|=mask&(Effect.Framing|CameraAssets.Retouch);
+        if(PortraitEngine.HairFlag(failures))sample.Failed|=mask&Effect.Hair;
+        if(PortraitEngine.VideoFlag(failures))sample.Failed|=mask&Effect.VideoMatte;
+        if(PortraitEngine.DepthFlag(failures))sample.Failed|=mask&Effect.Depth;
+        if(PortraitEngine.DetectorFlag(cpu))sample.Cpu|=mask&Effect.Framing;
+        if(PortraitEngine.HairFlag(cpu))sample.Cpu|=mask&Effect.Hair;
+        if(PortraitEngine.VideoFlag(cpu))sample.Cpu|=mask&Effect.VideoMatte;
+        if(PortraitEngine.DepthFlag(cpu))sample.Cpu|=mask&Effect.Depth;
+        if(!hair && !videoMatte)return fallback;
+        var better=portrait.Refine(fallback);
+        Effect refine=videoMatte?Effect.VideoMatte:Effect.Hair;
+        if(better==null || better==fallback)sample.Waiting|=refine;
+        else sample.Applied|=portrait.VideoMask?Effect.VideoMatte:Effect.Hair;
+        if(hair && videoMatte && !Has(sample.Applied,Effect.Hair))sample.Standby|=Effect.Hair;
+        return better;
     }
     void Drop(Effect id)
     {
@@ -102,26 +131,23 @@ sealed class SuperResolution:IDisposable
             Drop(id);
             active[id]=kernel=new ResolutionKernel(id,k,image.Width,image.Height,current.ModelFolder,hardware);
         }
-        var result=kernel.Apply(image,current.Strength,Abort);
+        var result=kernel.Apply(image,current.Strength,OverBudget);
         FrameOps.Replace(ref image,result);
     }
     void Fail(Effect flag,Exception error)
     {
-        Drop(flag);failure.Add(flag);sample.Failed|=flag;
+        Drop(flag);DropExtra(flag);failure.Add(flag);sample.Failed|=flag;
         note="Ошибка модели. "+error.GetBaseException().Message;
         message(note);
     }
     void Run(Effect id,ref Bitmap image,int k)
     {
         if(!Has(current.Features,id))return;
-        if(failure.Contains(id)){sample.Failed|=id;return;}
+        if(current.Strength==0){sample.Waiting|=id;return;}
+        if(!CanStart(id))return;
         double cost;
         average.TryGetValue(id,out cost);
-        if(!Allow(current,cost,stopwatch.Elapsed.TotalMilliseconds,refresh))
-        {
-            sample.Paused|=id;
-            return;
-        }
+        var before=measure?FrameProbe.Read(image):null;
         var t=Stopwatch.StartNew();
         bool useGpu=current.Hardware && !cpuFallback.Contains(id);
         bool warm=active.ContainsKey(id);
@@ -137,10 +163,13 @@ sealed class SuperResolution:IDisposable
                 note="Для части моделей используется CPU.";
                 message(note);
             }
+            if(!useGpu || cpuFallback.Contains(id))sample.Cpu|=id;
+            Track(id,before,image);
+            probeWarm.Remove(id);
             // Do not permanently classify model-load time as frame time.
             if(warm || cost>0)average[id]=cost==0?t.Elapsed.TotalMilliseconds:cost*.7+t.Elapsed.TotalMilliseconds*.3;
         }
-        catch(OperationCanceledException){throw;}
+        catch(OperationCanceledException){TimedOut(id,warm);}
         catch(Exception ex){Fail(id,ex);}
     }
     internal void Process(ref Bitmap frame,CameraOptions options)
@@ -151,15 +180,26 @@ sealed class SuperResolution:IDisposable
         stopwatch.Restart();
         try
         {
+            FastDvd(ref frame);
+            TreatPortrait(frame);
             if(Has(features,Effect.PortraitLight))
             {
-                if(options.Mask!=null)FrameOps.PortraitLight(frame,options.Mask,options.Strength);
+                if(options.Mask!=null)
+                {
+                    var previous=measure?FrameProbe.Read(frame):null;
+                    FrameOps.PortraitLight(frame,options.Mask,options.Strength);
+                    Track(Effect.PortraitLight,previous,frame);
+                }
                 else sample.Waiting|=Effect.PortraitLight;
             }
             if(portrait!=null)
             {
+                var previous=measure?FrameProbe.Read(frame):null;
                 portrait.Apply(ref frame);
                 sample.Face=portrait.OutputFace;
+                if(Has(features,Effect.Framing) && sample.Face.IsEmpty)sample.Waiting|=Effect.Framing;
+                if(Has(features,Effect.Depth) && !portrait.UsedDepth)sample.Waiting|=Effect.Depth;
+                Track(features&(Effect.Framing|Effect.Depth)&~sample.Waiting,previous,frame);
             }
             bool geometry=Has(features,Effect.Stabilize|Effect.Lens),multi=Has(features,Effect.MultiFrame);
             if(!options.PrioritizeQuality && options.QualityTier>=2)
@@ -169,7 +209,12 @@ sealed class SuperResolution:IDisposable
             }
             bool steady=geometry && Has(features,Effect.Stabilize);
             if(multi||steady)motion.Measure(frame);else motion.Dispose();
-            if(geometry)motion.Warp(ref frame,steady,Has(features,Effect.Lens)?options.Lens:0);
+            if(geometry)
+            {
+                var previous=measure?FrameProbe.Read(frame):null;
+                motion.Warp(ref frame,steady,Has(features,Effect.Lens)?options.Lens:0);
+                Track(features&(Effect.Stabilize|Effect.Lens),previous,frame);
+            }
 
             Run(Effect.Noise,ref frame,2);
             Run(Effect.Deblock,ref frame,2);
@@ -177,6 +222,7 @@ sealed class SuperResolution:IDisposable
             Run(Effect.Motion,ref frame,2);
             Run(Effect.Detail,ref frame,2);
             var target=FrameOps.Fit(frame.Size,options.TargetHeight);
+            ScaleLive(ref frame,target);
             if(Has(features,Effect.Upscale))
             {
                 int k=CameraAssets.Factor(Effect.Upscale,frame.Height,target.Height);
@@ -195,7 +241,12 @@ sealed class SuperResolution:IDisposable
                 FrameOps.Replace(ref frame,FrameOps.Scale(frame,target,options.PrioritizeQuality));
             if(multi)
             {
-                if(Allow(options,0,stopwatch.Elapsed.TotalMilliseconds,false))motion.Fuse(frame,options.Strength,steady);
+                if(Allow(options,0,stopwatch.Elapsed.TotalMilliseconds,false))
+                {
+                    var previous=measure?FrameProbe.Read(frame):null;
+                    motion.Fuse(frame,options.Strength,steady);
+                    Track(Effect.MultiFrame,previous,frame);
+                }
                 else sample.Paused|=Effect.MultiFrame;
             }
             if(options.Background==Backdrop.Remove && (features!=0 || options.TargetHeight!=0))
@@ -203,6 +254,9 @@ sealed class SuperResolution:IDisposable
             sample.Width=frame.Width;sample.Height=frame.Height;
             sample.Ms=stopwatch.Elapsed.TotalMilliseconds;
             sample.Note=note;
+            if(sample.CorrectionChange>=0)lastBaseChange=sample.CorrectionChange;
+            else sample.CorrectionChange=lastBaseChange;
+            sample.Changes=changes;
             if(options.Report!=null)options.Report.Current=sample;
         }
         catch(OperationCanceledException){Reset();}
@@ -210,12 +264,14 @@ sealed class SuperResolution:IDisposable
     }
     internal void Reset()
     {
+        FreeScale();
+        ReleasePortrait();
         motion.Dispose();
         if(portrait!=null){portrait.Dispose();portrait=null;}
         foreach(var kernel in active.Values)kernel.Dispose();
         active.Clear();average.Clear();cpuFallback.Clear();failure.Clear();
         if(current!=null && current.Report!=null)current.Report.Current=null;
-        current=null;sample=null;note=null;count=0;
+        current=null;sample=null;note=null;count=0;lastBaseChange=-1;
     }
     public void Dispose(){Reset();}
 }

@@ -13,7 +13,7 @@ sealed partial class CameraOptions
     public FrameMailbox Display;
     public VirtualFrames Output;
     public StudioLink Studio;
-    public bool AutoBackend,CompareOriginal;
+    public bool AutoBackend,CompareOriginal,CompareSplit;
     // Accessed only by the processing worker for the current frame.
     public PersonMask Mask;
     public int QualityTier;
@@ -26,8 +26,8 @@ sealed class CameraPipeline : IDisposable
 {
     readonly AutoResetEvent ready=new AutoResetEvent(false);
     readonly Action<string> message,failed;
-    readonly Action covered;
-    readonly Action<Pose> gesture;
+    readonly Action<GestureInfo> showGesture;
+    readonly GestureStream gestures;
     readonly string folder;
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly Thread worker;
@@ -57,9 +57,11 @@ sealed class CameraPipeline : IDisposable
     }
     public int CountFrames() { return Interlocked.Exchange(ref captureFrames,0); }
     public CameraPipeline(int device,int fps,int resolution,string modelDirectory,
-                          Action<string> notice,Action<string> error,Action onCover,Action<Pose> onGesture,string identity=null,bool qualityFirst=false)
+                          Action<string> notice,Action<string> error,Action onCover,Action<Pose> onGesture,
+                          string identity=null,bool qualityFirst=false,Action<GestureInfo> progress=null)
     {
-        message=notice;failed=error;covered=onCover;gesture=onGesture;
+        message=notice;failed=error;showGesture=progress;
+        gestures=new GestureStream(onGesture,onCover,progress);
         folder=modelDirectory;
         try
         {
@@ -86,9 +88,20 @@ sealed class CameraPipeline : IDisposable
         options=settings;
         ready.Set();
     }
+    internal bool AcceptGesture(Pose pose)
+    {
+        var current=options;
+        return !stopping && current!=null && gestures.Accept(pose,current.Gestures,current.Hidden,
+                                                            current.Cover,clock.ElapsedMilliseconds);
+    }
+    bool Listening(string device)
+    {
+        var current=options;
+        return !stopping && current!=null && current.Clap && current.ClapDevice==device;
+    }
     void Run()
     {
-        VisionWorker vision=null;
+        VisionWorker vision=null,hands=null;
         GpuEnhance gpu=null;
         CpuEnhance cpu=null;
         BackdropMixer mixer=null;
@@ -99,7 +112,7 @@ sealed class CameraPipeline : IDisposable
         long noMask=-1;
         bool warned=false;
         var cover=new CoverGesture();
-        long lastFrame=clock.ElapsedMilliseconds,lastCover=-1000;
+        long lastFrame=clock.ElapsedMilliseconds,nextIdle=0,nextCover=0;
         bool gpuFailed=false;
         try
         {
@@ -113,8 +126,24 @@ sealed class CameraPipeline : IDisposable
                 if (previous!=current)
                 {
                     if(current.Hidden || current.CompareOriginal)resolution.Reset();
-                    if (clap!=null && !current.Clap) { clap.Dispose(); clap=null; }
-                    if (current.Clap && clap==null) clap=new ClapListener(message);
+                    gestures.Configure(current.Gestures,current.Hidden,current.Cover,clock.ElapsedMilliseconds);
+                    if(clap!=null && (!current.Clap || previous.ClapDevice!=current.ClapDevice))
+                    {
+                        clap.Dispose();clap=null;
+                    }
+                    if(current.Clap && clap==null)
+                    {
+                        string device=current.ClapDevice;
+                        clap=new ClapListener(device,message,showGesture,()=>Listening(device));
+                    }
+                    // The hand model keeps running across privacy toggles. Its
+                    // workload and failures are independent of segmentation.
+                    if(hands!=null && (!current.Hands || previous.VisionGpu!=current.VisionGpu))
+                    {
+                        hands.Dispose();hands=null;
+                    }
+                    if(current.Hands && hands==null)
+                        hands=new VisionWorker(folder,false,current.VisionGpu,message,gestures,clock);
                     if (previous==null || current.Cover!=previous.Cover) cover.Reset();
                     if(previous==null || current.Hardware!=previous.Hardware ||
                         current.VisionGpu!=previous.VisionGpu || current.Hidden ||
@@ -142,8 +171,8 @@ sealed class CameraPipeline : IDisposable
                         if (vision!=null) { vision.Dispose(); vision=null; }
                         bool background=current.Background!=Backdrop.Off;
                         bool person=background || current.LightPerson;
-                        if (!current.Hidden && (person || current.Hands))
-                            vision=new VisionWorker(folder,person,current.Hands,current.VisionGpu,gesture,message);
+                        if (!current.Hidden && person)
+                            vision=new VisionWorker(folder,true,current.VisionGpu,message);
                         noMask=-1;warned=false;
                         mixer=background ? new BackdropMixer() : null;
                     }
@@ -151,9 +180,10 @@ sealed class CameraPipeline : IDisposable
                 }
                 bool output=current.Output!=null && current.Output.NeedsFrame ||
                             current.Studio!=null && current.Studio.NeedsFrame;
-                // With a hidden window and no downstream demand, keep the
-                // device alive but don't convert, infer or redraw idle video.
-                if(!current.Cover && (current.Hidden || !current.Preview && !current.Hands && !output) &&
+                // A black output only needs the enabled local gesture inputs.
+                // Discard unused samples without allocating a full-size bitmap.
+                bool idle=current.Hidden || !current.Preview && !output;
+                if(idle && (!current.Cover && hands==null || clock.ElapsedMilliseconds<nextIdle) &&
                    Input.DiscardFrame())
                 {
                     lastFrame=clock.ElapsedMilliseconds;
@@ -161,6 +191,7 @@ sealed class CameraPipeline : IDisposable
                 }
                 long started=clock.ElapsedTicks;
                 Bitmap frame=Input.Frame(current.Flip,current.Turns,current.Zoom);
+                Bitmap before=null;
                 if (frame==null)
                 {
                     if (clock.ElapsedMilliseconds-lastFrame>5000)
@@ -170,13 +201,18 @@ sealed class CameraPipeline : IDisposable
                 try
                 {
                     long now=lastFrame=clock.ElapsedMilliseconds;
-                    if (current.Cover && now-lastCover>=550 && cover.Covered(frame))
+                    if(idle)nextIdle=now+28;
+                    if(current.Cover && now>=nextCover)
                     {
-                        lastCover=now;
-                        covered();
-                        continue;
+                        nextCover=now+46;
+                        double progress,confidence;
+                        bool fired=cover.Covered(frame,now,out progress,out confidence);
+                        gestures.Lens(fired,progress,confidence,now);
+                        if(fired)continue;
                     }
-                    if (current.Hidden) continue;
+                    if(hands!=null)hands.Submit(frame,now);
+                    // Never pass a private source frame to a regular output.
+                    if(current.Hidden)continue;
                     if (vision!=null) vision.Submit(frame,now,current.PrioritizeQuality);
                     if(!current.Preview && !output)continue;
                     current.QualityTier=level=current.PrioritizeQuality?0:budget.Tier;
@@ -197,11 +233,20 @@ sealed class CameraPipeline : IDisposable
                     // Never show an unfiltered frame while the selected model loads
                     // or if Windows ML fails or its result has expired.
                     if (current.Background!=Backdrop.Off && mask==null) continue;
+                    // This copy belongs only to the local split preview. Apply
+                    // the very same privacy mask before it leaves this thread.
+                    if(current.Preview && current.CompareSplit)
+                    {
+                        before=(Bitmap)frame.Clone();
+                        if(current.Background!=Backdrop.Off)
+                            mixer.Apply(before,current.Background,mask,current.Image,current.Blur);
+                    }
                     var adjust=current.Correction;
                     FrameTone tone=adjust==null?new FrameTone():light.Analyze(frame,now,adjust,level);
                     bool adaptive=current.AutoBackend && !current.PrioritizeQuality && adjust!=null &&
                         !gpuFailed && current.Background==Backdrop.Off;
                     bool cpuFirst=adjust!=null && (!current.Hardware || adaptive && backend.Cpu);
+                    byte[] baseBefore=adjust!=null?resolution.BaseProbe(frame):null;
                     long filterStart=clock.ElapsedTicks;
                     if(cpuFirst)
                     {
@@ -240,6 +285,7 @@ sealed class CameraPipeline : IDisposable
                         }
                     }
                     cpuActive=cpuFirst || gpuFailed;
+                    if(adjust!=null)resolution.RecordBase(baseBefore,frame,cpuActive);
                     if(mixer!=null && (!gpuBackground || gpuFailed))
                         mixer.Apply(frame,current.Background,mask,current.Image,current.Blur);
                     if (!stopping && current==options)
@@ -260,12 +306,12 @@ sealed class CameraPipeline : IDisposable
                         budget.Observe(ms,current.PrioritizeQuality);
                         if(current.Preview)
                         {
-                            current.Display.Offer(frame);
-                            frame=null;
+                            current.Display.Offer(frame,before);
+                            frame=null;before=null;
                         }
                     }
                 }
-                finally { if (frame!=null) frame.Dispose(); }
+                finally { if (frame!=null) frame.Dispose();if(before!=null)before.Dispose(); }
             }
         }
         catch(Exception ex)
@@ -275,6 +321,7 @@ sealed class CameraPipeline : IDisposable
         finally
         {
             if (clap!=null) clap.Dispose();
+            if(hands!=null)hands.Dispose();
             if (vision!=null) vision.Dispose();
             if (gpu!=null) gpu.Dispose();
             if (resolution!=null) resolution.Dispose();

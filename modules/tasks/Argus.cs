@@ -246,6 +246,14 @@ abstract class MonitorWorkspace : Orbit
         string empty;
         bool ascending,scrolling;
         internal int Count { get { return rows.Count; } }
+        internal T[] Snapshot() { return rows.ToArray(); }
+        internal void ToStart()
+        {
+            offset=0;
+            hover=-1;
+            hint.SetToolTip(this,null);
+            SelectRow(-1,false);
+        }
         internal T SelectedItem { get { return selection<0 || selection>=Count?null:rows[selection]; } }
         int RowHeight { get { return Math.Max(26,Font.Height*7/4); } }
         int VisibleRows { get { return Math.Max(1,Height/RowHeight-1); } }
@@ -312,6 +320,7 @@ abstract class MonitorWorkspace : Orbit
             sortColumn=column;
             ascending=up;
             offset=Math.Min(offset,MaxOffset);
+            hover=-1;
             SelectRow(selected==null ? -1:rows.FindIndex(row=>match(row,selected)),false);
             Invalidate();
         }
@@ -401,6 +410,14 @@ abstract class MonitorWorkspace : Orbit
             }
             SelectRow(At(e.Y),false);
         }
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            // The column header and scrollbar must not open the last selected
+            // application when sorting or paging through the table.
+            var location=PointToClient(Cursor.Position);
+            if(location.X>=Width-ScrollWidth-4 || At(location.Y)!=selection)return;
+            if(SelectedItem!=null)base.OnDoubleClick(e);
+        }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
@@ -443,7 +460,7 @@ abstract class MonitorWorkspace : Orbit
                 case Keys.End: next=Count-1; break;
                 case Keys.PageUp: next-=VisibleRows; break;
                 case Keys.PageDown: next+=VisibleRows; break;
-                case Keys.Enter: if(SelectedItem!=null)OnDoubleClick(EventArgs.Empty); return true;
+                case Keys.Enter: if(SelectedItem!=null)base.OnDoubleClick(EventArgs.Empty); return true;
                 case Keys.Control|Keys.C:
                     if(SelectedItem!=null)
                         try { Clipboard.SetText(String.Join("\t",describe(SelectedItem))); }

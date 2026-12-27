@@ -23,6 +23,18 @@ sealed class CameraTable : Orbit
         new Entry(Effect.Temporal,"Временной шумодав","Снижает шум между кадрами с учётом движения"),
         new Entry(Effect.Noise,"Нейрошумодав","Уменьшает зерно до увеличения изображения"),
         new Entry(Effect.Upscale,"Сверхразрешение","Нейросети ×1,5 и ×2 для выбранного размера"),
+        new Entry(Effect.EspcnFast,"ESPCN · быстро","Увеличивает детали в цвете до ×2"),
+        new Entry(Effect.EspcnFine,"ESPCN · точно","Более сложная сеть для мелкого текста и лица"),
+        new Entry(Effect.NvidiaClean,"RTX · очистка","Убирает артефакты сжатия до увеличения"),
+        new Entry(Effect.NvidiaSuper,"RTX · Super Resolution","Восстановление деталей через NVIDIA Maxine"),
+        new Entry(Effect.NvidiaScale,"RTX · Upscale","Масштабирование с настройкой резкости"),
+        new Entry(Effect.Beauty,"Ретушь · 384","Тон, текстура кожи и глаза · быстрее"),
+        new Entry(Effect.BeautyFine,"Ретушь · 512","Детальный анализ крупного плана вместо 384"),
+        new Entry(Effect.VideoMatte,"Видеомаска RVM","Стабильные края человека при движении"),
+        new Entry(Effect.Relight,"Направленный свет","Виртуальная лампа над лицом и плечами"),
+        new Entry(Effect.Raisr,"Intel RAISR","Увеличение ×1,5 или ×2 на CPU"),
+        new Entry(Effect.Dvd,"FastDVDnet","Подавление шума по пяти кадрам"),
+        new Entry(Effect.RealVideo,"RealBasicVSR","Восстановление по трём кадрам записи · до 4K"),
         new Entry(Effect.MultiFrame,"Детали в движении","Совмещает соседние кадры и уменьшает рябь"),
         new Entry(Effect.Detail,"Восстановление деталей","Чётче мелкая фактура и контуры"),
         new Entry(Effect.Deblock,"Коррекция MJPEG","Смягчает блоки после сжатия камеры"),
@@ -151,13 +163,15 @@ sealed class CameraTable : Orbit
             Effect id=line.Spec.Flag;
             line.editing=true;
             line.Toggle.Checked=enabled(id);
-            line.Toggle.Enabled=id!=Effect.Flicker || flicker;
+            string state=status(id);
+            bool nvidia=CameraAssets.Has(id,CameraAssets.Maxine);
+            line.Toggle.Enabled=(id!=Effect.Flicker || flicker) &&
+                (!nvidia || state!="Нужен RTX" || line.Toggle.Checked);
             line.editing=false;
             long bytes=missing(id);
-            string state=status(id);
             bool loading=busy(id);
             bool loaded=bytes==0 && CameraAssets.For(id).Length>0;
-            line.SizeLabel.Text=loaded?"На диске":CameraAssets.Size(bytes);
+            line.SizeLabel.Text=nvidia?"NVIDIA":loaded?"На диске":CameraAssets.Size(bytes);
             line.Status.Text=state;
             line.Status.ForeColor=enabled(id)?MediaStyle.Accent:MediaStyle.Sub;
             line.Fetch.Visible=bytes>0 || loading;

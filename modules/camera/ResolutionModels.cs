@@ -6,21 +6,29 @@ using System.Linq;
 // Selection and runtime availability are different sets. Adaptive limiting
 // never changes a user's selection or the set of locally installed models.
 [Flags]
-enum Effect
+enum Effect : long
 {
     None=0, Natural=1, PortraitLight=2, Highlights=4, Flicker=8, Temporal=16,
     Noise=32, Upscale=64, Detail=128, Deblock=256, Motion=512, Night=1024,
     Framing=2048, Stabilize=4096, Lens=8192, Hair=16384, Depth=32768, RestoreFace=65536,
-    Telemetry=131072, Real=262144, Swin=524288, SwinLight=1048576, MultiFrame=2097152
+    Telemetry=131072, Real=262144, Swin=524288, SwinLight=1048576, MultiFrame=2097152,
+    VideoMatte=1<<22, EspcnFast=1<<23, EspcnFine=1<<24, Beauty=1<<25,
+    NvidiaClean=1<<26, NvidiaSuper=1<<27, NvidiaScale=1<<28,
+    Dvd=1L<<29, RealVideo=1L<<30, Raisr=1L<<31, Relight=1L<<32, BeautyFine=1L<<33
 }
 static class CameraAssets
 {
     internal const Effect HeavyScale=Effect.Real|Effect.Swin|Effect.SwinLight;
+    internal const Effect Espcn=Effect.EspcnFast|Effect.EspcnFine;
+    internal const Effect Retouch=Effect.Beauty|Effect.BeautyFine;
+    internal const Effect Maxine=Effect.NvidiaScale|Effect.NvidiaSuper|Effect.NvidiaClean;
+    internal const Effect LiveScale=Effect.Upscale|Espcn|Effect.NvidiaScale|Effect.NvidiaSuper|Effect.Raisr;
     internal const Effect StillOnly=HeavyScale|Effect.RestoreFace;
     internal const Effect Compact=Effect.Deblock|Effect.Motion|Effect.Noise|Effect.Night|Effect.Detail|Effect.Upscale;
     internal const Effect BuiltIn=Effect.Natural|Effect.Highlights|Effect.Flicker|Effect.Temporal;
     internal const Effect Saved=Effect.PortraitLight|Effect.Framing|Effect.Stabilize|Effect.Lens|Effect.Hair|Effect.Depth|
-        Effect.Telemetry|Effect.MultiFrame|Compact|StillOnly;
+        Effect.Telemetry|Effect.MultiFrame|Compact|StillOnly|Effect.VideoMatte|Espcn|Retouch|Maxine|
+        Effect.Dvd|Effect.RealVideo|Effect.Raisr|Effect.Relight;
     const string Repo="https://raw.githubusercontent.com/vnenapravo7-source/Orbit/17fd2f4e076403418bb26389972bcffa53b3690d/";
     static VisionModel Packed(string file,int bytes,string hash,int k)
     {
@@ -60,6 +68,16 @@ static class CameraAssets
     {
         switch(effect)
         {
+            case Effect.Dvd:return new[]{ProModels.Runtime,ProModels.Dvd};
+            case Effect.Raisr:return Raisr.Models;
+            case Effect.RealVideo:return new[]{ProModels.Runtime,ProModels.RealVideo};
+            case Effect.Relight:return new[]{VisionModel.Person,PortraitEngine.FaceModel};
+            case Effect.VideoMatte: return new[]{VisionModel.Person,ProModels.Runtime,PortraitEngine.VideoModel};
+            case Effect.EspcnFast:return new[]{ProModels.Runtime,ProModels.Fast};
+            case Effect.EspcnFine:return new[]{ProModels.Runtime,ProModels.Quality};
+            case Effect.Beauty:
+            case Effect.BeautyFine:return new[]{ProModels.Runtime,PortraitEngine.FaceModel,ProModels.Mesh,ProModels.Skin,
+                ProModels.Iris,effect==Effect.Beauty?ProModels.Quick:ProModels.Fine};
             case Effect.PortraitLight: return new[]{VisionModel.Person};
             case Effect.Noise:return new[]{Noise};
             case Effect.Detail:return new[]{Detail};
@@ -71,7 +89,7 @@ static class CameraAssets
             case Effect.Swin:return new[]{Swin};
             case Effect.SwinLight:return new[]{SwinLight};
             case Effect.Framing:return new[]{PortraitEngine.FaceModel};
-            case Effect.Hair:return new[]{PortraitEngine.HairModel};
+            case Effect.Hair:return new[]{VisionModel.Person,PortraitEngine.HairModel};
             case Effect.Depth:return new[]{PortraitEngine.DepthModel};
             case Effect.RestoreFace:return new[]{PortraitEngine.FaceModel,Face};
             default:return new VisionModel[0];
@@ -98,7 +116,9 @@ static class CameraAssets
         if(!on) return mask&~flag;
         // A single heavy reconstruction per still. Applying x2 repeatedly
         // changes the target resolution and degrades identity.
-        if(Has(flag,HeavyScale))mask&=~HeavyScale;
+        if(Has(flag,HeavyScale|Effect.RealVideo))mask&=~(HeavyScale|Effect.RealVideo);
+        if(Has(flag,LiveScale))mask&=~LiveScale;
+        if(Has(flag,Retouch))mask&=~Retouch;
         return mask|flag;
     }
 }

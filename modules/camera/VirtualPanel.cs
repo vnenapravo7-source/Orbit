@@ -80,7 +80,7 @@ partial class Tool
         keepTray.Enabled=installed || active;
         publish.Enabled=active || installed && !changing && session!=null;
         publish.Text=active?"Остановить передачу":"Начать передачу";
-        compare.Enabled=session!=null && !active && !SharingVideo;
+        compare.Enabled=session!=null && !hidden;
         studioInfo.Text=SharingVideo
             ? "Идёт запись с эффектами. Закрытие окна или отключение передачи уберёт камеру из записи."
             : "Без установки. Выберите «"+StudioVideo.Title+"» в «Студии записи». При старте окно камеры свернётся.";

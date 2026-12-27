@@ -13,11 +13,12 @@ using System.Threading.Tasks;
 
 class Tool : MonitorWorkspace
 {
-    readonly Search search = new Search("Имя, PID, адрес или порт",314);
+    readonly Search search = new Search("Имя, PID, адрес или порт",265);
+    readonly MediaChoice scope=new MediaChoice("Фильтр процессов",162,"Все процессы","С окнами","С сетью","ЦП от 1%","С GPU","Ввод-вывод");
     TextBox filter { get { return search.Edit; } }
     readonly Table<Row> view=new Table<Row>("Процессы",
-        new[]{"Процесс","CPU, %","GPU, %","ОЗУ, МБ","PID","Потоки","Адреса и порты"},
-        new[]{22,10,10,11,9,10,28},r=>r.Describe(),(a,b)=>a.id==b.id && a.start==b.start);
+        new[]{"Процесс","ЦП %","GPU %","ОЗУ МБ","PID","Потоки","МБ/с","Адреса и порты"},
+        new[]{20,8,9,11,9,10,10,23},r=>r.Describe(),(a,b)=>a.id==b.id && a.start==b.start);
     readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 32, AutoEllipsis = true };
     readonly Chart graph = new Chart { Dock = DockStyle.Bottom, Height = 58 };
     readonly Queue<float> samples = new Queue<float>();
@@ -36,11 +37,18 @@ class Tool : MonitorWorkspace
     class Row
     {
         internal int id, threads, parent,depth;
+        internal bool hasIo,window;
+        internal IoCounters io;
+        internal double read=-1,write=-1;
+        internal Queue<Sample> samples;
+        internal Sample recent;
+        internal double TotalIo { get { return read<0 || write<0?-1:read+write; } }
         internal string[] Describe()
         {
             return new[]{(depth>0?new string(' ',(depth-1)*3)+"↳ ":"")+name,
                 cpu<0?"—":cpu.ToString("F1"),gpu<0?"—":gpu.ToString("F1"),
-                memory>0?memory.ToString("N0"):"—",id.ToString(),threads>0?threads.ToString():"—",endpoints};
+                memory>0?memory.ToString("N0"):"—",id.ToString(),threads>0?threads.ToString():"—",
+                TotalIo<0?"—":TotalIo>0 && TotalIo<.01?"<0,01":TotalIo.ToString("F2"),endpoints};
         }
         internal string name, endpoints;
         internal double elapsed, cpu = -1, gpu = -1;
@@ -55,9 +63,125 @@ class Tool : MonitorWorkspace
             case 3: return memory;
             case 4: return id;
             case 5: return threads;
+            case 6: return TotalIo;
             default: return endpoints;
             }
         }
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters
+    {
+        internal ulong ReadCalls,WriteCalls,OtherCalls,Read,Write,Other;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetProcessIoCounters(IntPtr process,out IoCounters data);
+    delegate bool WindowVisitor(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor,IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    static HashSet<int> WindowOwners()
+    {
+        var visible=new HashSet<int>();
+        // List top-level windows once per sample. No captions or window
+        // content are collected, including for the "С окнами" view.
+        EnumWindows((hwnd,cookie)=>{
+            uint pid;
+            if(IsWindowVisible(hwnd) && GetWindow(hwnd,4)==IntPtr.Zero &&
+                GetWindowThreadProcessId(hwnd,out pid)!=0 && pid>0 && pid<=Int32.MaxValue)
+                visible.Add((int)pid);
+            return true;
+        },IntPtr.Zero);
+        return visible;
+    }
+    static double Rate(ulong previous,ulong now,double seconds)
+    {
+        if(now<previous || seconds<=0 || Double.IsNaN(seconds) || Double.IsInfinity(seconds))return -1;
+        return (now-previous)/seconds/1048576d;
+    }
+    static bool ReadUsage(Row row)
+    {
+        IntPtr process=OpenProcess(0x1000,false,row.id); // PROCESS_QUERY_LIMITED_INFORMATION
+        if(process==IntPtr.Zero)return false;
+        try
+        {
+            long start,exit,kernel,user;
+            if(!GetProcessTimes(process,out start,out exit,out kernel,out user) || exit!=0 || start<=0)return false;
+            row.start=start;
+            row.elapsed=(kernel+user)/10000d;
+            row.hasIo=GetProcessIoCounters(process,out row.io);
+            return true;
+        }
+        finally { CloseHandle(process); }
+    }
+    static bool Include(int mode,Row row)
+    {
+        switch(mode)
+        {
+            case 1:return row.window;
+            case 2:return !String.IsNullOrEmpty(row.endpoints);
+            case 3:return row.cpu>=1;
+            case 4:return row.gpu>0;
+            case 5:return row.TotalIo>0;
+            default:return true;
+        }
+    }
+    sealed class Sample
+    {
+        internal readonly DateTime time;
+        internal readonly double cpu,memory,read,write;
+        internal double gpu;
+        internal Sample(DateTime now,Row row)
+        {
+            time=now;
+            cpu=row.cpu;
+            gpu=row.gpu;
+            memory=row.memory>0?row.memory:-1;
+            read=row.read;
+            write=row.write;
+        }
+        internal double Value(int channel)
+        {
+            switch(channel)
+            {
+                case 0:return cpu;
+                case 1:return gpu;
+                case 2:return memory;
+                case 3:return read;
+                default:return write;
+            }
+        }
+        internal static string Format(double value,int mode)
+        {
+            if(value<0)return "—";
+            if(mode<=1)return value.ToString("F1")+"%";
+            if(mode==2)return value.ToString("N0")+" МБ";
+            if(value>0 && value<1)return (value*1024).ToString("F1")+" КБ/с";
+            return value.ToString("F1")+" МБ/с";
+        }
+    }
+    static bool Same(Row current,Row previous)
+    {
+        return previous!=null && current.id==previous.id && current.start>0 && current.start==previous.start;
+    }
+    static void Delta(Row current,Row previous,double seconds,int processors)
+    {
+        if(!Same(current,previous) || seconds<=0 || processors<=0 || seconds>12)return;
+        if(current.elapsed>=previous.elapsed && previous.elapsed>=0)
+            current.cpu=Math.Min(100,(current.elapsed-previous.elapsed)/(10*seconds*processors));
+        if(!current.hasIo || !previous.hasIo)return;
+        current.read=Rate(previous.io.Read,current.io.Read,seconds);
+        current.write=Rate(previous.io.Write,current.io.Write,seconds);
+    }
+    static void Remember(Row row,Row previous,DateTime now)
+    {
+        row.samples=Same(row,previous)?previous.samples:null;
+        if(row.samples==null)row.samples=new Queue<Sample>();
+        var recent=row.samples;
+        while(recent.Count>0 && (recent.Count>=61 || now<recent.Peek().time || (now-recent.Peek().time).TotalSeconds>120))
+            recent.Dequeue();
+        row.recent=new Sample(now,row);
+        recent.Enqueue(row.recent);
     }
     // WMI maps localized PDH names to one invariant performance class.
     static void AddEngine(Dictionary<int, double> result, string name, double value)
@@ -140,7 +264,7 @@ class Tool : MonitorWorkspace
         MinimumSize=new Size(740,500);
         view.Sort=column=> { ascending=sort==column?!ascending:column==0; sort=column; Render(); };
         view.Tint=(r,col)=>col==1 && r.cpu>=10 || col==2 && r.gpu>=30 ? MediaStyle.Accent :
-            col==6 ? MediaStyle.Sub : Ink;
+            col==7 ? MediaStyle.Sub : Ink;
         view.Changed=delegate { foreach(var b in selectedActions) b.Enabled=view.SelectedItem!=null; };
         view.DoubleClick+=delegate { try { Details(); } catch(Exception e) { Warn(e.Message); } };
         KeyPreview=true;
@@ -149,7 +273,6 @@ class Tool : MonitorWorkspace
             if(e.KeyCode==Keys.F5) { RefreshRows(); e.SuppressKeyPress=true; }
         };
         var top=MediaStyle.Row();
-        var actions=MediaStyle.Row();
         var toggle=Command("Дерево",112,delegate {});
         toggle.Click+=delegate { tree=!tree; toggle.Text=tree?"Список":"Дерево"; toggle.Highlighted=tree; Render(); };
         var pause=Command("Пауза",132,delegate {});
@@ -160,9 +283,10 @@ class Tool : MonitorWorkspace
             tickVersion++;
             if(!paused) RefreshRows();
         };
-        top.Controls.AddRange(new Control[]{search,toggle,pause,Command("Сброс",94,delegate { owners=null; filter.Clear(); Render(); }),
-            Command("Ограничения",150,ManageRules),Connect("tasks")});
-        actions.Controls.AddRange(new Control[]{
+        scope.SelectedIndexChanged+=delegate { view.ToStart(); Render(); };
+        top.Controls.AddRange(new Control[]{search,scope,toggle,pause,
+            Command("Сброс",94,delegate { owners=null; scope.SelectedIndex=0; filter.Clear(); view.ToStart(); Render(); }),
+            Command("Ограничения",150,ManageRules),Connect("tasks"),
             SelectedAction("Сведения",109,Details),SelectedAction("Папка",86,ShowFolder),
             SelectedAction("История",102,History),Command("Кто открыл файл?",184,FindFile),
             Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
@@ -185,17 +309,19 @@ class Tool : MonitorWorkspace
         Controls.Add(view);
         Controls.Add(graph);
         Controls.Add(status);
-        Controls.Add(actions);
         Controls.Add(top);
-        filter.TextChanged+=delegate { Render(); };
-        Every(2000,delegate { if(Visible && !paused)RefreshRows(); });
+        filter.TextChanged+=delegate { view.ToStart(); Render(); };
+        Every(2000,delegate { if(Visible && !paused && (!ContainsFocus || (ModifierKeys&Keys.Control)==0))RefreshRows(); });
         Open();
         if(restrictions.Problem!=null)BeginInvoke((Action)delegate { if(!closing)ManageRules(); });
     }
     protected override void ReceiveProcess(int pid,long started)
     {
         owners=new Dictionary<int,long>{{pid,started}};
+        scope.SelectedIndex=0;
         filter.Clear();
+        view.ToStart();
+        Render();
         Open();
     }
     protected override void Open()
@@ -204,30 +330,139 @@ class Tool : MonitorWorkspace
         RefreshRows();
     }
     Row Selected() { return view.SelectedItem; }
-    void History()
+    void History() { HistoryFor(Selected()); }
+    void HistoryFor(Row row)
     {
-        var row=Selected();
         if(row==null || row.start<=0) { Warn("Выберите процесс с доступным временем запуска."); return; }
         if(!bridge.Notify("history",row.id,row.start)) Warn("Включите модуль «История» в каталоге.");
     }
     sealed class DetailWindow : Orbit
     {
-        public DetailWindow(string title,string version,string path,string endpoints)
+        readonly Func<Row> refresh;
+        readonly Label summary=Caption(78);
+        readonly Label reading=Caption(44);
+        readonly TextBox ports=new TextBox { ReadOnly=true,Dock=DockStyle.Fill,Multiline=true,BorderStyle=BorderStyle.None,
+            ScrollBars=ScrollBars.Vertical,AccessibleName="Порты и соединения" };
+        readonly MediaChoice mode=new MediaChoice("Показатель",165,"ЦП","GPU","ОЗУ","Чтение","Запись");
+        readonly Chart plot=new Chart { Height=96,Dock=DockStyle.Top,Cursor=Cursors.Cross,AccessibleName="График последних двух минут" };
+        readonly Timer timer=new Timer { Interval=900 };
+        readonly string version;
+        Sample[] chart=new Sample[0];
+        int cursor=-1;
+        static Label Caption(int height)
         {
-            Text="sTools · "+title;
-            Padding=new Padding(20,0,20,16);
-            ClientSize=new Size(650,294);
-            FormBorderStyle=FormBorderStyle.FixedToolWindow;
-            var summary=new Label{ Text=version,Height=88,Dock=DockStyle.Top,UseMnemonic=false,
+            return new Label { Height=height,Dock=DockStyle.Top,UseMnemonic=false,
                 TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true };
-            var file=new TextBox { ReadOnly=true,Text=path,Multiline=true,Height=58,Dock=DockStyle.Top,BorderStyle=BorderStyle.None };
-            var address=new Label { Text="Адреса и порты",ForeColor=MediaStyle.Sub,Dock=DockStyle.Top,Height=38,
-                TextAlign=ContentAlignment.MiddleLeft };
-            var ports=new TextBox{ReadOnly=true,Text=String.IsNullOrWhiteSpace(endpoints)?"Активных соединений нет.":endpoints.Replace(", ","\r\n"),
-                Dock=DockStyle.Fill,Multiline=true,BorderStyle=BorderStyle.None,
-                ScrollBars=endpoints.Length>160?ScrollBars.Vertical:ScrollBars.None};
-            Controls.AddRange(new Control[]{ports,address,file,summary});
-            ActiveControl=summary;
+        }
+        public DetailWindow(Row row,Func<Row> update,string description,string path,bool parent)
+        {
+            refresh=update;
+            version=description;
+            Text="sTools · "+row.name+"   ·   PID "+row.id;
+            Padding=new Padding(18,0,18,16);
+            MinimumSize=new Size(658,530);
+            Size=new Size(730,610);
+            var file=new TextBox { ReadOnly=true,Text=path,Multiline=true,Height=48,Dock=DockStyle.Top,
+                BorderStyle=BorderStyle.None,AccessibleName="Файл программы" };
+            var title=Caption(36);
+            title.ForeColor=MediaStyle.Sub;
+            title.Text="Адреса и порты";
+            var tools=MediaStyle.Row();
+            tools.Controls.AddRange(new Control[]{mode,
+                new MediaButton("Родитель",139,()=>DialogResult=DialogResult.Yes) { Enabled=parent },
+                new MediaButton("История",118,()=>DialogResult=DialogResult.OK) { Enabled=row.start>0 },
+                new MediaButton("Закрыть",119,()=>DialogResult=DialogResult.Cancel)});
+            plot.MouseMove+=(sender,e)=>{
+                cursor=Math.Max(0,Math.Min(plot.Width-1,e.X));
+                DrawReading();
+                plot.Invalidate();
+            };
+            plot.MouseLeave+=delegate { cursor=-1; DrawReading(); plot.Invalidate(); };
+            mode.SelectedIndexChanged+=delegate { DrawReading(); plot.Invalidate(); };
+            plot.Paint+=PaintSamples;
+            Controls.AddRange(new Control[]{ports,title,plot,reading,tools,file,summary});
+            ActiveControl=mode;
+            KeyPreview=true;
+            KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Escape) { e.SuppressKeyPress=true; Close(); } };
+            Set(row);
+            timer.Tick+=delegate {
+                var current=refresh();
+                if(current==null)
+                {
+                    timer.Stop();
+                    summary.Text=version+"\r\nПроцесс завершён или стал недоступен. Показан последний замер.";
+                    return;
+                }
+                Set(current);
+            };
+            timer.Start();
+        }
+        void Set(Row row)
+        {
+            summary.Text=version+"\r\nЦП  "+Sample.Format(row.cpu,0)+"    ·    GPU  "+Sample.Format(row.gpu,1)+
+                "    ·    ОЗУ  "+Sample.Format(row.memory>0?row.memory:-1,2)+"    ·    Потоки  "+(row.threads>0?row.threads.ToString():"—");
+            string addresses=String.IsNullOrWhiteSpace(row.endpoints)?"Нет доступных соединений.":row.endpoints.Replace(", ","\r\n");
+            if(ports.Text!=addresses)ports.Text=addresses;
+            chart=row.samples==null?new Sample[0]:row.samples.ToArray();
+            DrawReading();
+            plot.Invalidate();
+        }
+        int Selected()
+        {
+            if(cursor<0 || chart.Length==0)return chart.Length-1;
+            DateTime end=chart[chart.Length-1].time;
+            long target=end.AddSeconds(-120.0*(1-cursor/(double)Math.Max(1,plot.Width-1))).Ticks;
+            int index=0;
+            for(int i=1;i<chart.Length;i++)
+                if(Math.Abs(target-chart[i].time.Ticks)<Math.Abs(target-chart[index].time.Ticks))index=i;
+            return index;
+        }
+        void DrawReading()
+        {
+            int index=Selected(),channel=mode.SelectedIndex;
+            if(index<0)return;
+            var point=chart[index];
+            double peak=chart.Max(x=>x.Value(channel));
+            reading.Text=point.time.ToLocalTime().ToString("HH:mm:ss")+"   ·   "+mode.SelectedItem+"   "+
+                Sample.Format(point.Value(channel),channel)+"     ·     Максимум за 2 мин   "+Sample.Format(peak,channel);
+            if(channel>=3)reading.Text+="     ·     Весь ввод-вывод";
+        }
+        void PaintSamples(object sender,PaintEventArgs e)
+        {
+            if(chart.Length==0)return;
+            int modeIndex=mode.SelectedIndex,w=plot.Width-8,h=plot.Height-12;
+            if(w<30 || h<15)return;
+            double top=modeIndex<2?100:Math.Max(.01,chart.Max(x=>x.Value(modeIndex)));
+            int selected=Selected();
+            var g=e.Graphics;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Color color=modeIndex==0?Accent:modeIndex<3?Color.SteelBlue:MediaStyle.Dark?Color.Turquoise:Color.Teal;
+            using(var axis=new Pen(Color.FromArgb(48,Ink)))
+            using(var stroke=new Pen(color,2))
+            using(var marker=new SolidBrush(color))
+            {
+                for(int i=0;i<5;i++)g.DrawLine(axis,0,6+i*h/4,plot.Width,6+i*h/4);
+                DateTime end=chart[chart.Length-1].time;
+                PointF? before=null;
+                for(int i=0;i<chart.Length;i++)
+                {
+                    var item=chart[i];
+                    float x=4+(float)(w*(1-(end-item.time).TotalSeconds/120));
+                    if(i==selected)g.DrawLine(axis,x,0,x,plot.Height);
+                    double value=item.Value(modeIndex);
+                    if(value<0) { before=null; continue; }
+                    var point=new PointF(x,6+(float)(h*(1-value/top)));
+                    if(before.HasValue && (item.time-chart[i-1].time).TotalSeconds<=8)
+                        g.DrawLine(stroke,before.Value,point);
+                    if(!before.HasValue || i==selected)g.FillEllipse(marker,x-3,point.Y-3,6,6);
+                    before=point;
+                }
+            }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing)timer.Dispose();
+            base.Dispose(disposing);
         }
     }
     void Details()
@@ -238,16 +473,33 @@ class Tool : MonitorWorkspace
         try
         {
             path=ApplicationPath(row);
-            var app=FileVersionInfo.GetVersionInfo(path);
-            if(!String.IsNullOrWhiteSpace(app.CompanyName))publisher=app.CompanyName;
-            if(!String.IsNullOrWhiteSpace(app.ProductVersion))product="  ·  "+app.ProductVersion;
             since=DateTime.FromFileTimeUtc(row.start).ToLocalTime().ToString("dd.MM.yyyy  HH:mm:ss");
+            // Reading version resources from a network drive can suspend the UI.
+            if(!path.StartsWith(@"\\",StringComparison.Ordinal) && new DriveInfo(Path.GetPathRoot(path)).DriveType==DriveType.Fixed)
+            {
+                var app=FileVersionInfo.GetVersionInfo(path);
+                if(!String.IsNullOrWhiteSpace(app.CompanyName))publisher=app.CompanyName;
+                if(!String.IsNullOrWhiteSpace(app.ProductVersion))product="  ·  "+app.ProductVersion;
+            }
         }
         catch(Win32Exception error) { path=error.Message; }
-        string version="Издатель  ·  "+publisher+product+"\r\nЗапуск  ·  "+since+"   ·   Родитель  "+row.parent+
-            "   ·   Потоки  "+row.threads+"\r\nCPU  "+(row.cpu<0?"—":row.cpu.ToString("F1")+"%")+"   ·   ОЗУ  "+
-            (row.memory<=0?"—":row.memory+" МБ");
-        using(var dialog=new DetailWindow(row.name+"  ·  PID "+row.id,version,path,row.endpoints))dialog.ShowDialog(this);
+        catch(InvalidOperationException error) { path=error.Message; }
+        catch(IOException error) { path=error.Message; }
+        catch(UnauthorizedAccessException error) { path=error.Message; }
+        Row parent;
+        if(!rows.TryGetValue(row.parent,out parent) || parent.start<=0 || parent.start>row.start || parent.id==row.id)parent=null;
+        string version="Издатель  ·  "+publisher+product+"\r\nЗапуск  ·  "+since+"   ·   Родитель  "+
+            (parent==null?(row.parent>0?"PID "+row.parent:"—"):parent.name+" ("+parent.id+")");
+        Func<Row> refresh=()=>{
+            Row current;
+            return rows.TryGetValue(row.id,out current) && Same(row,current)?current:null;
+        };
+        using(var dialog=new DetailWindow(row,refresh,version,path,parent!=null))
+        {
+            var action=dialog.ShowDialog(this);
+            if(action==DialogResult.OK)HistoryFor(row);
+            else if(action==DialogResult.Yes && parent!=null)ReceiveProcess(parent.id,parent.start);
+        }
     }
     LaunchRules restrictions;
     void ManageRules()
@@ -296,36 +548,35 @@ class Tool : MonitorWorkspace
     Snapshot ReadRows()
     {
         DateTime now = DateTime.UtcNow;
-        double delta = Math.Max((now - last).TotalMilliseconds, 1) * Environment.ProcessorCount;
+        double delta=(now-last).TotalSeconds;
         var current = new Dictionary<int, Row>();
         string warning = "";
         ports.Clear();
         try { foreach (int family in new[] { 2, 23 }) { ReadPorts(family, true); ReadPorts(family, false); } }
         catch (Win32Exception e) { warning = "   Сеть · " + e.Message; }
-        var parents = Parents();
+        var parents=Parents();
+        var visible=WindowOwners();
         foreach (var p in Process.GetProcesses())
             using (p)
             {
                 try
                 {
                     if (p.Id == 0) continue;
-                    var row = new Row { id = p.Id, name = p.ProcessName, memory = p.WorkingSet64 >> 20,
-                        threads = p.Threads.Count, endpoints = ports.ContainsKey(p.Id) ? String.Join(", ", ports[p.Id]) : "" };
-                    current[p.Id] = row;
-                    parents.TryGetValue(p.Id, out row.parent);
-                    row.start = p.StartTime.ToFileTimeUtc();
-                    row.elapsed = p.TotalProcessorTime.TotalMilliseconds;
-                    Row old;
-                    if (rows.TryGetValue(p.Id, out old) && old.start == row.start && old.elapsed >= 0)
-                        row.cpu = Math.Max(0, row.elapsed - old.elapsed) * 100 / delta;
+                    var row=new Row { id=p.Id,name=p.ProcessName,window=visible.Contains(p.Id),
+                        endpoints=ports.ContainsKey(p.Id)?String.Join(", ",ports[p.Id]):"" };
+                    current[p.Id]=row;
+                    parents.TryGetValue(p.Id,out row.parent);
+                    if(!ReadUsage(row))row.elapsed=-1;
+                    row.memory=p.WorkingSet64>>20;
+                    row.threads=p.Threads.Count;
                 }
-                catch (Win32Exception) { if (current.ContainsKey(p.Id)) { current[p.Id].elapsed = -1; current[p.Id].cpu = -2; } }
-                catch (InvalidOperationException) { current.Remove(p.Id); }
+                catch(Win32Exception) { if(current.ContainsKey(p.Id) && current[p.Id].start==0)current[p.Id].elapsed=-1; }
+                catch(InvalidOperationException) { current.Remove(p.Id); }
             }
-        foreach (var row in current.Values)
+        foreach(var row in current.Values)
         {
             Row previous;
-            if (rows.TryGetValue(row.id, out previous) && previous.start == row.start) row.gpu = previous.gpu;
+            if(rows.TryGetValue(row.id,out previous))Delta(row,previous,delta,Environment.ProcessorCount);
         }
         return new Snapshot { Time=now,Rows=current,Warning=warning };
     }
@@ -342,14 +593,22 @@ class Tool : MonitorWorkspace
         try { snapshot=await Task.Run((Func<Snapshot>)ReadRows); }
         catch(Exception ex) { if(!closing && !IsDisposed)status.Text="Не удалось обновить процессы. "+ex.Message; return; }
         if(closing || IsDisposed || version!=tickVersion) return;
+        foreach(var row in snapshot.Rows.Values)
+        {
+            Row previous;
+            rows.TryGetValue(row.id,out previous);
+            if(Same(row,previous) && (snapshot.Time-gpuStarted).TotalSeconds<=6)row.gpu=previous.gpu;
+            Remember(row,previous,snapshot.Time);
+        }
         rows=snapshot.Rows;
         DateTime now=last=snapshot.Time;
         float cpu = (float)Math.Min(100, rows.Values.Sum(x => Math.Max(0, x.cpu)));
-        samples.Enqueue(cpu);
+        bool available=rows.Values.Any(x=>x.cpu>=0);
+        if(!available)samples.Clear(); else samples.Enqueue(cpu);
         if (samples.Count > 60) samples.Dequeue();
         graph.Invalidate();
-        status.Text = "CPU доступных процессов   " + cpu.ToString("F1") + "%   ·   2 мин   ·   " +
-            rows.Count + " процессов" + snapshot.Warning;
+        status.Text="ЦП  "+(available?cpu.ToString("F1")+"%":"—")+"   ·   2 мин   ·   Процессов  "+rows.Count+
+            "   ·   МБ/с — ввод и вывод"+snapshot.Warning;
         Render();
         if (readingGpu && (now - gpuStarted).TotalSeconds > 6)
         {
@@ -379,6 +638,7 @@ class Tool : MonitorWorkspace
                 double usage;
                 row.gpu = values != null && sampled.TryGetValue(row.id, out source) && source.start == row.start &&
                     row.start != 0 && values.TryGetValue(row.id, out usage) ? usage : -1;
+                row.recent.gpu=row.gpu;
             }
             Render();
         }
@@ -388,7 +648,7 @@ class Tool : MonitorWorkspace
     void Render()
     {
         var ordered = ascending ? rows.Values.OrderBy(r => r.Key(sort)) : rows.Values.OrderByDescending(r => r.Key(sort));
-        var filtered = ordered.Where(r => (owners == null || owners.ContainsKey(r.id) && owners[r.id]==r.start) &&
+        var filtered=ordered.Where(r=>Include(scope.SelectedIndex,r) && (owners == null || owners.ContainsKey(r.id) && owners[r.id]==r.start) &&
             (r.name + " " + r.id + " " + r.endpoints).IndexOf(filter.Text, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
         var ids = new HashSet<int>(filtered.Select(r => r.id));
         var children = filtered.ToLookup(r => tree && ids.Contains(r.parent) && rows[r.parent].start <= r.start ? r.parent : 0);
@@ -524,6 +784,7 @@ class Tool : MonitorWorkspace
                     long start=((long)h.start.dwHighDateTime<<32)|(uint)h.start.dwLowDateTime;
                     if(rows.ContainsKey(h.pid) && rows[h.pid].start==start && start>0) owners[h.pid]=start;
                 }
+                scope.SelectedIndex=0;
                 filter.Clear();
                 Render();
                 if (owners.Count == 0) Warn("Restart Manager не обнаружил доступных процессов.");

@@ -21,8 +21,17 @@ use std::{
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const MAGIC: &[u8] = b"sTools-settings-1\0";
 const LIMIT: usize = 2 * 1024 * 1024;
-const FILE_LIMIT: usize = 65536;
-const FILES: [&str; 6] = [
+fn file_limit(file: &str) -> usize {
+    // The local background library may contain up to 100 long paths.
+    if file == "camera.json" {
+        262144
+    } else {
+        65536
+    }
+}
+const FILES: [&str; 8] = [
+    "camera.json",
+    "studio.json",
     "clicker-settings.json",
     "cooling-settings.json",
     "pets-settings.json",
@@ -55,6 +64,8 @@ const ACTIONS: &[&str] = &[
     "clicker.F8",
     "camera.F9",
     "studio.F10",
+    "studio.F8",
+    "studio.Z",
     "trace.F11",
 ];
 const INVALID: &str = "Недопустимый формат настроек";
@@ -249,6 +260,50 @@ fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
 }
 fn allowed_fields(file: &str) -> &'static [&'static str] {
     match file {
+        // Never restore permission to start capture, record audio, pass frames
+        // to another app, or trigger actions by gesture. No file or device IDs.
+        "camera.json" => &[
+            "Rate",
+            "Resolution",
+            "Preset",
+            "Engine",
+            "Vision",
+            "Turns",
+            "Zoom",
+            "Exposure",
+            "Contrast",
+            "Saturation",
+            "Warmth",
+            "Detail",
+            "Noise",
+            "Shadows",
+            "Highlights",
+            "Temporal",
+            "QualityVersion",
+            "AutoWhite",
+            "Protect",
+            "ProtectSkin",
+            "Mirror",
+            "Enabled",
+            "Auto",
+            "Blur",
+            "CameraEffects",
+            "DvdNoise",
+            "NvidiaCleanMode",
+            "NvidiaSuperMode",
+            "NvidiaSharp",
+            "LightX",
+            "LightY",
+            "LightZ",
+            "LightPower",
+            "LightWarmth",
+            "PortraitControls",
+            "TargetHeight",
+            "Strength",
+            "Barrel",
+            "QualityFirst",
+        ],
+        "studio.json" => &["Rate", "Resolution", "Delay", "Countdown", "TrayOnly"],
         "pets-settings.json" => &[
             "X", "Y", "Width", "Paused", "Hidden", "Follow", "Toy", "Animal", "Fur",
         ],
@@ -256,7 +311,15 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
             "X", "Y", "Width", "Alpha", "Paused", "Through", "Keyboard", "Model", "Motion",
         ],
         "clicker-settings.json" => &["Rate", "Limit", "Seconds", "Hold", "LockFocus"],
-        "cooling-settings.json" => &["Low", "Middle", "High", "Delay", "Hysteresis"],
+        "cooling-settings.json" => &[
+            "Low",
+            "Middle",
+            "High",
+            "Delay",
+            "Hysteresis",
+            "Mix",
+            "Curve",
+        ],
         "wall.json" => &[
             "Mode", "Palette", "Size", "Speed", "Fps", "Battery", "Disabled",
         ],
@@ -264,11 +327,63 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
+fn valid_curve(v: &Value) -> bool {
+    let Some(points) = v.as_array() else {
+        return false;
+    };
+    if !(4..=24).contains(&points.len()) || points.len() % 2 != 0 {
+        return false;
+    }
+    let (mut t, mut pct) = (19, 20);
+    for pair in points.chunks_exact(2) {
+        let (Some(next), Some(value)) = (pair[0].as_i64(), pair[1].as_i64()) else {
+            return false;
+        };
+        if next <= t || next > 89 || !(pct..=100).contains(&value) {
+            return false;
+        }
+        (t, pct) = (next, value);
+    }
+    true
+}
 fn valid_field(file: &str, key: &str, v: &Value) -> bool {
     if !allowed_fields(file).contains(&key) {
         return false;
     }
     let range = match key {
+        "Rate" if file == "camera.json" => 0..=1,
+        "Rate" if file == "studio.json" => 0..=3,
+        "Resolution" if file == "studio.json" => 0..=2,
+        "Delay" if file == "studio.json" => return v.is_boolean(),
+        "Countdown" => -1..=3,
+        "Resolution" | "Turns" => 0..=3,
+        "Vision" | "QualityVersion" => 0..=1,
+        "NvidiaCleanMode" | "NvidiaSuperMode" => 0..=1,
+        "DvdNoise" => 1..=55,
+        "NvidiaSharp" | "LightZ" | "LightPower" => 0..=100,
+        "LightX" | "LightY" | "LightWarmth" => -100..=100,
+        "PortraitControls" => {
+            return v.as_array().is_some_and(|settings| {
+                settings.len() == 14
+                    && settings.iter().enumerate().all(|(i, s)| {
+                        let allowed = if i < 10 { 0..=100 } else { 25..=200 };
+                        s.as_i64().is_some_and(|n| allowed.contains(&n))
+                    })
+            })
+        }
+        "Engine" | "Mix" => 0..=2,
+        "Curve" => return valid_curve(v),
+        "Preset" => 0..=6,
+        "Zoom" => 0..=4,
+        "Exposure" => -40..=40,
+        "Contrast" => -60..=60,
+        "Saturation" | "Warmth" => -100..=100,
+        "Shadows" | "Highlights" => -80..=80,
+        "Barrel" => -65..=65,
+        "Blur" => 5..=100,
+        "Detail" | "Noise" | "Temporal" | "Strength" => 0..=100,
+        "TargetHeight" => return matches!(v.as_i64(), Some(0 | 1080 | 1440 | 2160)),
+        "CameraEffects" => 0..=((1_i64 << 34) - 1),
         "X" | "Y" => -100000..=100000,
         "Width" if file == "pets-settings.json" => 72..=480,
         "Width" => 160..=800,
@@ -341,10 +456,14 @@ fn combine(file: &str, old: &[u8], updates: &Fields) -> Res<Vec<u8>> {
                 .extend(values.as_object().ok_or(INVALID)?.clone());
         }
     } else {
+        if file == "cooling-settings.json" {
+            // Legacy three-point curves must not inherit a newer local curve.
+            merged.remove("Curve");
+        }
         merged.extend(updates.clone());
     }
     let data = serde_json::to_vec(&merged)?;
-    require(data.len() <= FILE_LIMIT)?;
+    require(data.len() <= file_limit(file))?;
     Ok(data)
 }
 fn pairs<T: rusqlite::types::FromSql>(db: &Connection, sql: &str) -> Res<BTreeMap<String, T>> {
@@ -391,7 +510,10 @@ impl Snapshot {
             if !path.try_exists()? {
                 continue;
             }
-            let mut map = fields(file, &read(&path, FILE_LIMIT)?)?;
+            let mut map = fields(file, &read(&path, file_limit(file))?)?;
+            if file == "cooling-settings.json" && map.get("Curve").is_some_and(Value::is_null) {
+                map.remove("Curve");
+            }
             if file == "wall.json" {
                 map.retain(|k, v| {
                     let Some(scene) = v.as_object_mut() else {
@@ -480,7 +602,9 @@ impl Snapshot {
             )?;
             if file == "cooling-settings.json" {
                 require(
-                    values.len() == 5
+                    ["Low", "Middle", "High", "Delay", "Hysteresis"]
+                        .iter()
+                        .all(|k| values.contains_key(*k))
                         && values["Low"].as_i64() <= values["Middle"].as_i64()
                         && values["Middle"].as_i64() <= values["High"].as_i64(),
                 )?;
@@ -606,7 +730,7 @@ fn publish(root: &Path, db: &mut Connection, s: &Snapshot) -> Res<()> {
     for (file, updates) in &s.files {
         let current = root.join(file);
         let old = if current.try_exists()? {
-            read(&current, FILE_LIMIT)?
+            read(&current, file_limit(file))?
         } else {
             write_new(&pending.join(format!("{file}.absent")), &[])?;
             vec![]
@@ -726,6 +850,96 @@ mod tests {
             fs::read_to_string(root.join("desktop.txt"))?,
             "target\r\ntop\r\nauto\r\nlocal"
         );
+        Ok(())
+    }
+    #[test]
+    fn quality_and_studio_choices_roundtrip_without_local_capture_permissions() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let camera = root.join("camera.json");
+        let studio = root.join("studio.json");
+        fs::write(&camera,br#"{"DeviceId":"secret","Photos":["secret"],"KeepTray":true,"ShareStudio":true,"Clap":true,"Mode":3,"Preset":6,"CameraEffects":8589934592,"LightPower":88,"LightX":-65,"DvdNoise":19,"PortraitControls":[45,60,55,50,45,20,60,10,40,65,125,155,100,120],"TargetHeight":2160,"QualityFirst":true,"Barrel":-30,"Rate":1,"Temporal":92,"Exposure":-24,"QualityVersion":1,"Controls":{"secret":{"Value":3}}}"#)?;
+        fs::write(&studio,br#"{"Rate":3,"Resolution":2,"Countdown":0,"Delay":false,"TrayOnly":true,"Camera":"secret","Mic":true,"SystemAudio":true,"Folder":"secret"}"#)?;
+        let db = open(root)?;
+        db.execute_batch("INSERT INTO hotkeys VALUES('studio.Z',3,90),('studio.F8',0,116)")?;
+        let original = serde_json::to_string(&Snapshot::capture(root, &db)?)?;
+        assert!(!original.contains("secret"));
+        let key = save(root)?;
+        fs::write(&camera,br#"{"Rate":0,"TargetHeight":1080,"Mode":2,"KeepTray":false,"ShareStudio":false,"Clap":false,"Photos":["local"]}"#)?;
+        fs::write(
+            &studio,
+            br#"{"Rate":1,"Mic":false,"SystemAudio":false,"Folder":"local"}"#,
+        )?;
+        db.execute_batch("DELETE FROM hotkeys")?;
+        load(root, &key)?;
+        let restored = Snapshot::capture(root, &db)?;
+        assert_eq!(original, serde_json::to_string(&restored)?);
+        assert_eq!(restored.hotkeys["studio.Z"], (3, 90));
+        assert_eq!(restored.hotkeys["studio.F8"], (0, 116));
+        let c = fields("camera.json", &fs::read(camera)?)?;
+        assert_eq!(c["TargetHeight"], 2160);
+        assert_eq!(c["CameraEffects"], 8589934592_i64);
+        assert_eq!(c["LightPower"], 88);
+        assert_eq!(c["DvdNoise"], 19);
+        assert_eq!(c["PortraitControls"][13], 120);
+        assert!(!valid_field(
+            "camera.json",
+            "PortraitControls",
+            &serde_json::json!([101, 3])
+        ));
+        assert_eq!(c["QualityFirst"], true);
+        assert_eq!(c["Mode"], 2);
+        assert_eq!(c["ShareStudio"], false);
+        assert_eq!(c["KeepTray"], false);
+        assert_eq!(c["Clap"], false);
+        assert_eq!(c["Photos"][0], "local");
+        let s = fields("studio.json", &fs::read(studio)?)?;
+        assert_eq!(s["Rate"], 3);
+        assert_eq!(s["Folder"], "local");
+        assert_eq!(s["Mic"], false);
+        assert_eq!(s["SystemAudio"], false);
+        for (k, v) in [
+            ("Rate", 2),
+            ("CameraEffects", 1_i64 << 34),
+            ("TargetHeight", 1439),
+            ("Strength", -10),
+            ("Clap", 1),
+        ] {
+            assert!(!valid_field("camera.json", k, &Value::from(v)));
+        }
+        Ok(())
+    }
+    #[test]
+    fn cooling_curve_is_ordered_and_legacy_restore_clears_the_override() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let config = root.join("cooling-settings.json");
+        let file = "cooling-settings.json";
+        fs::write(
+            &config,
+            br#"{"Low":30,"Middle":50,"High":90,"Delay":10,"Hysteresis":3,"Curve":null}"#,
+        )?;
+        let legacy = save(root)?;
+        fs::write(&config,br#"{"Low":35,"Middle":55,"High":95,"Delay":30,"Hysteresis":1,"Mix":2,"Curve":[20,20,45,20,60,55,89,100],"Sensors":["local"]}"#)?;
+        let new = save(root)?;
+        load(root, &legacy)?;
+        let restored = fields(file, &fs::read(&config)?)?;
+        assert_eq!(restored["Low"], 30);
+        assert!(!restored.contains_key("Curve"));
+        load(root, &new)?;
+        let restored = fields(file, &fs::read(config)?)?;
+        assert_eq!(restored["Curve"][6], 89);
+        assert_eq!(restored["Sensors"][0], "local");
+        for invalid in [
+            vec![19, 20, 50, 40],
+            vec![20, 20, 20, 30],
+            vec![20, 20, 35],
+            vec![25, 50, 90, 90],
+            vec![20, 50, 30, 40],
+            vec![20, 50, 89, 101],
+        ] {
+            assert!(!valid_field(file, "Curve", &serde_json::json!(invalid)));
+        }
         Ok(())
     }
     #[test]
