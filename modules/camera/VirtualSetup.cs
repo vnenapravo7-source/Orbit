@@ -91,8 +91,10 @@ static class VirtualSetup
                 if(child==null || parent.SubKeyCount!=1 || parent.ValueCount!=1 ||
                     child.SubKeyCount!=0 || child.ValueCount!=2 ||
                     !Object.Equals(parent.GetValue(""),"sTools Camera Source 1") ||
+                    parent.GetValueKind("")!=RegistryValueKind.String ||
                     !Object.Equals(child.GetValue("ThreadingModel"),"Both") ||
-                    child.GetValueKind("")!=RegistryValueKind.String)
+                    child.GetValueKind("ThreadingModel")!=RegistryValueKind.String ||
+                    !(child.GetValue("") is string) || child.GetValueKind("")!=RegistryValueKind.String)
                     return Availability.Conflict;
                 var registered=child.GetValue("") as string;
                 if(!IsSource(registered,file))return Availability.Conflict;
@@ -118,7 +120,9 @@ static class VirtualSetup
         }
         int error=code&65535;
         if(error==32 || error==33)return "Закройте приложения, которые используют виртуальную камеру, и повторите.";
-        if(error==183 || error==80)return "Каталог уже занят. Удалите прежний источник через sTools.";
+        if(error==183 || error==80)return "Папка или регистрация sTools Camera уже существует. Проверьте прежнюю установку в Program Files.";
+        if(error==1307 || error==1308)return "Windows отклонила назначение владельца sTools Camera. Нужна учётная запись администратора. Код "+error+".";
+        if(error==1314)return "Для изменения прав sTools Camera требуются полномочия администратора Windows. Код 1314.";
         if(error==5)return "Windows отказала в доступе при установке источника. Код 0x80070005.";
         return "Не удалось изменить источник. Код 0x"+code.ToString("X8")+".";
     }
@@ -131,6 +135,13 @@ static class VirtualSetup
     }
     // Called only by the explicit confirmation button. No installation from
     // startup, preview, session management, or gesture handlers.
+    internal static void RemoveForUninstall(Availability state, System.Action<Action> run)
+    {
+        if(state==Availability.Missing)return;
+        if(state!=Availability.Ready && state!=Availability.Outdated)
+            throw new InvalidOperationException("Не удалось подтвердить установку sTools Camera. Проверьте источник в разделе «Передача в приложения».");
+        run(Action.Remove);
+    }
     internal static void Change(Action action)
     {
         string verb=Verb(Status(),action);

@@ -73,33 +73,33 @@ fn require(condition: bool) -> Result<()> {
         Err(E_ACCESSDENIED.into())
     }
 }
-fn protected(path: &str) -> Result<()> {
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    let mut owner = PSID::default();
-    let mut acl = null_mut();
+fn acl_parts(sd: PSECURITY_DESCRIPTOR) -> Result<(PSID, *mut ACL)> {
+    let (mut owner, mut acl) = (PSID::default(), null_mut());
+    let (mut present, mut defaulted) = (FALSE, FALSE);
     unsafe {
-        GetNamedSecurityInfoW(
-            &HSTRING::from(path),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            Some(&mut acl),
-            None,
-            &mut sd,
-        )
-        .ok()?;
-        let _release = Security(sd);
+        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted)?;
+        GetSecurityDescriptorDacl(sd, &mut present, &mut acl, &mut defaulted)?;
+    }
+    require(present.as_bool() && !owner.0.is_null() && !acl.is_null())?;
+    Ok((owner, acl))
+}
+fn verify_descriptor(sd: PSECURITY_DESCRIPTOR, folder: bool) -> Result<()> {
+    let (owner, acl) = acl_parts(sd)?;
+    unsafe {
         let (mut flags, mut revision) = (0, 0);
         GetSecurityDescriptorControl(sd, &mut flags, &mut revision)?;
         require(
             flags & SE_DACL_PROTECTED.0 != 0
-                && !acl.is_null()
-                && !owner.0.is_null()
                 && IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool(),
         )?;
         require((*acl).AceCount == 4)?;
         let mut rights = 0;
+        // Exact effective entries, never inherited or inherit-only.
+        let expected_flags = if folder {
+            (OBJECT_INHERIT_ACE.0 | CONTAINER_INHERIT_ACE.0) as u8
+        } else {
+            0
+        };
         for i in 0..4 {
             let mut raw = null_mut::<c_void>();
             GetAce(acl, i, &mut raw)?;
@@ -107,6 +107,7 @@ fn protected(path: &str) -> Result<()> {
             let ace = &*raw.cast::<ACCESS_ALLOWED_ACE>();
             require(
                 ace.Header.AceType == 0
+                    && ace.Header.AceFlags == expected_flags
                     && ace.Header.AceSize as usize >= size_of::<ACCESS_ALLOWED_ACE>(),
             )?;
             let sid = PSID(std::ptr::addr_of!(ace.SidStart) as *mut c_void);
@@ -130,6 +131,95 @@ fn protected(path: &str) -> Result<()> {
             rights |= principal;
         }
         require(rights == 15)
+    }
+}
+const ACL_INFO: OBJECT_SECURITY_INFORMATION =
+    OBJECT_SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION.0 | DACL_SECURITY_INFORMATION.0);
+const SET_SECURITY: u32 = READ_CONTROL.0 | WRITE_DAC.0 | WRITE_OWNER.0;
+fn protected(path: &str, folder: bool) -> Result<()> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        GetNamedSecurityInfoW(
+            &HSTRING::from(path),
+            SE_FILE_OBJECT,
+            ACL_INFO,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        )
+        .ok()?;
+    }
+    let security = Security(sd);
+    verify_descriptor(security.0, folder)
+}
+fn handle_security(handle: HANDLE) -> Result<Security> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            ACL_INFO,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+        .ok()?;
+    }
+    Ok(Security(sd))
+}
+// Only for a new object (CreateDirectoryW success or CREATE_NEW). Never
+// change rights on objects discovered during an update or uninstall.
+fn seal_new(handle: HANDLE, desired: &Security, folder: bool) -> Result<()> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe {
+        GetFileInformationByHandle(handle, &mut info)?;
+    }
+    require(
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+            && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0) == folder
+            && (folder || info.nNumberOfLinks == 1),
+    )?;
+    let actual = handle_security(handle)?;
+    if verify_descriptor(actual.0, folder).is_ok() {
+        return Ok(());
+    }
+    // Some volumes assign a default owner or add inherited entries on create.
+    // Request exactly the original protected descriptor on the same handle.
+    verify_descriptor(desired.0, folder)?;
+    let (owner, acl) = acl_parts(desired.0)?;
+    unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            ACL_INFO | PROTECTED_DACL_SECURITY_INFORMATION,
+            Some(owner),
+            None,
+            Some(acl),
+            None,
+        )
+        .ok()?;
+    }
+    let confirmed = handle_security(handle)?;
+    verify_descriptor(confirmed.0, folder)
+}
+fn seal_new_directory(dir: &str, desired: &Security) -> Result<()> {
+    unsafe {
+        let handle = CreateFileW(
+            &HSTRING::from(dir),
+            SET_SECURITY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )?;
+        let result = seal_new(handle, desired, true);
+        CloseHandle(handle)?;
+        result
     }
 }
 struct Key(HKEY);
@@ -254,7 +344,7 @@ fn write_dll(file: &str) -> Result<()> {
     unsafe {
         let handle = CreateFileW(
             &HSTRING::from(file),
-            GENERIC_WRITE.0,
+            GENERIC_WRITE.0 | SET_SECURITY | DELETE.0,
             FILE_SHARE_MODE(0),
             Some(&security.attributes()),
             CREATE_NEW,
@@ -262,14 +352,29 @@ fn write_dll(file: &str) -> Result<()> {
             None,
         )?;
         let mut bytes = 0;
-        let result = WriteFile(handle, Some(DLL), Some(&mut bytes), None)
+        let result = seal_new(handle, &security, false)
+            .and_then(|_| WriteFile(handle, Some(DLL), Some(&mut bytes), None))
             .and_then(|_| require(bytes as usize == DLL.len()))
             .and_then(|_| FlushFileBuffers(handle));
+        // Delete a failed write through its own handle. A partial unsecured
+        // inactive slot must not block a later retry or point at a new path.
+        let rollback = if result.is_err() {
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            SetFileInformationByHandle(
+                handle,
+                FileDispositionInfo,
+                std::ptr::addr_of!(disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } else {
+            Ok(())
+        };
         CloseHandle(handle)?;
+        rollback?;
         result?;
     }
     path_check(file, false)?;
-    protected(file)?;
+    protected(file, false)?;
     require(fs::read(file)? == DLL)
 }
 fn register(file: &str) -> Result<()> {
@@ -292,19 +397,25 @@ fn register(file: &str) -> Result<()> {
     result
 }
 fn install(dir: &str, file: &str) -> Result<()> {
+    stage(2);
     let security = Security::new(FOLDER)?;
     // Never adopt or write into a pre-existing directory.
     unsafe {
         CreateDirectoryW(&HSTRING::from(dir), Some(&security.attributes()))?;
     }
+    let mut wrote = false;
     let result = (|| {
         path_check(dir, true)?;
-        protected(dir)?;
+        seal_new_directory(dir, &security)?;
+        protected(dir, true)?;
+        stage(5);
         write_dll(file)?;
+        wrote = true;
+        stage(6);
         register(file)
     })();
     if result.is_err() {
-        if Path::new(file).try_exists()? {
+        if wrote {
             fs::remove_file(file)?;
         }
         fs::remove_dir(dir)?;
@@ -335,7 +446,7 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
     };
     stage(2);
     path_check(dir, true)?;
-    protected(dir)?;
+    protected(dir, true)?;
     stage(3);
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
@@ -344,7 +455,7 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
     for file in files {
         if Path::new(file).try_exists()? {
             path_check(file, false)?;
-            protected(file)?;
+            protected(file, false)?;
         }
     }
     Ok(Registration {
@@ -354,18 +465,31 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
     })
 }
 
+fn matches_payload(file: &str) -> Result<bool> {
+    if !Path::new(file).try_exists()? {
+        return Ok(false);
+    }
+    path_check(file, false)?;
+    Ok(fs::metadata(file)?.len() == DLL.len() as u64 && fs::read(file)? == DLL)
+}
 fn update(dir: &str) -> Result<()> {
     let files = slots(dir);
     let reg = registered(dir, &files, true)?;
     let file = &files[1 - reg.selected];
-    // This is the inactive slot. Never delete or rewrite the live slot.
-    // An interrupted previous update can be recovered on the next attempt.
+    // Never delete or rewrite the live DLL. An interrupted previous attempt
+    // may already have written the other, ACL-verified copy before publication.
     stage(4);
-    if Path::new(file).try_exists()? {
-        fs::remove_file(file)?;
+    if matches_payload(&files[reg.selected])? {
+        stage(6);
+        return reg.server.matches("", &files[reg.selected]);
     }
-    stage(5);
-    write_dll(file)?;
+    if !matches_payload(file)? {
+        if Path::new(file).try_exists()? {
+            fs::remove_file(file)?;
+        }
+        stage(5);
+        write_dll(file)?;
+    }
     stage(6);
     reg.server.matches("", &files[reg.selected])?;
     reg.server.set("", file)
@@ -407,6 +531,7 @@ fn verb(args: &[String]) -> Result<Operation> {
 }
 fn run() -> Result<()> {
     let command = verb(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    stage(2);
     let (dir, file) = paths()?;
     match command {
         Operation::Install => install(&dir, &file),
@@ -414,19 +539,50 @@ fn run() -> Result<()> {
         Operation::Remove => remove(&dir),
     }
 }
+fn diagnostic(step: i32, code: HRESULT) -> i32 {
+    if step != 0 && code == E_ACCESSDENIED {
+        0x5300 + step
+    } else {
+        code.0
+    }
+}
 fn main() {
     if let Err(e) = run() {
         let step = STAGE.load(std::sync::atomic::Ordering::Relaxed);
-        if step != 0 && e.code() == E_ACCESSDENIED {
-            std::process::exit(0x5300 + step);
-        }
-        std::process::exit(e.code().0);
+        std::process::exit(diagnostic(step, e.code()));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn access_denied_reports_stage_only() {
+        assert_eq!(diagnostic(0, E_ACCESSDENIED), E_ACCESSDENIED.0);
+        for step in 1..=6 {
+            assert_eq!(diagnostic(step, E_ACCESSDENIED), 0x5300 + step);
+            assert_eq!(diagnostic(step, E_INVALIDARG), E_INVALIDARG.0);
+        }
+    }
+
+    #[test]
+    fn exact_owner_and_effective_acl() {
+        for (text, folder) in [(ACCESS, false), (FOLDER, true)] {
+            let security = Security::new(text).unwrap();
+            assert!(verify_descriptor(security.0, folder).is_ok());
+            assert!(verify_descriptor(security.0, !folder).is_err());
+        }
+        for text in [
+            w!("O:BUG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;BU)(A;;FRFX;;;LS)"),
+            w!("O:BAG:BAD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;BU)(A;;FRFX;;;LS)"),
+            w!("O:BAG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;BU)(A;;FRFX;;;LS)"),
+            w!("O:BAG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;BU)(A;;FRFX;;;BU)"),
+            w!("O:BAG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;BU)(A;OIIO;FRFX;;;LS)"),
+        ] {
+            let security = Security::new(text).unwrap();
+            assert!(verify_descriptor(security.0, false).is_err());
+        }
+    }
     #[test]
     fn immutable_payload_and_verbs() {
         let files = slots(r"C:\Program Files\sTools Camera");

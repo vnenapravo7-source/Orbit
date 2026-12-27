@@ -112,6 +112,14 @@ try {
     cargo build --locked --target $target --target-dir target --release --bin hub
     if ($LASTEXITCODE) { throw 'sTools build failed' }
     Copy-Item "$bin\hub.exe" dist\sTools.exe
+    Copy-Item packages.sha256 dist\packages.sha256
+    $archives = foreach ($id in ($ids | Sort-Object)) {
+        $digest = (Get-FileHash "dist\compressed\$id.exe.gz" -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $id.exe.gz"
+    }
+    Set-Content -LiteralPath 'dist\compressed.sha256' -Encoding Ascii -Value $archives
+    $hubHash = (Get-FileHash 'dist\sTools.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath 'dist\SHA256SUMS' -Encoding Ascii -Value (@("$hubHash  sTools.exe") + $archives)
     if ($Test) {
         cargo test --locked --target $target --target-dir target --release
         if ($LASTEXITCODE) { throw 'Native checks failed' }

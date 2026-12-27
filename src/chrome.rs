@@ -105,7 +105,7 @@ pub fn popup<T: slint::ComponentHandle + 'static>(component: &T, radius: usize) 
     attach(component, true, radius);
 }
 
-pub fn show(ui: &crate::Hub) -> Result<(), slint::PlatformError> {
+pub fn show<T: ComponentHandle + 'static>(ui: &T) -> Result<(), slint::PlatformError> {
     ui.show()?;
     attach(ui, false, 17);
     Ok(())

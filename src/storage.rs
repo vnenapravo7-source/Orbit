@@ -154,7 +154,34 @@ pub fn retire(root: &Path) -> Status {
     }
 }
 
-fn archive_cleanup(id: &str) -> Status {
+// A virtual source is a machine component installed by an explicit UAC
+// action. Only invoke its hash-checked adapter when registered.
+// The adapter and its own embedded helper both validate ownership again.
+fn camera_source_registered() -> Result<bool, String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Registry::*;
+    let mut key = HKEY::default();
+    let result = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Classes\CLSID\{8073F0CF-C152-4FF2-B4B5-176F0CB289A4}"),
+            None,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    };
+    if matches!(result, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+        return Ok(false);
+    }
+    result
+        .ok()
+        .map_err(|e| format!("Не удалось проверить источник sTools Camera · {e}"))?;
+    unsafe { RegCloseKey(key) }.ok().map_err(err)?;
+    Ok(true)
+}
+
+fn cleanup_content(id: &str) -> Status {
     let root = packages::root();
     let temporary = !launcher(&root, id, false)?;
     if temporary {
@@ -171,7 +198,8 @@ fn archive_cleanup(id: &str) -> Status {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(err)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(if id == "camera" { 300 } else { 120 });
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
@@ -181,7 +209,7 @@ fn archive_cleanup(id: &str) -> Status {
                 failed => {
                     // This is only the private cleanup helper we just spawned.
                     let reason = failed.err().map(err).unwrap_or_else(|| {
-                        "Превышено время проверки архива. Повторите удаление.".into()
+                        "Превышено время удаления компонента. Повторите удаление.".into()
                     });
                     if let Err(e) = child.kill() {
                         return Err(format!("{reason} Не удалось остановить проверку: {e}"));
@@ -227,6 +255,11 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
     if uninstall {
         launcher(&root, id, false)?;
         profiles::preflight(&root, id)?;
+        // Ask before removing any settings or models. A declined UAC prompt
+        // leaves this module intact and the confirmation can be retried.
+        if id == "camera" && camera_source_registered()? {
+            cleanup_content(id)?;
+        }
     }
     let mut archive = false;
     for a in index().iter().filter(|a| {
@@ -245,7 +278,7 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
         }
     }
     if archive {
-        archive_cleanup(id)?;
+        cleanup_content(id)?;
     }
     if uninstall {
         profiles::remove(&root, id)?;

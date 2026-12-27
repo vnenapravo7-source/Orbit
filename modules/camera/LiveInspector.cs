@@ -19,6 +19,36 @@ partial class Tool
         internal Label Status,Description;
         internal CameraTable.Entry Item;
     }
+    // Draw the arrow with the button, independent of symbol font coverage.
+    sealed class ModelButton : MediaButton
+    {
+        internal ModelButton(Action action):base("",119,action){}
+        protected override void DrawContent(Graphics g, Color color)
+        {
+            if(String.IsNullOrEmpty(Text) || !Char.IsDigit(Text[0]))
+            {
+                base.DrawContent(g,color);
+                return;
+            }
+            int r=Math.Max(4,Height/7),cy=Height/2;
+            int caption=TextRenderer.MeasureText(g,Text,Font,Size.Empty,
+                TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width;
+            int left=Math.Max(r+6,(Width-caption-r)/2);
+            if(Width-left-2*r-3<caption)
+            {
+                base.DrawContent(g,color);
+                return;
+            }
+            using(var pen=new Pen(color,Math.Max(1f,Height/22f)))
+            {
+                g.DrawLine(pen,left,cy-r-2,left,cy+r-2);
+                g.DrawLines(pen,new[]{new Point(left-r,cy-2),new Point(left,cy+r-2),new Point(left+r,cy-2)});
+                g.DrawLine(pen,left-r-1,cy+r+2,left+r+1,cy+r+2);
+            }
+            int start=left+2*r;
+            MediaStyle.Draw(g,Text,Font,new Rectangle(start,0,Width-start-3,Height),color);
+        }
+    }
     readonly List<InspectorItem> items=new List<InspectorItem>();
     readonly MediaSlider frameSpeed=new MediaSlider("Скорость слежения",1,100,50,FieldWidth,"%");
     bool showingEffects;
@@ -40,7 +70,10 @@ partial class Tool
         var on=new MediaCheck(ShortName(item),212){AccessibleName=item.Name};
         var status=MediaStyle.Label("",119,34);
         status.TextAlign=ContentAlignment.MiddleRight;
-        var get=Button("",119,()=>ToggleDownload(flag));
+        var get=new ModelButton(delegate{
+            try { ToggleDownload(flag); }
+            catch(Exception e) { State(e.GetBaseException().Message); }
+        });
         get.AccessibleName="Загрузить или отменить · "+item.Name;
         hint.SetToolTip(on,item.Description);
         hint.SetToolTip(get,
@@ -118,7 +151,7 @@ partial class Tool
                 entry.Status.Visible=!button;
                 if(button)
                 {
-                    string text=fetch?"Стоп · "+percentages[id]+"%":"↓ "+CameraAssets.Size(missing);
+                    string text=fetch?"Стоп · "+percentages[id]+"%":CameraAssets.Size(missing);
                     if(entry.Install.Text!=text)entry.Install.Text=text;
                 }
                 else

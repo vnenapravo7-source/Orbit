@@ -4,7 +4,7 @@
 #[path = "../src/charge.rs"]
 mod charge;
 #[path = "../src/chrome.rs"]
-mod chrome;
+pub mod chrome;
 use hub::core::{Item, Store};
 use std::time::Duration;
 use windows::{

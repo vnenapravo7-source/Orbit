@@ -153,13 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if flag("small") {
         ui.window().set_size(LogicalSize::new(855., 570.));
     }
-    ui.show()?;
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
-        if let Some(ui) = weak.upgrade() {
-            chrome::apply(ui.window(), false, 18);
-        }
-    });
+    chrome::show(&ui)?;
     slint::Timer::single_shot(std::time::Duration::from_secs(170), || {
         slint::quit_event_loop().unwrap()
     });

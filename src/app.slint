@@ -358,7 +358,7 @@ export component Hub inherits Window {
     VerticalLayout{padding:11px;spacing:1px;
      HorizontalLayout{height:34px;spacing:10px;Icon{code:m.id;inset:m.active;}
       Txt{text:m.title;font-weight:600;font-size:14px;wrap:word-wrap;horizontal-stretch:1;}}
-     Txt{text:root.removal==m.id ? "Удалить все данные модуля?" : m.info;color:root.removal==m.id ? Theme.accent : Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
+     Txt{text:root.removal==m.id ? (m.id=="camera" ? "Удалить данные и sTools Camera?" : "Удалить все данные модуля?") : m.info;color:root.removal==m.id ? Theme.accent : Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
      if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : root.cleaning ? "Удаление…" : "Установка…";}
      if !m.stopping && !m.installing && root.removal==m.id:HorizontalLayout{spacing:4px;height:28px;
       FlatButton{label:"Отмена";hit=>{root.removal="";}}
@@ -449,24 +449,26 @@ export component Hub inherits Window {
      Btn{width:149px;label:"Открыть папку";hit=>{root.action("data-folder","",0);}}
     }
     Rectangle{height:1px;background:Theme.low;}
-    HorizontalLayout{height:38px;spacing:10px;
+    HorizontalLayout{height:38px;spacing:10px;padding-top:5px;padding-bottom:5px;
      Txt{text:"Загруженные компоненты";font-weight:600;font-size:18px;horizontal-stretch:1;}
      FlatButton{width:104px;label:"Обновить";hit=>{root.removal="";root.action("storage","",0);}}
     }
-    Txt{text:"Выключите модуль перед удалением. Указан размер загрузки. Удаление модуля стирает также его настройки. Можно удалить отдельную модель, сохранив настройки.";wrap:word-wrap;color:Theme.sub;font-size:14px;height:60px;}
+    Txt{text:"Сначала выключите модуль. Если удалить только модель, настройки останутся. При удалении модуля стираются его настройки и все загрузки.";wrap:word-wrap;color:Theme.sub;font-size:14px;height:54px;}
     if root.storage-rows.length==0:Txt{text:"Загруженных компонентов нет.";height:44px;color:Theme.sub;}
-    store-list:=ScrollPane{viewport-height:root.storage-rows.length * 62px;position<=>root.scroll-y;
+    store-list:=ScrollPane{viewport-height:root.storage-rows.length * 54px;position<=>root.scroll-y;
      for item[i] in root.storage-rows:Rectangle{
-      y:i * 62px;width:store-list.visible-width;height:62px;
+      y:i * 54px;width:store-list.visible-width;height:54px;
       Rectangle{y:parent.height - 1px;height:1px;background:Theme.sub.with-alpha(0.16);}
       HorizontalLayout{padding-left:4px;padding-right:6px;spacing:10px;
        Txt{text:item.title;wrap:word-wrap;font-size:14px;horizontal-stretch:1;}
        Txt{text:item.size;width:92px;color:Theme.sub;font-size:13px;horizontal-alignment:right;}
-       if item.blocked || root.downloading:Txt{width:163px;color:Theme.sub;font-size:13px;horizontal-alignment:center;text:item.blocked ? "Модуль включён" : root.cleaning ? "Удаление…" : "Идёт установка";}
-       if !item.blocked && !root.downloading && root.removal!=item.key:FlatButton{width:163px;label:item.whole ? "Удалить модуль" : "Удалить компонент";hit=>{root.removal=item.key;}}
-       if !item.blocked && !root.downloading && root.removal==item.key:HorizontalLayout{width:163px;spacing:6px;
-        FlatButton{label:"Отмена";hit=>{root.removal="";}}
-        FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("purge",item.key,0);}}
+       Rectangle{width:163px;
+        if item.blocked || root.downloading:Txt{color:Theme.sub;font-size:13px;horizontal-alignment:center;text:item.blocked ? "Модуль включён" : root.cleaning ? "Удаление…" : "Идёт установка";}
+        if !item.blocked && !root.downloading && root.removal!=item.key:FlatButton{y:(parent.height - self.height)/2;width:parent.width;label:item.whole ? "Удалить модуль" : "Удалить компонент";hit=>{root.removal=item.key;}}
+        if !item.blocked && !root.downloading && root.removal==item.key:HorizontalLayout{y:(parent.height - self.height)/2;width:parent.width;height:28px;spacing:6px;
+         FlatButton{label:"Отмена";hit=>{root.removal="";}}
+         FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("purge",item.key,0);}}
+        }
        }
       }
      }

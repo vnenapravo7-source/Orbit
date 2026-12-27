@@ -26,7 +26,13 @@ fn compact_size(bytes: u64) -> String {
         format!("{} КиБ", bytes.div_ceil(1024))
     } else {
         let mib = bytes as f64 / MIB as f64;
-        let digits = if mib >= 100.0 {0} else if mib >= 10.0 {1} else {2};
+        let digits = if mib >= 100.0 {
+            0
+        } else if mib >= 10.0 {
+            1
+        } else {
+            2
+        };
         format!("{mib:.digits$} МиБ").replace('.', ",")
     }
 }
@@ -36,8 +42,8 @@ fn catalog_sizes_fit_four_columns() {
     assert_eq!(compact_size(54_989_293), "52,4 МиБ");
     assert_eq!(compact_size(121_361_804), "116 МиБ");
     for id in CATALOG {
-        let label=size(id.0);
-        assert!(label.chars().count()<=8,"{label}");
+        let label = size(id.0);
+        assert!(label.chars().count() <= 8, "{label}");
         assert!(!label.starts_with("0 "));
     }
 }

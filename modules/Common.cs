@@ -985,6 +985,15 @@ abstract class Orbit : Form
             }
 #endif
 #if CAMERA
+            if (args.Length==2 && args[1]=="--remove-content")
+            {
+                using(var owner=Process.GetProcessById(Int32.Parse(args[0])))
+                {
+                    if(owner.HasExited)throw new OperationCanceledException("sTools закрыт.");
+                    VirtualSetup.RemoveForUninstall(VirtualSetup.Status(), VirtualSetup.Change);
+                }
+                return 0;
+            }
             CameraIdentity.Begin();
 #endif
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);

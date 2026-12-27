@@ -127,6 +127,24 @@ static class VirtualCameraTests
         foreach(string other in new[]{null,"",file+".other",file+@"\..\evil.dll",@"C:\Users\user\sTools.CameraSource.B.dll"})
             Check(!VirtualSetup.IsSource(other,file),"reject unrelated registration");
         for(int i=1;i<=6;i++)Check(VirtualSetup.Explain(0x5300+i).Contains("530"+i),"setup error stage");
+        foreach(VirtualSetup.Availability state in Enum.GetValues(typeof(VirtualSetup.Availability)))
+        {
+            int calls=0;
+            bool refused=false;
+            try { VirtualSetup.RemoveForUninstall(state, action=>{
+                Check(action==VirtualSetup.Action.Remove,"only remove during uninstall");
+                ++calls;
+            }); }
+            catch(InvalidOperationException){refused=true;}
+            bool ours=state==VirtualSetup.Availability.Ready || state==VirtualSetup.Availability.Outdated;
+            Check(calls==(ours?1:0) && refused==(!ours && state!=VirtualSetup.Availability.Missing),
+                "safe catalog uninstall for "+state);
+        }
+        bool cancelled=false;
+        try { VirtualSetup.RemoveForUninstall(VirtualSetup.Availability.Ready,
+                action=>{throw new OperationCanceledException();}); }
+        catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled,"declined system removal must cancel the catalog action");
         string digest=VirtualSetup.ReadHash();
         Check(digest.Length==64 && digest.All(Uri.IsHexDigit),"embedded source hash");
         using(var setup=typeof(VirtualSetup).Assembly.GetManifestResourceStream(VirtualSetup.Resource))
