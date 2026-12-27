@@ -1,7 +1,7 @@
 use super::*;
 use slint::{LogicalSize, PhysicalPosition};
 use windows::Win32::{
-    Foundation::POINT,
+    Foundation::{POINT, RECT},
     Graphics::Gdi::*,
     UI::{HiDpi::*, WindowsAndMessaging::GetCursorPos},
 };
@@ -17,6 +17,42 @@ pub fn names(db: &Store, items: &mut [Item]) {
         }
     }
 }
+// Keep the panel inside the taskbar monitor's work area at its own DPI.
+fn anchored(
+    work: RECT,
+    cursor: POINT,
+    scale: f32,
+    count: usize,
+) -> (PhysicalPosition, LogicalSize) {
+    let margin = (12. * scale).round() as i32;
+    let width = ((372. * scale).round() as i32)
+        .min(work.right - work.left - 2 * margin)
+        .max(1);
+    let height = (((62. + count.clamp(1, 5) as f32 * 94.) * scale).round() as i32)
+        .min(work.bottom - work.top - 2 * margin)
+        .max(1);
+    let x = if cursor.x < work.left {
+        work.left + margin
+    } else {
+        (cursor.x - width / 2)
+            .min(work.right - width - margin)
+            .max(work.left + margin)
+    };
+    let y = if cursor.y < work.top {
+        work.top + margin
+    } else if cursor.x < work.left || cursor.x >= work.right {
+        (cursor.y - height / 2)
+            .min(work.bottom - height - margin)
+            .max(work.top + margin)
+    } else {
+        work.bottom - height - margin
+    };
+    (
+        PhysicalPosition::new(x, y),
+        LogicalSize::new(width as f32 / scale, height as f32 / scale),
+    )
+}
+
 fn geometry(count: usize) -> (PhysicalPosition, LogicalSize) {
     unsafe {
         let mut p = POINT::default();
@@ -30,15 +66,13 @@ fn geometry(count: usize) -> (PhysicalPosition, LogicalSize) {
         let mut y = 96;
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         let scale = x.max(48) as f32 / 96.;
-        let mut size = LogicalSize::new(372., 55. + count.clamp(1, 5) as f32 * 94.);
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return (PhysicalPosition::new(p.x, p.y), size);
+            return (
+                PhysicalPosition::new(p.x, p.y),
+                LogicalSize::new(372., 156.),
+            );
         }
-        let r = info.rcWork;
-        size.height = size.height.min((r.bottom - r.top - 24) as f32 / scale);
-        let left = (r.right - (size.width * scale) as i32 - 12).max(r.left);
-        let top = (r.bottom - (size.height * scale) as i32 - 12).max(r.top);
-        (PhysicalPosition::new(left, top), size)
+        anchored(info.rcWork, p, scale, count)
     }
 }
 impl State {
@@ -63,8 +97,8 @@ impl State {
     }
     fn position(&self) {
         let (p, size) = geometry(self.fly.get_screens().row_count());
-        self.fly.window().set_size(size);
         self.fly.window().set_position(p);
+        self.fly.window().set_size(size);
     }
     pub fn update_panel(&self) {
         let old = self.fly.get_screens();
@@ -74,6 +108,7 @@ impl State {
             .into_iter()
             .flatten()
             .map(|d| Device {
+                manual: false,
                 key: d.0.as_str().into(),
                 title: d.1.as_str().into(),
                 level: d.2,
@@ -94,6 +129,13 @@ impl State {
         }
     }
     pub fn display_command(&mut self, ui: &Hub, key: &str, value: i32) {
+        if !self
+            .cache
+            .get("brightness")
+            .is_some_and(|rows| rows.iter().any(|r| r.0 == key))
+        {
+            return;
+        }
         let targets = self
             .cache
             .get("brightness")
@@ -105,7 +147,14 @@ impl State {
         for id in targets {
             let lo = self.pref(&format!("lo/{id}"), 0);
             let hi = self.pref(&format!("hi/{id}"), 100);
-            let v = value.clamp(lo.min(hi), lo.max(hi));
+            let v = value.clamp(lo.min(hi), lo.max(hi)).clamp(0, 100);
+            // Consecutive wheel events should accumulate while the driver reads
+            // back the last write. Only the view advances, not the hardware cache.
+            let model = self.fly.get_screens();
+            if let Some((i, mut screen)) = model.iter().enumerate().find(|(_, d)| d.key == id) {
+                screen.level = v;
+                model.set_row_data(i, screen);
+            }
             self.request(
                 ui,
                 "brightness",
@@ -118,13 +167,21 @@ impl State {
         }
     }
     pub fn display_settings(&mut self, ui: &Hub, key: &str) -> Status {
-        let name = ui
-            .get_devices()
-            .iter()
-            .find(|d| d.key == key)
-            .ok_or("Монитор отключён")?
-            .title;
-        ui.set_display_name(name);
+        if !ui.get_devices().iter().any(|d| d.key == key) {
+            return Err("Монитор отключён".into());
+        }
+        // Never save an automatically generated EDID/connector label as an
+        // alias merely because the user edited the brightness limits.
+        let name: Option<String> = self
+            .db
+            .0
+            .query_row(
+                "SELECT (SELECT name FROM names WHERE device=?)",
+                [key],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        ui.set_display_name(name.unwrap_or_default().into());
         ui.set_display_id(key.into());
         ui.set_minimum(self.pref(&format!("lo/{key}"), 0));
         ui.set_maximum(self.pref(&format!("hi/{key}"), 100));
@@ -139,23 +196,30 @@ impl State {
         if name.chars().count() > 64 {
             return Err("До 64 символов в названии".into());
         }
+        let tx = self.db.0.transaction().map_err(err)?;
         if name.trim().is_empty() {
-            self.db
-                .0
-                .execute("DELETE FROM names WHERE device=?", [&key])
+            tx.execute("DELETE FROM names WHERE device=?", [&key])
                 .map_err(err)?;
         } else {
-            self.db
-                .0
-                .execute(
-                    "INSERT OR REPLACE INTO names VALUES(?,?)",
-                    [&key, name.trim()],
-                )
-                .map_err(err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO names VALUES(?,?)",
+                [&key, name.trim()],
+            )
+            .map_err(err)?;
         }
-        self.save(&format!("lo/{key}"), ui.get_minimum())?;
-        self.save(&format!("hi/{key}"), ui.get_maximum())?;
-        self.save("step", ui.get_step())?;
+        for (setting, value) in [
+            (format!("lo/{key}"), ui.get_minimum()),
+            (format!("hi/{key}"), ui.get_maximum()),
+            ("step".to_string(), ui.get_step()),
+        ] {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings VALUES(?,?)",
+                rusqlite::params![setting, value],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        self.fly.set_step(ui.get_step());
         self.go(ui, "brightness")
     }
 }
@@ -206,4 +270,28 @@ pub fn connect(ui: &Hub, panel: &BrightPanel) {
             ui.invoke_nav("brightness".into());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn panel_fits_taskbar_monitor_at_high_dpi() {
+        let work = RECT {
+            left: -1280,
+            right: 0,
+            top: 60,
+            bottom: 720,
+        };
+        for cursor in [
+            POINT { x: -1250, y: 24 },
+            POINT { x: -60, y: 742 },
+            POINT { x: -1290, y: 120 },
+        ] {
+            let (origin, size) = anchored(work, cursor, 2., 5);
+            assert!(origin.x >= work.left && origin.y >= work.top);
+            assert!(origin.x + (size.width * 2.).round() as i32 <= work.right);
+            assert!(origin.y + (size.height * 2.).round() as i32 <= work.bottom);
+        }
+    }
 }

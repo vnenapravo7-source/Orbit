@@ -1,4 +1,9 @@
 #![windows_subsystem = "windows"]
+mod backup;
+mod charge;
+mod maintenance;
+mod shortcuts;
+
 use hub::core::*;
 use slint::{ComponentHandle, Model, VecModel};
 use std::{
@@ -13,11 +18,12 @@ mod effects;
 mod packages;
 mod platform;
 mod webp;
-slint::slint! {export {Hub,Card,Device,BrightPanel} from "src/app.slint";}
+slint::slint! {export {Hub,Card,Device,BrightPanel,Shortcut} from "src/app.slint";}
 use packages::{installed, module};
 use std::sync::mpsc::{channel, Receiver, Sender};
 type Status = Result<(), String>;
 enum Event {
+    Update(Result<Option<maintenance::Update>, String>),
     Hardware(String, Output),
     Stream(u64, Option<String>),
     Read(String, Output),
@@ -25,13 +31,17 @@ enum Event {
     Progress(usize, usize, String),
 }
 struct State {
+    update: Option<maintenance::Update>,
+    tray_ok: bool,
     fly: BrightPanel,
+    charge: Option<charge::Widget>,
     db: Store,
     workers: HashMap<String, Child>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     busy: HashMap<String, VecDeque<Request>>,
     low: HashSet<String>,
+    manual: HashSet<String>,
     cache: HashMap<String, Vec<Item>>,
     eq: String,
     tick: u64,
@@ -44,7 +54,8 @@ fn native(id: &str) -> bool {
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
-fn rows(ui: &Hub, items: &[Item], db: &Store) {
+fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
+    ui.set_has_sessions(items.iter().any(|d| d.0.starts_with("app:")));
     let data: Vec<_> = items
         .iter()
         .map(|Item(key, title, level, muted)| Device {
@@ -52,6 +63,7 @@ fn rows(ui: &Hub, items: &[Item], db: &Store) {
             title: title.as_str().into(),
             level: *level,
             muted: *muted,
+            manual: manual.contains(key),
             session: key.starts_with("app:"),
             output: key.starts_with("out:"),
             preferred: db
@@ -141,15 +153,25 @@ impl State {
     }
     fn launch(&mut self, ui: &Hub, id: &str) -> Status {
         if native(id) {
+            if id == "battery" {
+                self.charge = Some(charge::Widget::new(&self.db)?);
+            }
             if id == "audio" && self.pref("auto", 0) == 1 {
                 self.guard(ui, true)?
             }
             if id == "audio" {
-                ui.set_audio_key(platform::audio_hotkey(true).is_ok());
+                let binding = shortcuts::audio(&self.db);
+                ui.set_audio_key(binding.1 != 0 && platform::audio_hotkey(Some(binding)).is_ok());
             }
             self.request(ui, id, Request::default());
         } else {
-            let c = packages::start(id, ui.get_dark(), 0, self.active("audio"))?;
+            let c = packages::start(
+                id,
+                ui.get_dark(),
+                0,
+                self.active("audio"),
+                &shortcuts::env(&self.db, id),
+            )?;
             self.workers.insert(id.into(), c);
         }
         Ok(())
@@ -159,8 +181,9 @@ impl State {
             packages::stop(c)
         }
         ui.set_guarded(false);
+        self.manual.clear();
         if on {
-            let c = packages::start("audio", false, ui.get_ceiling(), false)?;
+            let c = packages::start("audio", false, ui.get_ceiling(), false, "")?;
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
@@ -242,12 +265,16 @@ impl State {
                 return packages::show(id);
             }
         }
+        ui.set_passkey("".into());
+        ui.set_confirm(false);
+        ui.set_selected_key(-1);
         ui.set_page(id.into());
         ui.set_heading(
             m.map_or(
                 match id {
                     "active" => "Включённые",
-                    "about" => "sTools   0.3.1",
+                    "about" => "sTools   0.4.0",
+                    "settings" => "Настройки",
                     "eq" => "Эквалайзер",
                     "display" => "Настройка экрана",
                     "hardware" => "Драйвер устройства",
@@ -261,7 +288,12 @@ impl State {
         ui.set_status("".into());
         ui.set_mixer(false);
         if native(id) {
-            rows(ui, self.cache.get(id).map_or(&[], Vec::as_slice), &self.db);
+            rows(
+                ui,
+                self.cache.get(id).map_or(&[], Vec::as_slice),
+                &self.db,
+                &self.manual,
+            );
             self.request(ui, id, Request::default())
         } else {
             self.catalog(ui);
@@ -276,6 +308,74 @@ impl State {
     fn action(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
         let page = ui.get_page();
         match action {
+            "key-edit" | "key-reset" | "key-save" => self.edit_key(ui, action, value)?,
+            "autorun" => {
+                maintenance::toggle_start(!ui.get_autostart())?;
+                ui.set_autostart(maintenance::autostart());
+            }
+            "archive" => {
+                self.flush_profile()?;
+                ui.set_passkey(backup::export()?.into());
+                ui.set_confirm(false);
+                ui.set_status(
+                    "Копия сохранена. Скопируйте ключ и храните отдельно от файла.".into(),
+                );
+            }
+            "backup-folder" => maintenance::folder(&backup::directory())?,
+            "restore" => {
+                if !ui.get_confirm() {
+                    ui.set_confirm(true);
+                    ui.set_status("Текущие настройки будут заменены. После восстановления откройте sTools снова.".into());
+                } else {
+                    ui.set_confirm(false);
+                    self.flush_profile()?;
+                    self.stop_stream(ui);
+                    std::thread::scope(|scope| {
+                        for (_, c) in self.workers.drain() {
+                            scope.spawn(move || packages::stop(c));
+                        }
+                    });
+                    if let Err(e) = backup::restore(ui.get_passkey().trim()) {
+                        for m in CATALOG {
+                            if self.active(m.0) {
+                                self.launch(ui, m.0)?
+                            }
+                        }
+                        return Err(e);
+                    }
+                    slint::quit_event_loop().map_err(err)?;
+                }
+            }
+            "update" => {
+                if self.update.is_some() {
+                    self.flush_profile()?;
+                    self.update.as_ref().unwrap().replace()?;
+                    slint::quit_event_loop().map_err(err)?
+                } else if !ui.get_checking() {
+                    ui.set_checking(true);
+                    let tx = self.tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Event::Update(maintenance::check()));
+                    });
+                }
+            }
+            "frame" => match value {
+                0 => ui.window().set_minimized(true),
+                1 => ui.window().set_maximized(!ui.window().is_maximized()),
+                _ if self.tray_ok => ui.hide().map_err(err)?,
+                _ => slint::quit_event_loop().map_err(err)?,
+            },
+            "drag" | "resize" => {
+                use slint::winit_030::{winit::window::ResizeDirection, WinitWindowAccessor};
+                ui.window().with_winit_window(|w| {
+                    if action == "drag" {
+                        w.drag_window()
+                    } else {
+                        w.drag_resize_window(ResizeDirection::SouthEast)
+                    }
+                });
+            }
+
             "exit" => slint::quit_event_loop().map_err(err)?,
             "refresh" => self.request(ui, &page, Request::default()),
             "filter" => self.catalog(ui),
@@ -305,16 +405,22 @@ impl State {
                         packages::stop(c)
                     }
                     if key == "audio" {
+                        self.manual.clear();
                         self.stop_stream(ui);
                         if let Some(voice) = self.workers.remove("voice") {
                             packages::stop(voice);
                             self.launch(ui, "voice")?;
                         }
                         if ui.get_audio_key() {
-                            let _ = platform::audio_hotkey(false);
+                            let _ = platform::audio_hotkey(None);
                             ui.set_audio_key(false);
                         }
                         ui.set_guarded(false)
+                    }
+                    if key == "battery" {
+                        if let Some(c) = self.charge.take() {
+                            c.hide();
+                        }
                     }
                     if key == "brightness" {
                         let _ = self.fly.hide();
@@ -328,10 +434,10 @@ impl State {
                 ui.set_status(
                     if on {
                         match key{
- "preview"=>"В Проводнике выделите файл и нажмите пробел. Esc закрывает просмотр.",
- "capture"=>"Ctrl + Alt + S — область, W — окно, M — монитор, F — все экраны. Затем откроется редактор.",
- "convert"=>"Ctrl + перетаскивание файла или Ctrl + Alt + C. Отпустите на нужном формате.",
- "layout"=>"Выделите фразу в редакторе и нажмите Ctrl + Alt + L.",
+ "preview"=>"Выделите файл в Проводнике. По умолчанию пробел открывает просмотр, Esc закрывает.",
+ "capture"=>"Выберите тип снимка в окне модуля или назначьте сочетания в настройках.",
+ "convert"=>"Перетащите файл с зажатым Ctrl на нужный формат.",
+ "layout"=>"Выделите фразу и используйте сочетание из настроек.",
  _=>"Модуль включён"}
                     } else {
                         "Модуль выключен"
@@ -350,6 +456,29 @@ impl State {
             }
             "guard" if self.active("audio") && !platform::old_version() => {
                 self.guard(ui, !ui.get_guarded())?
+            }
+            "manual" if ui.get_guarded() && key.starts_with("app:") => {
+                use std::io::Write;
+                let items = self
+                    .cache
+                    .get("audio")
+                    .ok_or("Обновите список приложений")?;
+                if !items.iter().any(|d| d.0 == key) {
+                    return Err("Сеанс уже завершён".into());
+                }
+                let mut next = self.manual.clone();
+                if !next.remove(key) {
+                    next.insert(key.to_owned());
+                }
+                let command = serde_json::to_string(&next).map_err(err)?;
+                let input = self
+                    .workers
+                    .get_mut("audio")
+                    .and_then(|c| c.stdin.as_mut())
+                    .ok_or("Автогромкость отключена")?;
+                writeln!(input, "{command}").map_err(err)?;
+                self.manual = next;
+                rows(ui, items, &self.db, &self.manual);
             }
             "limit" => {
                 ui.set_ceiling(value);
@@ -375,6 +504,29 @@ impl State {
             "screen" | "set" if action == "screen" || page == "brightness" => {
                 self.display_command(ui, key, value)
             }
+            "widget" => {
+                if let Some(c) = &self.charge {
+                    let on = c.toggle(&self.db)?;
+                    ui.set_status(
+                        if on {
+                            "Виджет включён · перетащите его в удобное место"
+                        } else {
+                            "Виджет скрыт"
+                        }
+                        .into(),
+                    );
+                }
+            }
+            "rename-battery" => {
+                if let Some(c) = &self.charge {
+                    let item = self
+                        .cache
+                        .get("battery")
+                        .and_then(|v| v.iter().find(|d| d.0 == key))
+                        .ok_or("Устройство отключено")?;
+                    c.rename(&self.db, item)?;
+                }
+            }
             "sound" => platform::settings(),
             "eq" => self.edit(ui, key)?,
             "hardware" => self.hardware(ui, key, value)?,
@@ -382,12 +534,11 @@ impl State {
                 self.go(ui, "eq")?;
                 self.eq_status(ui);
             }
-            "gain" | "freq" | "width" | "preamp" | "noise" | "bypass" | "preset" => {
-                self.adjust(ui, action, key, value)?
-            }
+            "gain" | "freq" | "width" | "preamp" | "compression" | "gate" | "noise" | "bypass"
+            | "preset" => self.adjust(ui, action, key, value)?,
             "stream" => self.stream(ui, key)?,
             "licenses" => {
-                let file = packages::root().join("ThirdParty-0.3.0.txt");
+                let file = packages::root().join("ThirdParty-0.4.0.txt");
                 let data = flate2::read::GzDecoder::new(
                     &include_bytes!("../assets/ThirdParty.txt.gz")[..],
                 );
@@ -471,11 +622,11 @@ impl State {
                     }
                     match res {
                         Ok(items) if !items.is_empty() => {
-                            rows(ui, &items, &self.db);
+                            rows(ui, &items, &self.db, &self.manual);
                             ui.set_status("Параметры записываются в драйвер и остаются после выхода из sTools.".into());
                         }
                         result => {
-                            rows(ui, &[], &self.db);
+                            rows(ui, &[], &self.db, &self.manual);
                             let reason =
                                 result.err().map(|e| format!(" · {e}")).unwrap_or_default();
                             ui.set_status(format!("Драйвер не предоставил этот регулятор{reason}. Доступна встроенная обработка sTools.").into());
@@ -507,6 +658,21 @@ impl State {
                     self.catalog(ui);
                     ui.set_status(msg.into());
                 }
+                Event::Update(result) => {
+                    ui.set_checking(false);
+                    match result {
+                        Ok(Some(u)) => {
+                            ui.set_new_version(u.tag.clone().into());
+                            self.update = Some(u);
+                            ui.set_status(
+                                "Новая версия загружена. После замены откройте sTools снова."
+                                    .into(),
+                            )
+                        }
+                        Ok(None) => ui.set_status("Установлена последняя версия".into()),
+                        Err(e) => ui.set_status(e.into()),
+                    }
+                }
                 Event::Read(id, res) => {
                     let mut pending = self.busy.remove(&id).unwrap_or_default();
                     if !self.active(&id) {
@@ -529,6 +695,10 @@ impl State {
                                 match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>"Выберите уровень на шкале. Левый клик по sTools в трее открывает ползунки.",_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
                             };
                             if id == "battery" {
+                                charge::names(&self.db, &mut items);
+                                if let Some(c) = &self.charge {
+                                    c.update(&self.db, &items);
+                                }
                                 let alerts = low_batteries(&mut self.low, &items);
                                 if !alerts.is_empty()
                                     && platform::low_battery(&alerts.join(", ")).is_err()
@@ -539,6 +709,7 @@ impl State {
                                 }
                             }
                             if id == "audio" {
+                                self.manual.retain(|key| items.iter().any(|d| &d.0 == key));
                                 let old = self.cache.get("audio");
                                 for item in &items {
                                     if (item.0.starts_with("out:") || item.0.starts_with("in:"))
@@ -550,17 +721,22 @@ impl State {
                                 }
                             }
                             if ui.get_page() == id.as_str() {
-                                rows(ui, &items, &self.db)
+                                rows(ui, &items, &self.db, &self.manual)
                             }
                             self.cache.insert(id.clone(), items);
                             msg.to_owned()
                         }
                         Err(e) => {
+                            if id == "battery" {
+                                if let Some(c) = &self.charge {
+                                    c.hide();
+                                }
+                            }
                             if id != "audio" {
                                 self.cache.remove(&id);
                             }
                             if ui.get_page() == id.as_str() {
-                                rows(ui, &[], &self.db)
+                                rows(ui, &[], &self.db, &self.manual)
                             }
                             e
                         }
@@ -654,6 +830,10 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     db.0.execute_batch(
         "CREATE TABLE IF NOT EXISTS names(device TEXT PRIMARY KEY,name TEXT NOT NULL)",
     )?;
+    db.0.execute_batch(
+        "CREATE TABLE IF NOT EXISTS hotkeys(action TEXT PRIMARY KEY,mods INTEGER,vk INTEGER)",
+    )?;
+    backup::recover()?;
     let mut backend = slint::BackendSelector::new().backend_name("winit".into());
     if software {
         backend = backend.renderer_name("software".into());
@@ -663,26 +843,40 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
         .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
         .select()?;
     let ui = Hub::new()?;
+    ui.set_autostart(maintenance::autostart());
+    shortcuts::refresh(&ui, &db);
     // The WGL surface can be allocated at the minimum size on the first frame.
     // Present again after the initial DPI and client-area resize have settled.
-    let first = ui.as_weak();
-    slint::Timer::single_shot(Duration::from_millis(90), move || {
-        if let Some(ui) = first.upgrade() {
-            ui.window().request_redraw();
-        }
-    });
+    if !software {
+        let first = ui.as_weak();
+        let pending = std::cell::Cell::new(true);
+        let _ = ui.window().set_rendering_notifier(move |state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) && pending.replace(false) {
+                let first = first.clone();
+                slint::Timer::single_shot(Duration::from_millis(32), move || {
+                    if let Some(ui) = first.upgrade() {
+                        ui.window().request_redraw();
+                    }
+                });
+            }
+        });
+    }
     ui.set_offline(cfg!(feature = "offline"));
     let (tx, rx) = channel();
     let fly = BrightPanel::new()?;
     displays::connect(&ui, &fly);
     let mut s = State {
+        update: None,
+        tray_ok: false,
         fly,
+        charge: None,
         db,
         workers: HashMap::new(),
         tx,
         rx,
         busy: HashMap::new(),
         low: HashSet::new(),
+        manual: HashSet::new(),
         cache: HashMap::new(),
         eq: String::new(),
         tick: 0,
@@ -697,10 +891,15 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        let previous = packages::root().join("v0.3.0");
-        for m in CATALOG {
-            if previous.join(format!("{}.exe", m.0)).is_file() && !installed(m.0) {
-                packages::install(m.0)?;
+        if let Some(previous) = ["v0.3.1", "v0.3.0"]
+            .map(|v| packages::root().join(v))
+            .into_iter()
+            .find(|p| p.is_dir())
+        {
+            for m in CATALOG {
+                if previous.join(format!("{}.exe", m.0)).is_file() && !installed(m.0) {
+                    packages::install(m.0)?;
+                }
             }
         }
         s.save(migration, 1)?;
@@ -713,6 +912,7 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
     let state = Rc::new(RefCell::new(s));
     let tray = platform::tray(&ui, state.clone());
+    state.borrow_mut().tray_ok = tray.is_ok();
     {
         let mut s = state.borrow_mut();
         for m in CATALOG {
@@ -759,7 +959,11 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     let result = if tray.is_ok() {
         ui.window()
             .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
-        ui.show().and_then(|_| slint::run_event_loop_until_quit())
+        if std::env::args_os().any(|a| a == "--tray") {
+            slint::run_event_loop_until_quit()
+        } else {
+            ui.show().and_then(|_| slint::run_event_loop_until_quit())
+        }
     } else {
         ui.run()
     };

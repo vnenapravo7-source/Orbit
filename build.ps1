@@ -6,7 +6,7 @@ try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs = foreach ($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing',
             'Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml',
-            'System.Speech','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
+            'System.IO.Compression','System.Speech','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
         $path = Join-Path $framework "$name.dll"
         if (!(Test-Path $path)) { $path = Join-Path $framework "WPF\$name.dll" }
         if (!(Test-Path $path)) { throw "Install .NET Framework 4.8 Developer Pack. Missing $name.dll" }
@@ -28,6 +28,15 @@ try {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
         if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
+        if ($id -eq 'layout') {
+            foreach ($res in Get-ChildItem modules/layout/browser -File) {
+                $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
+            }
+        }
+        if ($id -eq 'camera' -or $id -eq 'studio') {
+            $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
+        }
+        if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         $ids += $id
     }
@@ -65,6 +74,15 @@ try {
         Build-ManagedModule exe 'target\CaptureChecks.exe' @('tests\Capture.cs','modules\capture\Document.cs','modules\capture\Editor.cs')
         & .\target\CaptureChecks.exe
         if ($LASTEXITCODE) { throw 'Capture checks failed' }
+        Build-ManagedModule exe 'target/StudioTests.exe' @('tests/Studio.cs','modules/studio/Movie.cs','modules/studio/Mp4.cs','modules/camera/Effects.cs')
+        & ./target/StudioTests.exe
+        if ($LASTEXITCODE) { throw 'Studio checks failed' }
+        Build-ManagedModule exe 'target/Shortcuts.exe' @('tests/Shortcuts.cs')
+        & ./target/Shortcuts.exe 'dist/packages/layout.exe'
+        if ($LASTEXITCODE) { throw 'Shortcut checks failed' }
+        Build-ManagedModule exe 'target/ClickTests.exe' @('/main:ClickTests','tests/Clicks.cs','modules/Common.cs','modules/clicker.cs')
+        & ./target/ClickTests.exe
+        if ($LASTEXITCODE) { throw 'Click checks failed' }
     }
 } finally {
     Pop-Location

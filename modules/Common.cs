@@ -82,9 +82,9 @@ abstract class Orbit : Form
     protected static string Root =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitHub");
     static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
-    protected static Color Surface = Dark ? Color.FromArgb(29, 31, 34) : Color.FromArgb(235, 232, 228);
-    protected static Color Ink = Dark ? Color.WhiteSmoke : Color.FromArgb(36, 35, 34);
-    protected static Color Accent = Color.FromArgb(248, 82, 39);
+    protected static Color Surface = Dark ? Color.FromArgb(27, 29, 33) : Color.FromArgb(233, 230, 226);
+    protected static Color Ink = Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
+    protected static Color Accent = Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
     static string Id = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
     protected const string IpcPrefix = @"Local\Orbit03-";
     static string Signal = IpcPrefix + Id;
@@ -110,23 +110,214 @@ abstract class Orbit : Form
     {
         MessageBox.Show(msg, "sTools · " + Id, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
+    static readonly bool Windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+    static readonly Color High = Dark ? Color.FromArgb(41,44,49) : Color.White;
+    static readonly Color Low = Dark ? Color.FromArgb(15,16,19) : Color.FromArgb(199,194,189);
+    static readonly Color Muted = Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
+    static readonly Color Field = Dark ? Color.FromArgb(22,24,28) : Color.FromArgb(247,246,244);
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr param, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int key, ref int value, int size);
+
+    sealed class SoftButton : Button
+    {
+        bool over, down;
+        public SoftButton()
+        {
+            DoubleBuffered = true;
+            UseMnemonic = false;
+            Cursor = Cursors.Hand;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            AutoSize = true;
+            Padding = new Padding(12,5,12,5);
+            Margin = new Padding(3,3,5,4);
+            Height = 42;
+            BackColor = Surface;
+            ForeColor = Ink;
+        }
+        protected override void OnMouseEnter(EventArgs e) { over = true; base.OnMouseEnter(e); Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; base.OnMouseLeave(e); Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; base.OnMouseDown(e); Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; base.OnMouseUp(e); Invalidate(); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { if (!Capture) down = false; base.OnMouseCaptureChanged(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (SystemInformation.HighContrast) { base.OnPaint(e); return; }
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int edge = Math.Max(2, Height / 16);
+            int h = Math.Min(Height, Width) - edge * 2 - 1;
+            if (h < 2) return;
+            using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                path.AddArc(edge, edge, h, h, 90, 180);
+                path.AddArc(Width - edge - h - 1, edge, h, h, 270, 180);
+                path.CloseFigure();
+                using (var shadow = new SolidBrush(down ? High : Low))
+                using (var light = new SolidBrush(down ? Low : High))
+                using (var face = new SolidBrush(over && Enabled ? Field : Surface))
+                {
+                    g.TranslateTransform(edge / 2f,edge / 2f);
+                    g.FillPath(shadow,path);
+                    g.TranslateTransform(-edge,-edge);
+                    g.FillPath(light,path);
+                    g.TranslateTransform(edge / 2f,edge / 2f);
+                    g.FillPath(face,path);
+                }
+                if (Focused && ShowFocusCues) using (var pen = new Pen(Accent, edge)) g.DrawPath(pen,path);
+            }
+            TextRenderer.DrawText(g,Text,Font,ClientRectangle, Enabled ? (over ? Accent : Ink) : Muted,
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+    }
+    sealed class TitleAction : Button
+    {
+        readonly bool close;
+        bool hover;
+        internal TitleAction(bool exit)
+        {
+            close = exit;
+            AccessibleName = exit ? "Закрыть" : "Свернуть";
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            TabStop = false;
+            Dock = DockStyle.Right;
+            Width = 42;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int x = Width / 2, y = Height / 2, r = Math.Max(4, Width / 8);
+            if (hover) using (var fill = new SolidBrush(close ? Color.FromArgb(205,55,33) : Field))
+                g.FillEllipse(fill,x - 3*r,y - 3*r,6*r,6*r);
+            using (var pen = new Pen(hover && close ? Color.White : Ink, Math.Max(1.5f, Width / 25f)))
+            {
+                if (close)
+                {
+                    g.DrawLine(pen,x-r,y-r,x+r,y+r);
+                    g.DrawLine(pen,x-r,y+r,x+r,y-r);
+                }
+                else g.DrawLine(pen,x-r,y,x+r,y);
+            }
+        }
+    }
+    bool framed, fixedSize;
+    int windowDpi = 96;
+    void RoundWindow()
+    {
+        if (!Windows) return;
+        int round = 2, dark = Dark ? 1 : 0;
+        DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+        DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+    }
+    void Style(Control parent)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            if (c is TextBoxBase || c is ListControl || c is TreeView || c is ListView || c is NumericUpDown)
+            {
+                c.BackColor = Field;
+                c.ForeColor = Ink;
+            }
+            if (c is TreeView) ((TreeView)c).BorderStyle = BorderStyle.None;
+            if (c is ListBox) ((ListBox)c).BorderStyle = BorderStyle.None;
+            if (c is ComboBox) ((ComboBox)c).FlatStyle = FlatStyle.Flat;
+            if (c is TextBoxBase) ((TextBoxBase)c).BorderStyle = BorderStyle.FixedSingle;
+            if (c is NumericUpDown) ((NumericUpDown)c).BorderStyle = BorderStyle.FixedSingle;
+            if (c is Panel || c is GroupBox) Style(c);
+        }
+    }
+    void PrepareWindow()
+    {
+        // Explicit borderless forms own their geometry and input (desktop, mascots, capture).
+        if (framed || FormBorderStyle == FormBorderStyle.None || Controls.Count == 0) return;
+        framed = true;
+        fixedSize = FormBorderStyle == FormBorderStyle.FixedToolWindow;
+        var size = fixedSize ? ClientSize : Size;
+        SuspendLayout();
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        DoubleBuffered = true;
+        Font = new Font("Segoe UI", 14, GraphicsUnit.Pixel);
+        Style(this);
+        var title = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Surface };
+        var close = new TitleAction(true);
+        var minimize = new TitleAction(false);
+        close.Click += delegate { Close(); };
+        minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
+        if (!fixedSize) title.Controls.Add(minimize);
+        else minimize.Dispose();
+        title.Controls.Add(close);
+        title.MouseDown += (s,e) => {
+            if (!Windows || e.Button != MouseButtons.Left) return;
+            ReleaseCapture();
+            SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+        };
+        title.Paint += (s,e) => {
+            int inset = Math.Max(4, title.Height / 5);
+            int right = title.Width - close.Width - (fixedSize ? 0 : minimize.Width);
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var fill = new SolidBrush(Accent)) g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
+            string label = Text.StartsWith("sTools · ") ? Text.Substring(9) : Text;
+            var bounds = new Rectangle(3*inset,0,Math.Max(0,right - 4*inset),title.Height);
+            TextRenderer.DrawText(g,label,Font,bounds,Ink,TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        };
+        TextChanged += delegate { title.Invalidate(); };
+        Controls.Add(title);
+        if (!fixedSize)
+        {
+            Padding = new Padding(Math.Max(12,Padding.Left),4,Math.Max(12,Padding.Right),Math.Max(12,Padding.Bottom));
+            if (MinimumSize.IsEmpty) MinimumSize = new Size(480, 300);
+        }
+        ClientSize = new Size(size.Width, size.Height + (fixedSize ? title.Height : 18));
+        if (Windows && IsHandleCreated)
+        {
+            RoundWindow();
+            SetDpi((int)GetDpiForWindow(Handle));
+        }
+        ResumeLayout(true);
+        if (StartPosition == FormStartPosition.CenterScreen)
+        {
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Size = new Size(Math.Min(area.Width,Width),Math.Min(area.Height,Height));
+            Location = new Point(area.Left + (area.Width-Width)/2,area.Top + (area.Height-Height)/2);
+            StartPosition = FormStartPosition.Manual;
+        }
+    }
+    void SetDpi(int dpi)
+    {
+        if (dpi < 72 || dpi > 768 || dpi == windowDpi) return;
+        float factor = dpi / (float)windowDpi;
+        windowDpi = dpi;
+        Scale(new SizeF(factor,factor));
+        Font = new Font("Segoe UI", 14f * dpi / 96f, GraphicsUnit.Pixel);
+    }
+    protected override void OnLoad(EventArgs e)
+    {
+        PrepareWindow();
+        base.OnLoad(e);
+    }
     protected Orbit()
     {
         BackColor = Surface;
         ForeColor = Ink;
-        Font = new Font("Segoe UI", 11);
+        Font = new Font("Segoe UI", 10.5f);
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(660, 460);
         Directory.CreateDirectory(Root);
     }
     protected Button ButtonFor(string label, Action action)
     {
-        var b = new Button {
-            Text = label,    FlatStyle = FlatStyle.Flat,       ForeColor = Ink, BackColor = Surface, Height = 42,
-            AutoSize = true, Padding = new Padding(8, 3, 8, 3)
-        };
-        b.FlatAppearance.BorderSize = 0;
-        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(162, 122, 103);
+        var b = new SoftButton { Text = label };
         b.Click += delegate
         {
             try
@@ -142,6 +333,7 @@ abstract class Orbit : Form
     }
     protected void Reveal()
     {
+        PrepareWindow();
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
@@ -159,20 +351,111 @@ abstract class Orbit : Form
     protected virtual void StopModule()
     {
     }
+    struct Shortcut
+    {
+        public readonly uint Mods;
+        public readonly Keys Key;
+        public Shortcut(uint mask, Keys key) { Mods = mask; Key = key; }
+    }
+    static readonly System.Collections.Generic.Dictionary<string, Shortcut> shortcuts =
+        ReadShortcuts(Environment.GetEnvironmentVariable("STOOLS_KEYS"));
+    static System.Collections.Generic.Dictionary<string, Shortcut> ReadShortcuts(string value)
+    {
+        var result = new System.Collections.Generic.Dictionary<string, Shortcut>(StringComparer.OrdinalIgnoreCase);
+        foreach (var token in (value ?? "").Split(';'))
+        {
+            string[] parts = token.Split('=', ',');
+            uint mods, vk;
+            if (parts.Length != 3 || !UInt32.TryParse(parts[1], out mods) || mods > 15 ||
+                !UInt32.TryParse(parts[2], out vk) || vk > 254 || (vk == 0 && mods != 0)) continue;
+            result[parts[0].Trim()] = new Shortcut(mods, (Keys)vk);
+        }
+        return result;
+    }
+    static Shortcut Binding(Keys id)
+    {
+        Shortcut value;
+        if (shortcuts.TryGetValue(id.ToString(), out value)) return value;
+#if PREVIEW
+        if (id == Keys.Space) return new Shortcut(0,id);
+#endif
+        return new Shortcut(3,id);
+    }
+    protected static Keys EffectiveKey(Keys id) { return Binding(id).Key; }
+    protected static uint EffectiveModifiers(Keys id) { return Binding(id).Mods; }
+    protected static uint CurrentModifiers()
+    {
+        return (Down(Keys.Menu) ? 1u : 0u) | (Down(Keys.ControlKey) ? 2u : 0u) |
+            (Down(Keys.ShiftKey) ? 4u : 0u) | (Down(Keys.LWin) || Down(Keys.RWin) ? 8u : 0u);
+    }
+    protected static bool HotkeyDown(Keys id)
+    {
+        var binding = Binding(id);
+        return binding.Key != Keys.None && Down(binding.Key) && (CurrentModifiers() & binding.Mods) == binding.Mods;
+    }
+    protected static bool HotkeyReleased(Keys id)
+    {
+        var key = EffectiveKey(id);
+        // Synthetic Ctrl+C / Ctrl+V must not inherit Shift, Win or another modifier.
+        return key == Keys.None || (!Down(key) && CurrentModifiers() == 0);
+    }
+    protected static string HotkeyLabel(Keys id)
+    {
+        var value = Binding(id);
+        if (value.Key == Keys.None) return "отключено";
+        string name = value.Key == Keys.Space ? "Пробел" : value.Key.ToString();
+        if (value.Key >= Keys.D0 && value.Key <= Keys.D9) name = name.Substring(1);
+        return ((value.Mods & 2) != 0 ? "Ctrl + " : "") + ((value.Mods & 1) != 0 ? "Alt + " : "") +
+            ((value.Mods & 4) != 0 ? "Shift + " : "") + ((value.Mods & 8) != 0 ? "Win + " : "") + name;
+    }
     protected void Hotkey(Keys key, Action action)
     {
+        if (EffectiveKey(key) == Keys.None) return;
         int id = actions.Count + 1;
-        if (!RegisterHotKey(Handle, id, 0x4003, (uint)key))
-        {
-            Warn("Сочетание Ctrl + Alt + " + key + " занято.");
-            return;
-        }
         actions.Add(id, action);
+        hotkeys.Add(id, key);
+        if (IsHandleCreated) Register(id, key);
     }
     readonly System.Collections.Generic.Dictionary<int, Action> actions =
         new System.Collections.Generic.Dictionary<int, Action>();
+    readonly System.Collections.Generic.Dictionary<int, Keys> hotkeys =
+        new System.Collections.Generic.Dictionary<int, Keys>();
+    void Register(int id, Keys key)
+    {
+        if (Windows && !RegisterHotKey(Handle, id, 0x4000 | EffectiveModifiers(key), (uint)EffectiveKey(key)))
+            BeginInvoke((Action)delegate { if (!IsDisposed) Warn("Не удалось зарегистрировать " + HotkeyLabel(key) + "."); });
+    }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        foreach (var entry in hotkeys) Register(entry.Key, entry.Value);
+        if (framed) RoundWindow();
+    }
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (Windows && IsHandleCreated)
+            foreach (int id in hotkeys.Keys) UnregisterHotKey(Handle, id);
+        base.OnHandleDestroyed(e);
+    }
     protected override void WndProc(ref Message m)
     {
+        if (framed && m.Msg == 0x02E0 && m.LParam != IntPtr.Zero)
+        {
+            int dpi = m.WParam.ToInt32() & 65535;
+            var bounds = (NativeRect)Marshal.PtrToStructure(m.LParam, typeof(NativeRect));
+            SetDpi(dpi);
+            Bounds = Rectangle.FromLTRB(bounds.left,bounds.top,bounds.right,bounds.bottom);
+            return;
+        }
+        if (framed && !fixedSize && m.Msg == 0x84 && WindowState == FormWindowState.Normal)
+        {
+            var point = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
+            int grip = Math.Max(4,windowDpi / 16);
+            bool l = point.X < grip, r = point.X >= Width - grip;
+            bool t = point.Y < grip, b = point.Y >= Height - grip;
+            int edge = t ? (l ? 13 : r ? 14 : 12) : b ? (l ? 16 : r ? 17 : 15) : l ? 10 : r ? 11 : 0;
+            if (edge != 0) { m.Result = (IntPtr)edge; return; }
+        }
         Action fn;
         if (m.Msg == 0x312 && actions.TryGetValue(m.WParam.ToInt32(), out fn))
         {
@@ -188,6 +471,7 @@ abstract class Orbit : Form
         }
         base.WndProc(ref m);
     }
+    struct NativeRect { public int left, top, right, bottom; }
     [STAThread]
     static void Main(string[] args)
     {
@@ -199,55 +483,61 @@ abstract class Orbit : Form
 #if PREVIEW
             if (Tool.RunDecoder(args)) return;
 #endif
+            if (args.Length == 1 && args[0] == "show")
+            {
+                // A just-started module may still be loading the CLR. Never create its singleton here.
+                for (int i = 0; i < 10; i++)
+                {
+                    System.Threading.EventWaitHandle existing;
+                    if (System.Threading.EventWaitHandle.TryOpenExisting(Signal, out existing))
+                    {
+                        using (existing) existing.Set();
+                        return;
+                    }
+                    System.Threading.Thread.Sleep(35);
+                }
+                return;
+            }
             bool first;
             using (var signal = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
                                                                      Signal, out first))
             {
-                if (!first)
-                {
-                    signal.Set();
-                    return;
-                }
-                if (args.Contains("show"))
-                    return;
+                if (!first) { signal.Set(); return; }
+                int pid = 0;
+                if (args.Length > 0 && !Int32.TryParse(args[0], out pid)) throw new ArgumentException("Ожидался PID sTools.");
+                using (var stop = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
+                    IpcPrefix + "stop-" + Process.GetCurrentProcess().Id))
+                using (var parent = args.Length > 0 ? Process.GetProcessById(pid) : null)
                 using (Orbit app = new Tool())
                 {
-                    IntPtr handle = app.Handle;
-                    Process parent = args.Length > 0 ? Process.GetProcessById(int.Parse(args[0])) : null;
                     app.FormClosing += delegate(object s, FormClosingEventArgs e)
                     {
-                        if (e.CloseReason == CloseReason.UserClosing)
-                        {
-                            e.Cancel = true;
-                            app.Hide();
-                        }
+                        if (e.CloseReason != CloseReason.UserClosing) return;
+                        e.Cancel = true;
+                        app.Hide();
                     };
-                    using (var stop = new System.Threading.EventWaitHandle(
-                               false, System.Threading.EventResetMode.AutoReset,
-                               IpcPrefix + "stop-" +
-                                   Process.GetCurrentProcess().Id)) using (var timer = Every(120, delegate {
-                                                                               if (stop.WaitOne(0) ||
-                                                                                   (parent != null && parent.HasExited))
-                                                                                   Application.ExitThread();
-                                                                               else if (signal.WaitOne(0))
-                                                                               {
-                                                                                   try
-                                                                                   {
-                                                                                       app.Open();
-                                                                                   }
-                                                                                   catch (Exception e)
-                                                                                   {
-                                                                                       Warn(e.Message);
-                                                                                   }
-                                                                               }
-                                                                           }))
+                    IntPtr initialHandle = app.Handle;
+                    bool started = false;
+                    using (var timer = Every(100, delegate {
+                        if (!started) return;
+                        if (stop.WaitOne(0) || (parent != null && parent.HasExited)) Application.ExitThread();
+                        else if (signal.WaitOne(0))
+                        {
+                            try { app.Open(); }
+                            catch (Exception ex) { Warn(ex.Message); }
+                        }
+                    }))
                     {
-                        app.StartModule();
-                        Application.Run();
+                        try
+                        {
+                            if (stop.WaitOne(0) || (parent != null && parent.HasExited)) return;
+                            app.StartModule();
+                            app.PrepareWindow();
+                            started = true;
+                            if (!stop.WaitOne(0) && (parent == null || !parent.HasExited)) Application.Run();
+                        }
+                        finally { timer.Stop(); app.StopModule(); }
                     }
-                    app.StopModule();
-                    foreach (int key in app.actions.Keys)
-                        UnregisterHotKey(handle, key);
                 }
             }
         }

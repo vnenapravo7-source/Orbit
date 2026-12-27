@@ -81,7 +81,8 @@ pub fn install(id: &str) -> Result<(), String> {
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
             let url = format!(
-                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.3.1/{file}"
+                "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-{}/{file}",
+                env!("CARGO_PKG_VERSION")
             );
             if !Command::new(curl)
                 .creation_flags(0x08000000)
@@ -164,8 +165,9 @@ pub fn query(id: &str, r: Request) -> Output {
         .map_err(|e| e.to_string())?;
     serde_json::from_slice::<Output>(&b).map_err(|_| format!("{id} · нет ответа модуля"))?
 }
-pub fn start(id: &str, dark: bool, limit: i32, audio: bool) -> Result<Child, String> {
+pub fn start(id: &str, dark: bool, limit: i32, audio: bool, keys: &str) -> Result<Child, String> {
     let mut cmd = command(id)?;
+    cmd.env("STOOLS_KEYS", keys);
     if id == "audio" {
         cmd.arg(
             serde_json::to_string(&Request {

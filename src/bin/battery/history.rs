@@ -18,6 +18,15 @@ fn merge(db: &mut Connection, items: &mut Vec<Item>, now: i64) -> rusqlite::Resu
     db.busy_timeout(Duration::from_millis(150))?;
     let tx = db.transaction()?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS last_sample (id TEXT PRIMARY KEY, title TEXT NOT NULL, level INTEGER NOT NULL, seen INTEGER NOT NULL)")?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS charge_hour (
+        id TEXT NOT NULL, hour INTEGER NOT NULL, level INTEGER NOT NULL, PRIMARY KEY(id,hour)
+    ) WITHOUT ROWID",
+    )?;
+    tx.execute(
+        "DELETE FROM charge_hour WHERE hour < ?1 OR hour > ?2",
+        params![now / 3600 - 23, now / 3600],
+    )?;
     tx.execute(
         "DELETE FROM last_sample WHERE seen < ?1 OR seen > ?2",
         params![now - 7 * 86400, now],
@@ -31,6 +40,10 @@ fn merge(db: &mut Connection, items: &mut Vec<Item>, now: i64) -> rusqlite::Resu
             )?;
             continue;
         }
+        tx.execute(
+            "INSERT OR REPLACE INTO charge_hour VALUES(?,?,?)",
+            params![id, now / 3600, level],
+        )?;
         tx.execute(
             "INSERT OR REPLACE INTO last_sample VALUES (?1,?2,?3,?4)",
             params![id, title, level, now],
@@ -94,4 +107,30 @@ fn rename_without_response_keeps_original_sample_time() {
             .unwrap(),
         123
     );
+}
+
+#[test]
+fn reconnect_and_rename_keep_history_without_faking_offline_samples() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let item = |v| Item("hid:fixed".into(), "Old".into(), v, false);
+    merge(&mut db, &mut vec![item(65)], 100).unwrap();
+    merge(&mut db, &mut vec![item(60)], 200).unwrap();
+    merge(&mut db, &mut vec![item(-1)], 3700).unwrap();
+    merge(
+        &mut db,
+        &mut vec![Item("hid:fixed".into(), "New".into(), 55, false)],
+        7300,
+    )
+    .unwrap();
+    let history = |db: &Connection| {
+        db.prepare("SELECT hour,level FROM charge_hour ORDER BY hour")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(history(&db), vec![(0, 60), (2, 55)]);
+    merge(&mut db, &mut vec![], 24 * 3600).unwrap();
+    assert_eq!(history(&db), vec![(2, 55)]);
 }

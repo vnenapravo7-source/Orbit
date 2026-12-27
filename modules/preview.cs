@@ -29,7 +29,59 @@ class Tool : Orbit
         GetClassName(h, b, 128);
         return b.ToString();
     }
-    readonly PictureBox picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
+    sealed class Viewer : PictureBox
+    {
+        double zoom = 1;
+        Point position, anchor;
+        internal Viewer()
+        {
+            Dock = DockStyle.Fill;
+            DoubleBuffered = true;
+            MouseWheel += (s,e) => Zoom(e.Delta > 0 ? 1.25 : .8);
+            MouseDoubleClick += delegate { Zoom(0); };
+            MouseDown += (s,e) => { anchor = e.Location; };
+            MouseMove += (s,e) => {
+                if (zoom <= 1 || e.Button != MouseButtons.Left) return;
+                position.Offset(e.X - anchor.X,e.Y - anchor.Y);
+                anchor = e.Location;
+                Invalidate();
+            };
+        }
+        internal void Zoom(double direction)
+        {
+            zoom = direction == 0 ? 1 : Math.Min(8,Math.Max(1,zoom*direction));
+            if (zoom == 1) position = Point.Empty;
+            Cursor = zoom > 1 ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Image == null || Width == 0 || Height == 0) return;
+            double scale = zoom * Math.Min((double)Width/Image.Width,(double)Height/Image.Height);
+            int w = Math.Max(1,(int)(scale*Image.Width)), h = Math.Max(1,(int)(scale*Image.Height));
+            int dx = Math.Max(0,(w-Width)/2), dy = Math.Max(0,(h-Height)/2);
+            position.X = Math.Max(-dx,Math.Min(dx,position.X));
+            position.Y = Math.Max(-dy,Math.Min(dy,position.Y));
+            e.Graphics.DrawImage(Image,new Rectangle((Width-w)/2+position.X,(Height-h)/2+position.Y,w,h));
+        }
+    }
+    readonly Viewer picture = new Viewer();
+    readonly FlowLayoutPanel media = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Visible = false };
+    readonly FlowLayoutPanel zoomTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Bottom, Visible = false };
+    Button pause;
+    bool paused;
+    void MediaCommand(char action)
+    {
+        if (decoder == null || decoder.HasExited) return;
+        decoder.StandardInput.BaseStream.WriteByte((byte)action);
+        decoder.StandardInput.BaseStream.Flush();
+        if (action == 'p')
+        {
+            paused = !paused;
+            pause.Text = paused ? "Продолжить" : "Пауза";
+        }
+    }
+
     readonly TextBox text = new TextBox { Dock = DockStyle.Fill,
                                           ReadOnly = true,
                                           Multiline = true,
@@ -53,10 +105,25 @@ class Tool : Orbit
     protected override void StartModule()
     {
         Padding = new Padding(16);
-        Size = new Size(780, 540);
+        Size = new Size(720, 510);
         KeyPreview = true;
         Controls.Add(text);
         Controls.Add(picture);
+        zoomTools.Controls.Add(ButtonFor("−", () => picture.Zoom(.8)));
+        zoomTools.Controls.Add(ButtonFor("Вписать", () => picture.Zoom(0)));
+        zoomTools.Controls.Add(ButtonFor("+", () => picture.Zoom(1.25)));
+        zoomTools.Controls.Add(ButtonFor("Повернуть", delegate {
+            if (picture.Image == null) return;
+            picture.Image.RotateFlip(RotateFlipType.Rotate90FlipNone);
+            picture.Zoom(0);
+        }));
+        Controls.Add(zoomTools);
+        pause = ButtonFor("Пауза", () => MediaCommand('p'));
+        media.Controls.Add(ButtonFor("−10 с", () => MediaCommand('-')));
+        media.Controls.Add(pause);
+        media.Controls.Add(ButtonFor("+10 с", () => MediaCommand('+')));
+        media.Controls.Add(ButtonFor("Звук", () => MediaCommand('m')));
+        Controls.Add(media);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
         bar.Controls.Add(ButtonFor("Открыть в…", delegate {
             if (files.Length == 0) return;
@@ -64,6 +131,9 @@ class Tool : Orbit
             int hr = SHOpenWithDialog(Handle, ref options);
             if (hr != unchecked((int)0x800704C7)) Marshal.ThrowExceptionForHR(hr);
         }));
+        var pin = ButtonFor("Поверх окон", delegate {});
+        pin.Click += delegate { TopMost = !TopMost; pin.Text = TopMost ? "Открепить" : "Поверх окон"; };
+        bar.Controls.Add(pin);
         previous = ButtonFor("← Страница", () => Turn(-1));
         next = ButtonFor("Страница →", () => Turn(1));
         bar.Controls.Add(previous);
@@ -84,10 +154,10 @@ class Tool : Orbit
     }
     protected override bool ProcessCmdKey(ref Message message, Keys key)
     {
-        if (key == Keys.Space || key == Keys.Escape)
+        if (key == Keys.Escape || ((key & Keys.KeyCode)==EffectiveKey(Keys.Space) && CurrentModifiers()==EffectiveModifiers(Keys.Space)))
         {
             // Ignore auto-repeat from the Space that opened the viewer.
-            if (key == Keys.Space && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
+            if (key != Keys.Escape && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
             held = true;
             Hide();
             SetForegroundWindow(origin);
@@ -132,6 +202,10 @@ class Tool : Orbit
             catch (System.ComponentModel.Win32Exception error) { if (!worker.HasExited) Warn(error.Message); }
         }
         if (picture.IsDisposed) return;
+        picture.Zoom(0);
+        media.Visible = zoomTools.Visible = false;
+        paused = false;
+        pause.Text = "Пауза";
         var prev = picture.Image;
         picture.Image = null;
         if (prev != null)
@@ -146,14 +220,15 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        Warn("В Проводнике выделите файл и нажмите пробел. Стрелки переключают файлы, Esc закрывает просмотр.");
+        Warn(EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
+            "В Проводнике выделите файл и нажмите " + HotkeyLabel(Keys.Space) + ". Стрелки переключают файлы, Esc закрывает просмотр.");
     }
     void Tick()
     {
-        bool down = Down(Keys.Space);
+        bool down = EffectiveKey(Keys.Space)!=Keys.None && Down(EffectiveKey(Keys.Space));
         bool start = down && !held;
         held = down;
-        if (!start || ContainsFocus || Down(Keys.ControlKey) || Down(Keys.Menu) || Down(Keys.ShiftKey))
+        if (!start || ContainsFocus || CurrentModifiers()!=EffectiveModifiers(Keys.Space))
             return;
         IntPtr h = GetForegroundWindow();
         if (ClassOf(h) != "CabinetWClass")
@@ -250,7 +325,8 @@ class Tool : Orbit
 
             var start = new ProcessStartInfo(Application.ExecutablePath,
                 (Environment.GetCommandLineArgs().ElementAtOrDefault(1) ?? "0") + " --decode " + Process.GetCurrentProcess().Id + " " + number + " \"" + path + "\"") {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true };
+            bool player = IsMedia(Path.GetExtension(path).ToLowerInvariant());
             decoder = child = Process.Start(start);
             bool first = true;
             using (var input = new BinaryReader(child.StandardOutput.BaseStream))
@@ -280,6 +356,7 @@ class Tool : Orbit
                         return;
                     }
                     if (data == null) { done = true; break; }
+                    media.Visible = player;
                     if (data is string)
                     {
                         text.Text = (string)data;
@@ -291,6 +368,7 @@ class Tool : Orbit
                     var old = picture.Image;
                     picture.Image = frame;
                     if (old != null) old.Dispose();
+                    zoomTools.Visible = !player;
                     picture.Visible = true;
                     text.Visible = false;
                     pages = (int)frame.Tag;
@@ -318,6 +396,7 @@ class Tool : Orbit
             if (decoder == child && child != null)
             {
                 decoder = null;
+                if (!media.IsDisposed) media.Visible = false;
                 if (!done && !child.HasExited)
                 {
                     try { child.Kill(); }
@@ -398,7 +477,7 @@ class Tool : Orbit
                     if (!Local(path)) throw new IOException("Требуется локальный файл.");
                     string ext = Path.GetExtension(path).ToLowerInvariant();
                     if (ext == ".pdf") Pdf(output, path, int.Parse(args[3]));
-                    else if (new[] { ".mp3", ".wav", ".mp4", ".m4a", ".mov" }.Contains(ext))
+                    else if (IsMedia(ext))
                         Play(output, path, ext);
                     else
                     {
@@ -463,6 +542,10 @@ class Tool : Orbit
             }
         }
     }
+    static bool IsMedia(string ext)
+    {
+        return new[] { ".mp3", ".wav", ".mp4", ".m4a", ".mov" }.Contains(ext);
+    }
     static void Play(BinaryWriter output, string path, string ext)
     {
         // Reject playlists, URLs and mislabelled files before invoking the platform codec.
@@ -507,6 +590,34 @@ class Tool : Orbit
                     };
                 }
                 timer.Start();
+                var dispatcher = player.Dispatcher;
+                bool stopped = false;
+                Task.Run(delegate {
+                    using (var commands = Console.OpenStandardInput())
+                    {
+                        int command;
+                        while ((command = commands.ReadByte()) != -1)
+                        {
+                            int action = command;
+                            dispatcher.BeginInvoke((Action)delegate {
+                                if (action == 'p')
+                                {
+                                    stopped = !stopped;
+                                    if (stopped) { player.Pause(); timer.Stop(); }
+                                    else { player.Play(); timer.Start(); }
+                                }
+                                else if (action == 'm') player.IsMuted = !player.IsMuted;
+                                else if (action == '-' || action == '+')
+                                {
+                                    double seconds = Math.Max(0,player.Position.TotalSeconds + (action == '+' ? 10 : -10));
+                                    if (player.NaturalDuration.HasTimeSpan)
+                                        seconds = Math.Min(seconds,player.NaturalDuration.TimeSpan.TotalSeconds);
+                                    player.Position = TimeSpan.FromSeconds(seconds);
+                                }
+                            });
+                        }
+                    }
+                });
             };
             try
             {

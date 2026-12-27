@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<title>Помощник текста</title>
+<link rel="stylesheet" href="popup.css">
+<script src="popup.js" defer></script>
+</head>
+<body>
+<header><b>sTools</b> Помощник текста</header>
+<p id="site">Проверяю доступ…</p>
+<button id="off" disabled>Отключить на этом устройстве</button>
+<fieldset id="actions" disabled>
+<button id="read" class="primary">Получить выделение</button>
+<button id="check">Проверить поля</button>
+<textarea spellcheck="false" autocorrect="off" autocomplete="off" id="text" aria-label="Редактор текста" maxlength="16000" rows="6" placeholder="Выделите фразу на странице или введите текст здесь"></textarea>
+<div><button id="swap">Раскладка</button>
+<button id="clean">Пробелы</button><button id="copy">Копировать</button></div>
+<div id="spelling" hidden><label><input id="spell" type="checkbox"> Орфография браузера</label>
+<small>Проверка зависит от словаря браузера. Расширенная проверка может отправить текст в облако.</small></div>
+<div id="translations"><button id="ru">Перевести на русский</button><button id="en">На английский</button>
+<small>Перевод на устройстве. При первом запуске браузер может скачать языковую модель.</small></div>
+<div id="draft"><button id="save">Сохранить</button><button id="restore">Восстановить</button><button id="forget">Удалить</button>
+<small>Один ручной черновик сайта до перезапуска браузера. Не сохраняйте конфиденциальный текст.</small></div>
+</fieldset>
+<p role="status" id="status"></p>
+</body></html>

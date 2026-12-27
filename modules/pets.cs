@@ -19,7 +19,7 @@ sealed class PetPack
     internal string Key, Name, FileName;
     internal bool First, Pointer = true, Plus;
     internal int Duration = 3000, Rows = 9;
-    internal int Columns { get { return Plus ? 24 : 8; } }
+    internal int Columns { get { return Rows == 1 ? 1 : Plus ? 24 : 8; } }
 
     static void Check(bool ok)
     {
@@ -96,7 +96,8 @@ sealed class PetPack
         Check(!String.IsNullOrWhiteSpace(pet.Name) && pet.Name.Length <= 100 && !pet.Name.Any(Char.IsControl));
         string version = field("spriteVersion");
         if (version == "" && field("spriteVersionNumber") != "") version = "v" + field("spriteVersionNumber");
-        Check(version == "" || version == "v1" || version == "v2" || version == "v2-plus");
+        Check(version == "" || version == "v1" || version == "v2" || version == "v2-plus" || version == "single");
+        if (version == "single") pet.Rows = 1;
         pet.Plus = version == "v2-plus";
         if (pet.Plus || version == "v2") pet.Rows = 11;
         if (pet.FileName == "") pet.FileName = pet.Plus ? "spritesheet.webp" : "spritesheet.png";
@@ -119,7 +120,7 @@ sealed class PetPack
         {
             Check(data.Take(8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) &&
                 Encoding.ASCII.GetString(data, 12, 4) == "IHDR" &&
-                System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data, 16)) == 1536 &&
+                System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data, 16)) == Columns * 192 &&
                 System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data, 20)) == Rows * 208);
         }
     }
@@ -159,9 +160,11 @@ sealed class PetPack
     }
     internal static List<PetPack> Import(string source, string library)
     {
-        bool rar = !Directory.Exists(source);
+        bool png = !Directory.Exists(source) && String.Equals(Path.GetExtension(source), ".png", StringComparison.OrdinalIgnoreCase);
+        bool rar = !Directory.Exists(source) && !png;
         List<string> paths;
-        if (rar)
+        if (png) paths = new List<string> { source };
+        else if (rar)
         {
             Regular(source);
             Check(new FileInfo(source).Length <= 256 * 1024 * 1024 && Path.GetExtension(source).ToLowerInvariant() == ".rar");
@@ -176,9 +179,42 @@ sealed class PetPack
         {
             string prefix = rar ? path.Substring(0, path.Length - "pet.json".Length) : path + Path.DirectorySeparatorChar;
             Func<string, int, byte[]> get = (name, limit) => rar ? Tar(source, prefix + name, limit) : Read(prefix + name, limit);
-            byte[] manifest = get("pet.json", ManifestLimit);
+            byte[] manifest, data;
+            if (png)
+            {
+                data = Read(path, ImageLimit);
+                Check(data.Length >= 30 && data.Take(8).SequenceEqual(new byte[] { 137,80,78,71,13,10,26,10 }));
+                int w = System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,16));
+                int h = System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,20));
+                Check(w > 0 && h > 0 && w <= 4096 && h <= 4096);
+                string version = w == 1536 && h == 1872 ? "v1" : w == 1536 && h == 2288 ? "v2" : "single";
+                if (version == "single")
+                {
+                    using (var stream = new MemoryStream(data))
+                    using (var image = Image.FromStream(stream, false, true))
+                    using (var canvas = new Bitmap(192,208))
+                    using (var output = new MemoryStream())
+                    {
+                        using (var g = Graphics.FromImage(canvas))
+                        {
+                            float scale = Math.Min(192f / w, 208f / h);
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(image, (192-w*scale)/2, (208-h*scale)/2, w*scale, h*scale);
+                        }
+                        canvas.Save(output, ImageFormat.Png);
+                        data = output.ToArray();
+                    }
+                }
+                manifest = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new {
+                    displayName = Path.GetFileNameWithoutExtension(path), spriteVersion = version,
+                    spritesheetPath = "spritesheet.png", pointerAnimations = false }));
+            }
+            else
+            {
+                manifest = get("pet.json", ManifestLimit);
+                data = get(Parse(manifest).FileName, ImageLimit);
+            }
             PetPack pet = Parse(manifest);
-            byte[] data = get(pet.FileName, ImageLimit);
             pet.Validate(data);
             total += data.Length;
             Check(total <= 192 * 1024 * 1024);
@@ -239,9 +275,13 @@ sealed class PetPack
         Directory.CreateDirectory(library);
         try
         {
+            string imagePath = Path.Combine(library, "fixture.png");
+            using (var fixture = new Bitmap(90,60)) fixture.Save(imagePath, ImageFormat.Png);
+            var custom = Import(imagePath, library).Single();
+            if (custom.Columns != 1 || custom.Rows != 1) throw new Exception("Single image import");
             var a = Import(sample, library).Single();
             var b = Import(sample, library).Single();
-            if (a.Key != b.Key || List(library).Count != 1) throw new Exception("Duplicate package");
+            if (a.Key != b.Key || List(library).Count != 2) throw new Exception("Duplicate package");
             using (var stream = new MemoryStream(a.ImageBytes(library)))
             using (var image = Image.FromStream(stream, false, true))
                 if (image.Width != 1536 || image.Height != 2288) throw new Exception("PNG dimensions");
@@ -366,13 +406,138 @@ static class CodexActivity
 #endif
 }
 
+// Original lightweight cursor companions. These shapes need no external assets.
+static class Companion
+{
+    internal static Point Target(Point p, Rectangle bounds, Size size)
+    {
+        int x = p.X + 26 + size.Width > bounds.Right ? p.X - size.Width - 26 : p.X + 26;
+        int y = p.Y + 18 + size.Height > bounds.Bottom ? p.Y - size.Height - 18 : p.Y + 18;
+        return new Point(Math.Max(bounds.Left, Math.Min(bounds.Right - size.Width, x)),
+            Math.Max(bounds.Top, Math.Min(bounds.Bottom - size.Height, y)));
+    }
+    internal static void Draw(Graphics g, int animal, int row, long time, int color)
+    {
+        float phase = (float)Math.Sin(time * Math.PI / 280);
+        bool moving = row == 1 || row == 2;
+        float leap = row == 4 ? (float)Math.Max(0, 1 - Math.Pow((time - 300) / 300.0, 2)) * 12 : 0;
+        var state = g.Save();
+        g.TranslateTransform(48, 57 - leap + (moving ? Math.Abs(phase) * 3 : 0));
+        if (row == 2) g.ScaleTransform(-1,1);
+        g.RotateTransform(row == 3 ? phase * 7 : row == 5 ? -10 : 0);
+        Color tint = color != 0 ? Color.FromArgb(255, Color.FromArgb(color)) :
+            animal == 1 ? Color.FromArgb(219, 101, 44) : animal == 2 ? Color.FromArgb(218, 198, 208) : Color.FromArgb(245, 163, 76);
+        using (var fur = new SolidBrush(tint))
+        using (var tail = new Pen(tint, 9))
+        using (var mouth = new Pen(Color.FromArgb(62, 41, 46), 1.8f))
+        {
+            tail.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+            if (animal != 2) g.DrawBezier(tail, -15, 20, -32, 27, -42, 16, -39, phase * 6 + 4);
+            g.FillEllipse(fur, -22, -5, 44, 37);
+            g.FillEllipse(Brushes.FloralWhite, -12, 3, 24, 24);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float lift = moving ? side * phase * 4 : row == 3 && side == 1 ? -14 + phase * 6 : 0;
+                g.FillEllipse(fur, side * 16 - 6, 20 + lift, 13, 13);
+                if (animal == 2)
+                {
+                    g.FillEllipse(fur, side * 14 - 7, -47, 14, 33);
+                    g.FillEllipse(Brushes.MistyRose, side * 14 - 3, -43, 6, 20);
+                }
+                else
+                {
+                    int top = animal == 1 ? -42 : -35;
+                    g.FillPolygon(fur, new[] { new Point(side * 28, top), new Point(side * 28, -8), new Point(side * 5, -17) });
+                    g.FillPolygon(Brushes.MistyRose, new[] { new Point(side * 25, top + 7), new Point(side * 24, -16), new Point(side * 15, -20) });
+                }
+            }
+            g.FillEllipse(fur,-30,-24,60,42);
+            if (animal == 1) g.FillEllipse(Brushes.FloralWhite,-19,-2,38,19);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float x = side * 13 + (moving ? 2 : 0);
+                if (time % 4300 > 4130 || row == 5) g.DrawLine(mouth,x-3,-5,x+3,-5);
+                else
+                {
+                    g.FillEllipse(Brushes.Black,x-3,-10,6,9);
+                    g.FillEllipse(Brushes.White,x-2,-9,2,2);
+                }
+                g.DrawArc(mouth, side == 1 ? 0 : -7, 0,7,6,0,180);
+            }
+            g.FillEllipse(Brushes.Maroon,-2,-1,4,3);
+        }
+        g.Restore(state);
+    }
+    internal static void Toy(Graphics g, int toy, long time)
+    {
+        float wave = (float)Math.Sin(time * Math.PI / 860);
+        float x = 48 + wave * 28;
+        float y = 93 - Math.Abs((float)Math.Sin(time * Math.PI / 520)) * 8;
+        var state = g.Save();
+        g.TranslateTransform(x,y);
+        using (var detail = new Pen(Color.FromArgb(249,202,183), 1.3f))
+        {
+            switch (toy)
+            {
+                case 1:
+                    g.RotateTransform(wave * 100);
+                    g.FillEllipse(Brushes.Crimson,-8,-8,16,16);
+                    for (int i = -7; i <= 1; i += 4) g.DrawArc(detail,i,-7,8,14,-90,165);
+                    break;
+                case 2:
+                    g.DrawBezier(detail,-7,0,-13,-5,-16,3,-19,-3);
+                    g.FillEllipse(Brushes.SlateGray,-9,-5,18,10);
+                    g.FillEllipse(Brushes.LightPink,0,-8,6,6);
+                    g.FillEllipse(Brushes.Black,5,-2,2,2);
+                    break;
+                case 3:
+                    g.RotateTransform(wave * 25);
+                    g.FillEllipse(Brushes.Turquoise,-4,-17,8,18);
+                    g.DrawLine(detail,0,-14,0,6);
+                    break;
+                case 4:
+                    g.FillPolygon(Brushes.Coral,new[] { new Point(-12,-6), new Point(-4,0), new Point(-12,6) });
+                    g.FillEllipse(Brushes.Coral,-7,-6,16,12);
+                    g.FillEllipse(Brushes.Black,4,-2,2,2);
+                    break;
+            }
+        }
+        g.Restore(state);
+    }
+#if CURSOR_TEST
+    static void Main()
+    {
+        var area = new Rectangle(-1920,0,1920,1080);
+        var size = new Size(144,156);
+        foreach (var p in new[] { new Point(-1,1079),new Point(-1920,0), new Point(-900,500) })
+        {
+            var box = new Rectangle(Target(p,area,size),size);
+            if (!area.Contains(box) || box.Contains(p)) throw new Exception("Mouse obstruction");
+        }
+        using (var image = new Bitmap(96,104))
+        using (var g = Graphics.FromImage(image))
+        {
+            for (int i = 0; i < 3; i++)
+            for (int row = 0; row <= 5; row++)
+            {
+                g.Clear(Color.Transparent);
+                Draw(g,i,row,260,0);
+                Toy(g,row % 4 + 1,70);
+                if (image.GetPixel(48,54).A == 0) throw new Exception("No body");
+            }
+        }
+        Console.WriteLine("Cursor positions and synthetic companion poses OK");
+    }
+#endif
+}
+
 class Tool : Orbit
 {
     public sealed class Options
     {
         public string Selected;
         public bool Follow, Paused, Hidden, Codex;
-        public int Width = 144, X, Y;
+        public int Width = 144, X, Y, Animal, Fur, Toy;
     }
     readonly string library = Path.Combine(Root, "pets");
     readonly string config = Path.Combine(Root, "pets-settings.json");
@@ -390,7 +555,9 @@ class Tool : Orbit
     Bitmap sheet;
     PetPack pet;
     int action, previous = -1;
-    long started, lookUntil;
+    long started, lookUntil, lastInput;
+    bool pressed;
+    int toy;
     bool busy, dragging, closing, polling;
     int activity, generation;
     Point drag, pointer;
@@ -448,6 +615,7 @@ class Tool : Orbit
         if (!options.Hidden) Show();
         Every(32, Tick);
         Every(3000, PollActivity);
+        if (options.Selected == "builtin") return;
         var selected = pets.FirstOrDefault(p => p.Key == options.Selected) ??
             pets.FirstOrDefault(p => p.First) ?? pets.FirstOrDefault();
         if (selected != null) Choose(selected, null);
@@ -535,9 +703,35 @@ class Tool : Orbit
         if (busy) menu.Items.Add(new ToolStripMenuItem("Чтение пакета…") { Enabled = false });
         else
         {
+            var companions = new ToolStripMenuItem("Спутник курсора");
+            string[] animals = { "Кот", "Лиса", "Кролик" };
+            for (int i = 0; i < animals.Length; i++)
+            {
+                int index = i;
+                Add(companions.DropDownItems, animals[i], delegate {
+                    if (sheet != null) sheet.Dispose();
+                    sheet = null;
+                    pet = null;
+                    options.Selected = "builtin";
+                    options.Animal = index;
+                    options.Follow = true;
+                    options.Paused = false;
+                    options.Fur = 0;
+                    Play(3); Apply(); Save();
+                }, pet == null && options.Animal == i);
+            }
+            if (pet == null) Add(companions.DropDownItems, "Цвет шерсти…", delegate {
+                using (var picker = new ColorDialog { FullOpen = true })
+                    if (picker.ShowDialog() == DialogResult.OK) { options.Fur = picker.Color.ToArgb(); Apply(); Save(); }
+            });
+            menu.Items.Add(companions);
             Add(menu.Items, "Импорт папки…", delegate {
                 using (var d = new FolderBrowserDialog { Description = "Папка с pet.json или коллекцией питомцев", ShowNewFolderButton = false })
                     if (d.ShowDialog() == DialogResult.OK) Choose(null, d.SelectedPath);
+            });
+            Add(menu.Items, "Свой PNG…", delegate {
+                using (var d = new OpenFileDialog { Filter = "PNG|*.png", RestoreDirectory = true })
+                    if (d.ShowDialog() == DialogResult.OK) Choose(null, d.FileName);
             });
             Add(menu.Items, "Импорт RAR…", delegate {
                 using (var d = new OpenFileDialog { Filter = "Архив питомцев|*.rar", RestoreDirectory = true })
@@ -551,7 +745,7 @@ class Tool : Orbit
                 menu.Items.Add(choose);
             }
         }
-        if (pet != null)
+        if (pet != null && pet.Rows > 1)
         {
             var actions = new ToolStripMenuItem("Анимации");
             for (int i = 0; i < states.Length; i++)
@@ -569,7 +763,15 @@ class Tool : Orbit
         foreach (int width in new[] { 72, 96, 144, 192, 240, 288, 384, 480 })
             Add(scale.DropDownItems, width + " пикс.", delegate { options.Width = width; Apply(); Save(); }, options.Width == width);
         menu.Items.Add(scale);
-        Add(menu.Items, "Следовать за мышью · Ctrl + Alt + P", delegate { options.Follow = !options.Follow; Save(); }, options.Follow);
+        var toys = new ToolStripMenuItem("Игрушка при простое");
+        string[] labels = { "Без игрушки", "Клубок", "Мышь", "Перо", "Рыбка", "Сюрприз" };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            int value = i;
+            Add(toys.DropDownItems, labels[i], delegate { options.Toy = value; Apply(); Save(); }, options.Toy == i);
+        }
+        menu.Items.Add(toys);
+        Add(menu.Items, "Следовать за мышью · " + HotkeyLabel(Keys.P), delegate { options.Follow = !options.Follow; Save(); }, options.Follow);
         Add(menu.Items, options.Paused ? "Продолжить" : "Пауза", delegate { options.Paused = !options.Paused; Apply(); Save(); });
         Add(menu.Items, "Скрыть", delegate { options.Hidden = true; Hide(); Apply(); Save(); });
         menu.Show(Cursor.Position);
@@ -639,18 +841,22 @@ class Tool : Orbit
         if (options.Hidden || (options.Paused && previous >= 0)) return;
         long now = clock.ElapsedMilliseconds;
         var mouse = Cursor.Position;
-        if (mouse != pointer && !options.Paused) { pointer = mouse; lookUntil = now + 800; }
+        if (mouse != pointer && !options.Paused) { pointer = mouse; lookUntil = now + 800; lastInput = now; }
         int run = 0;
         if (options.Follow && !dragging && !options.Paused && !menu.Visible)
         {
             var a = Screen.FromPoint(mouse).WorkingArea;
-            int x = Math.Max(a.Left, Math.Min(a.Right - Width, mouse.X + 26));
-            int y = Math.Max(a.Top, Math.Min(a.Bottom - Height, mouse.Y + 18));
-            if (Math.Abs(x - Left) > 5) run = x > Left ? 1 : 2;
-            Location = new Point(Left + Step(x - Left), Top + Step(y - Top));
+            var target = Companion.Target(mouse, a, Size);
+            if (Math.Abs(target.X - Left) > 5) run = target.X > Left ? 1 : 2;
+            if (Location != target) Location = new Point(Left + Step(target.X - Left), Top + Step(target.Y - Top));
+            bool click = Down(Keys.LButton) || Down(Keys.RButton);
+            if (click && !pressed && (pet == null || pet.Pointer) && activity <= 0) Play(4);
+            if (click) lastInput = now;
+            pressed = click;
         }
         int row = action, col = 0;
-        if (pet != null)
+        if (pet != null && pet.Rows == 1) row = 0;
+        else if (pet != null)
         {
             long t = now - started;
             if (row != 0 && t >= (pet.Plus ? pet.Duration : 3 * ((frames[row] - 1) * delay[row] + lastDelay[row])))
@@ -671,7 +877,16 @@ class Tool : Orbit
             }
             else col = pet.Plus ? (int)((t % pet.Duration) * 24 / pet.Duration) : Legacy(row, t);
         }
+        else
+        {
+            if (row != 0 && now - started >= 750) { Play(0); row = 0; }
+            if (row == 0) row = run;
+        }
+        toy = options.Follow && row == 0 && now - lastInput >= 4500 ?
+            (options.Toy == 5 ? 1 + (int)(now / 7500 % 4) : options.Toy) : 0;
         int key = row * 24 + col;
+        if (toy != 0 || (pet == null && row != 0)) key += 512 + (int)(now / 50 % 512) * 256;
+        else if (pet == null && (now - started) % 4300 > 4130) key += 256;
         if (previous != key)
         {
             DrawFrame(col, row);
@@ -703,21 +918,20 @@ class Tool : Orbit
                 {
                     g.ScaleTransform(Width / 96f, Height / 104f);
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    using (var fur = new SolidBrush(Accent))
-                    {
-                        g.FillPolygon(fur, new[] { new Point(17,45), new Point(15,13), new Point(41,32),
-                            new Point(59,32), new Point(80,13), new Point(77,47) });
-                        g.FillEllipse(fur, 13, 28, 69, 55);
-                    }
-                    g.FillEllipse(Brushes.Black, 32, 49, 6, 9);
-                    g.FillEllipse(Brushes.Black, 56, 49, 6, 9);
-                    g.FillEllipse(Brushes.White, 43, 60, 8, 5);
+                    Companion.Draw(g, options.Animal, row, clock.ElapsedMilliseconds - started, options.Fur);
                 }
                 else
                 {
                     g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                     using (var frame = sheet.Clone(new Rectangle(column * 192, row * 208, 192, 208), PixelFormat.Format32bppArgb))
                         g.DrawImage(frame, new Rectangle(0, 0, Width, Height));
+                }
+                if (toy != 0)
+                {
+                    g.ResetTransform();
+                    g.ScaleTransform(Width / 96f, Height / 104f);
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    Companion.Toy(g, toy, clock.ElapsedMilliseconds);
                 }
             }
             IntPtr bitmap = canvas.GetHbitmap(Color.FromArgb(0)), dc = CreateCompatibleDC(IntPtr.Zero);

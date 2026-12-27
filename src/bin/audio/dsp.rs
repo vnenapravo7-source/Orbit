@@ -35,16 +35,28 @@ impl Peak {
 }
 #[derive(Clone)]
 pub struct Equalizer {
-    filters: [Peak; 5],
+    filters: [Peak; 10],
     gain: f32,
     bypass: bool,
+    gate: f32,
+    compression: f32,
+    level: f32,
+    attenuation: f32,
 }
 impl Equalizer {
-    pub fn new(p: &Profile) -> Self {
+    fn new(p: &Profile, mic: bool) -> Self {
         Self {
             filters: std::array::from_fn(|i| Peak::new(p.bands[i], p.hz[i], p.q[i])),
             gain: 10f32.powf(p.preamp.clamp(-24, 6) as f32 / 20.),
             bypass: p.bypass,
+            level: 0.,
+            attenuation: 1.,
+            gate: if mic && p.gate > 0 {
+                10f32.powf((p.gate.min(60) - 70) as f32 / 20.)
+            } else {
+                0.
+            },
+            compression: p.compression.clamp(0, 100) as f32 / 100.,
         }
     }
     fn frame(&mut self, mut x: [f32; 2]) -> [f32; 2] {
@@ -58,6 +70,33 @@ impl Equalizer {
                     *v = f.next(c, *v);
                 }
             }
+        }
+        // Linked stereo peak follower. Smooth gate transitions keep pauses click-free.
+        if !self.bypass && (self.compression > 0. || self.gate > 0.) {
+            let peak = x[0].abs().max(x[1].abs());
+            self.level = peak.max(self.level * 0.9997);
+            let goal = if self.level < self.gate {
+                0.
+            } else if self.level > 0.25 {
+                1. - self.compression * (1. - 0.25 / self.level)
+            } else {
+                1.
+            };
+            let speed = if goal == 0. {
+                0.002
+            } else if goal < self.attenuation {
+                0.025
+            } else if self.attenuation < 0.1 {
+                0.01
+            } else {
+                0.001
+            };
+            self.attenuation += (goal - self.attenuation) * speed;
+            for v in &mut x {
+                *v *= self.attenuation;
+            }
+        }
+        for v in &mut x {
             *v = v.clamp(-1., 1.);
         }
         x
@@ -76,7 +115,7 @@ pub struct Processor {
 impl Processor {
     pub fn new(p: &Profile, mic: bool) -> Self {
         Self {
-            eq: Equalizer::new(p),
+            eq: Equalizer::new(p, mic),
             old: None,
             noise: mic.then(DenoiseState::new),
             delayed: [0.; BLOCK],
@@ -94,7 +133,10 @@ impl Processor {
         }
     }
     pub fn update(&mut self, p: &Profile) {
-        self.old = Some(std::mem::replace(&mut self.eq, Equalizer::new(p)));
+        self.old = Some(std::mem::replace(
+            &mut self.eq,
+            Equalizer::new(p, self.noise.is_some()),
+        ));
         self.wet = Self::amount(p);
     }
     pub fn process(&mut self, frames: &mut [[f32; 2]; BLOCK]) {
@@ -161,11 +203,31 @@ impl Processor {
 mod tests {
     use super::*;
     #[test]
+    fn dynamics() {
+        let mut p = Profile {
+            compression: 100,
+            gate: 40,
+            ..Default::default()
+        };
+        let mut eq = Equalizer::new(&p, true);
+        for _ in 0..4800 {
+            eq.frame([0.8, 0.4]);
+        }
+        let [l, r] = eq.frame([0.8, 0.4]);
+        assert!((l - 0.25).abs() < 0.001 && (l - 2. * r).abs() < 0.001);
+        for _ in 0..24000 {
+            eq.frame([0.001; 2]);
+        }
+        assert!(eq.frame([0.001; 2])[0] < 0.00001);
+        p.bypass = true;
+        assert_eq!(Equalizer::new(&p, true).frame([0.8; 2]), [0.8; 2]);
+    }
+    #[test]
     fn response() {
-        for n in 0..5 {
+        for n in 0..10 {
             let mut p = Profile::default();
             p.bands[n] = 6;
-            let mut eq = Equalizer::new(&p);
+            let mut eq = Equalizer::new(&p, false);
             let (mut a, mut b) = (0., 0.);
             for i in 0..24000 {
                 let x = 0.1 * (TAU * p.hz[n] as f32 * i as f32 / RATE).sin();

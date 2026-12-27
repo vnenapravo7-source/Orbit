@@ -24,6 +24,7 @@ pub struct Screen {
     pub id: String,
     pub model: String,
     pub serial: Option<String>,
+    pub connector: &'static str,
 }
 
 fn edid(data: &[u8]) -> Option<(String, Option<String>)> {
@@ -90,6 +91,7 @@ impl Screen {
             id,
             model,
             serial,
+            connector: "",
         }
     }
     fn code(&self) -> &str {
@@ -121,11 +123,15 @@ impl Screen {
             .source
             .trim_start_matches(r"\\.\")
             .trim_start_matches("DISPLAY");
-        if port.is_empty() {
-            model.to_owned()
-        } else {
-            format!("{model} · Экран {port}")
+        let mut label = model.to_owned();
+        if !self.connector.is_empty() && !model.eq_ignore_ascii_case(self.connector) {
+            label.push_str(" · ");
+            label.push_str(self.connector);
         }
+        if !port.is_empty() {
+            label.push_str(&format!(" · Экран {port}"));
+        }
+        label
     }
 }
 
@@ -203,11 +209,19 @@ pub unsafe fn topology() -> Vec<Screen> {
             {
                 continue;
             }
-            all.push(Screen::new(
+            let mut display = Screen::new(
                 wide(&src.viewGdiDeviceName),
                 instance(&wide(&dst.monitorDevicePath)),
                 wide(&dst.monitorFriendlyDeviceName),
-            ));
+            );
+            display.connector = match dst.outputTechnology {
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => "HDMI",
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => "DP",
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => "DVI",
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => "VGA",
+                _ => "",
+            };
+            all.push(display);
         }
         return all;
     }

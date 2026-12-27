@@ -1,10 +1,10 @@
 use super::*;
 use std::io::{BufRead, Write};
 
-fn values(list: slint::ModelRc<i32>) -> [i32; 5] {
+fn values(list: slint::ModelRc<i32>) -> [i32; 10] {
     std::array::from_fn(|i| list.row_data(i).unwrap_or_default())
 }
-fn array(input: [i32; 5]) -> slint::ModelRc<i32> {
+fn array(input: [i32; 10]) -> slint::ModelRc<i32> {
     Rc::new(VecModel::from(input.to_vec())).into()
 }
 fn profile(ui: &Hub) -> Profile {
@@ -13,6 +13,8 @@ fn profile(ui: &Hub) -> Profile {
         hz: values(ui.get_freqs()),
         q: values(ui.get_widths()),
         denoise: ui.get_noise(),
+        compression: ui.get_compression(),
+        gate: ui.get_gate(),
         preamp: ui.get_preamp(),
         bypass: ui.get_bypass(),
     }
@@ -22,6 +24,8 @@ fn apply(ui: &Hub, p: Profile) {
     ui.set_freqs(array(p.hz));
     ui.set_widths(array(p.q));
     ui.set_noise(p.denoise);
+    ui.set_compression(p.compression);
+    ui.set_gate(p.gate);
     ui.set_preamp(p.preamp);
     ui.set_bypass(p.bypass);
 }
@@ -45,7 +49,7 @@ impl State {
         }
         if ui.get_page() != "hardware" {
             self.go(ui, "hardware")?;
-            rows(ui, &[], &self.db);
+            rows(ui, &[], &self.db, &self.manual);
         }
         ui.set_driver_busy(true);
         ui.set_status("Проверяю возможности драйвера…".into());
@@ -85,14 +89,20 @@ impl State {
         let p = match cfg {
             Some(json) => serde_json::from_str(&json).map_err(err)?,
             None => Profile {
-                bands: std::array::from_fn(|i| self.pref(&format!("{key}/{i}"), 0)),
+                bands: std::array::from_fn(|i| {
+                    if i % 2 == 1 {
+                        self.pref(&format!("{key}/{}", i / 2), 0)
+                    } else {
+                        0
+                    }
+                }),
                 ..Default::default()
             },
         };
         apply(ui, p);
         ui.set_eq_title(device.title);
         ui.set_mic(key.starts_with("in:"));
-        ui.set_selected_band(2);
+        ui.set_selected_band(5);
         ui.set_routes(
             Rc::new(VecModel::from(
                 current
@@ -111,7 +121,7 @@ impl State {
         match action {
             "gain" | "freq" | "width" => {
                 let i = key.parse::<usize>().map_err(err)?;
-                if i >= 5 {
+                if i >= 10 {
                     return Err("Неизвестная полоса".into());
                 }
                 match action {
@@ -120,21 +130,27 @@ impl State {
                     _ => ui.get_widths().set_row_data(i, value.clamp(3, 50)),
                 }
             }
+            "compression" => ui.set_compression(value.clamp(0, 100)),
+            "gate" => ui.set_gate(value.clamp(0, 60)),
             "noise" => ui.set_noise(value.clamp(0, 100)),
             "preamp" => ui.set_preamp(value.clamp(-24, 6)),
             "bypass" => ui.set_bypass(!ui.get_bypass()),
             "preset" => {
                 let bands = match key {
-                    "bass" => [6, 3, 0, -1, 1],
-                    "speech" => [-5, -2, 2, 4, 0],
-                    "game" => [-3, 0, 2, 4, 2],
-                    _ => [0; 5],
+                    "bass" => [4, 6, 5, 3, 1, 0, -1, -1, 1, 1],
+                    "speech" => [-8, -5, -4, -2, 0, 2, 3, 4, 1, 0],
+                    "game" => [-5, -3, -1, 0, 1, 2, 3, 4, 3, 2],
+                    "film" => [3, 4, 2, 0, -1, 1, 3, 2, 1, 2],
+                    "night" => [-6, -4, -2, 0, 2, 3, 2, 0, -1, -2],
+                    _ => [0; 10],
                 };
                 apply(
                     ui,
                     Profile {
                         bands,
                         denoise: ui.get_noise(),
+                        compression: if key == "night" { 80 } else { 0 },
+                        gate: ui.get_gate(),
                         preamp: -*bands.iter().max().unwrap(),
                         ..Default::default()
                     },

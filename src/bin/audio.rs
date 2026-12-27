@@ -37,7 +37,11 @@ unsafe fn process_name(pid: u32) -> String {
     }
     format!("PID {pid}")
 }
-use std::{collections::HashMap, ptr::null, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ptr::null,
+    time::Duration,
+};
 use windows::core::Result as Win;
 unsafe fn friendly(d: &IMMDevice) -> Win<String> {
     let mut prop = d
@@ -179,19 +183,26 @@ impl Drop for Track {
         }
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum GuardCommand {
+    Limit(i32),
+    Manual(HashSet<String>),
+}
 unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
     use std::io::BufRead;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            let Ok(value) = line.parse::<i32>() else {
+            let Ok(value) = serde_json::from_str::<GuardCommand>(&line) else {
                 break;
             };
-            if tx.send(value.clamp(5, 100) as f32 / 100.).is_err() {
+            if tx.send(value).is_err() {
                 break;
             }
         }
     });
+    let mut manual = HashSet::new();
     let mut active: HashMap<String, Track> = HashMap::new();
     let mut outputs = Vec::new();
     let mut tick = 0;
@@ -209,6 +220,9 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
                 });
                 let Ok(list) = sessions(&d) else { continue };
                 for (key, vol, meter, _) in list {
+                    if manual.contains(&key) {
+                        continue;
+                    }
                     let Ok(base) = vol.GetMasterVolume() else {
                         continue;
                     };
@@ -249,7 +263,11 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
         }
         tick = (tick + 1) % 40;
         match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(level) => cap = level,
+            Ok(GuardCommand::Limit(level)) => cap = level.clamp(5, 100) as f32 / 100.,
+            Ok(GuardCommand::Manual(keys)) => {
+                manual = keys;
+                tick = 0;
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -360,4 +378,15 @@ fn shared_output_peak() {
     assert_eq!(limit_mix(0.8, 0.8, 0.4, 0.4, 0.5), 0.8);
     assert_eq!(limit_mix(0.8, 0.8, 0., 1., 0.5), 0.8);
     assert_eq!(limit_mix(0.3, 0.8, 0.4, 1.0, 0.5), 0.3);
+}
+
+#[test]
+fn manual_sessions_are_unambiguous() {
+    assert!(matches!(
+        serde_json::from_str::<GuardCommand>("50").unwrap(),
+        GuardCommand::Limit(50)
+    ));
+    assert!(
+        matches!(serde_json::from_str::<GuardCommand>(r#"["app:foo"]"#).unwrap(),GuardCommand::Manual(set) if set.contains("app:foo"))
+    );
 }

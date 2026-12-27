@@ -1,0 +1,810 @@
+//! Versioned, authenticated settings snapshots. The archive never supplies SQL,
+//! filesystem paths, executables, model data, logs, or permissions.
+use super::packages;
+use aes_gcm::{
+    aead::{Aead, Payload},
+    Aes256Gcm, KeyInit, Nonce,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use hub::core::{available, Profile};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+const MAGIC: &[u8] = b"sTools-settings-1\0";
+const LIMIT: usize = 2 * 1024 * 1024;
+const FILE_LIMIT: usize = 65536;
+const FILES: [&str; 6] = [
+    "clicker-settings.json",
+    "cooling-settings.json",
+    "pets-settings.json",
+    "sphynx-settings.json",
+    "wall.json",
+    "desktop.txt",
+];
+const ACTIONS: &[&str] = &[
+    "audio.A",
+    "tasks.T",
+    "history.I",
+    "desktop.Space",
+    "pets.P",
+    "preview.Space",
+    "home.H",
+    "voice.D",
+    "voice.X",
+    "layout.L",
+    "convert.C",
+    "capture.S",
+    "capture.W",
+    "capture.M",
+    "capture.F",
+    "clicker.F6",
+    "clicker.F7",
+    "clicker.F8",
+    "camera.F9",
+    "studio.F10",
+    "trace.F11",
+];
+const INVALID: &str = "Недопустимый формат настроек";
+const GENERATION: &str = "internal.restore-generation";
+type Fields = BTreeMap<String, Value>;
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    modules: BTreeMap<String, i32>,
+    settings: BTreeMap<String, i32>,
+    names: BTreeMap<String, String>,
+    preferred: BTreeMap<String, String>,
+    profiles: BTreeMap<String, Profile>,
+    hotkeys: BTreeMap<String, (i32, i32)>,
+    files: BTreeMap<String, Fields>,
+}
+
+pub fn directory() -> PathBuf {
+    packages::root().join("backups")
+}
+pub fn export() -> Result<String, String> {
+    save(&packages::root()).map_err(|e| e.to_string())
+}
+pub fn restore(key: &str) -> Result<(), String> {
+    load(&packages::root(), key).map_err(|e| e.to_string())
+}
+pub fn recover() -> Result<(), String> {
+    let root = packages::root();
+    if !root.join("restore.pending").exists() {
+        return Ok(());
+    }
+    open(&root)
+        .and_then(|mut db| recover_at(&root, &mut db))
+        .map_err(|e| e.to_string())
+}
+fn require(valid: bool) -> Res<()> {
+    if valid {
+        Ok(())
+    } else {
+        Err(INVALID.into())
+    }
+}
+fn random<const N: usize>() -> Res<[u8; N]> {
+    let mut data = [0; N];
+    getrandom::fill(&mut data).map_err(|_| "Не удалось получить случайные данные Windows")?;
+    Ok(data)
+}
+fn open(root: &Path) -> Res<Connection> {
+    let db =
+        Connection::open_with_flags(root.join("orbit-v2.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    Ok(db)
+}
+fn read(path: &Path, limit: usize) -> Res<Vec<u8>> {
+    require(fs::symlink_metadata(path)?.is_file())?;
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut data)?;
+    require(data.len() <= limit)?;
+    Ok(data)
+}
+fn write_new(path: &Path, data: &[u8]) -> Res<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    Ok(())
+}
+fn archive(root: &Path, key: &[u8; 32]) -> PathBuf {
+    root.join("backups")
+        .join(format!("{:x}.stools", Sha256::digest(key)))
+}
+fn save(root: &Path) -> Res<String> {
+    let mut db = open(root)?;
+    recover_at(root, &mut db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let snapshot = Snapshot::capture(root, &tx)?;
+    tx.commit()?;
+    let clear = serde_json::to_vec(&snapshot)?;
+    require(clear.len() <= LIMIT)?;
+    let key = random::<32>()?;
+    let nonce = random::<12>()?;
+    let encrypted = Aes256Gcm::new((&key).into())
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &clear,
+                aad: MAGIC,
+            },
+        )
+        .map_err(|_| "Не удалось зашифровать копию")?;
+    let path = archive(root, &key);
+    fs::create_dir_all(root.join("backups"))?;
+    let tmp = path.with_extension("tmp");
+    write_new(&tmp, &[MAGIC, &nonce, &encrypted].concat())?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
+    Ok(URL_SAFE_NO_PAD.encode(key))
+}
+fn load(root: &Path, input: &str) -> Res<()> {
+    let input = input.trim();
+    let invalid = "Некорректный ключ восстановления";
+    if input.len() != 43 {
+        return Err(invalid.into());
+    }
+    let key: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(input)
+        .map_err(|_| invalid)?
+        .try_into()
+        .map_err(|_| invalid)?;
+    let path = archive(root, &key);
+    if !path.try_exists()? {
+        return Err("Нет файла .stools для этого ключа в папке резервных копий".into());
+    }
+    let data = read(&path, LIMIT + MAGIC.len() + 28)?;
+    let sealed = data
+        .strip_prefix(MAGIC)
+        .filter(|b| b.len() >= 28)
+        .ok_or("Повреждённая или несовместимая копия")?;
+    let (nonce, ciphertext) = sealed.split_at(12);
+    let clear = Aes256Gcm::new((&key).into())
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad: MAGIC,
+            },
+        )
+        .map_err(|_| "Неверный ключ или нарушена целостность копии")?;
+    let snapshot: Snapshot = serde_json::from_slice(&clear)?;
+    snapshot.validate()?;
+    let mut db = open(root)?;
+    recover_at(root, &mut db)?;
+    apply(root, &mut db, &snapshot)
+}
+
+fn clean(s: &str, n: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= n && !s.chars().any(char::is_control)
+}
+fn display(id: &str) -> bool {
+    clean(id, 512) && (id.starts_with("ddc:") || id.starts_with("panel:"))
+}
+fn audio(id: &str) -> bool {
+    clean(id, 512) && (id.starts_with("in:") || id.starts_with("out:"))
+}
+fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
+    Some(match key {
+        "dark" | "auto" | "sync" | "battery.widget" => 0..=1,
+        "limit" => 5..=100,
+        "step" => 1..=20,
+        _ if key.strip_prefix("battery.hide/").is_some_and(|id| {
+            clean(id, 512) && (id.starts_with("hid:") || id.starts_with("BTH"))
+        }) =>
+        {
+            0..=1
+        }
+        "battery.widget.x" | "battery.widget.y" => -100000..=100000,
+        _ => {
+            let (kind, id) = key.split_once('/')?;
+            if !display(id) {
+                return None;
+            }
+            match kind {
+                "lo" => 0..=99,
+                "hi" => 1..=100,
+                _ => return None,
+            }
+        }
+    })
+}
+fn allowed_fields(file: &str) -> &'static [&'static str] {
+    match file {
+        "pets-settings.json" => &[
+            "X", "Y", "Width", "Paused", "Hidden", "Follow", "Toy", "Animal", "Fur",
+        ],
+        "sphynx-settings.json" => &[
+            "X", "Y", "Width", "Alpha", "Paused", "Through", "Keyboard", "Model", "Motion",
+        ],
+        "clicker-settings.json" => &["Rate", "Limit", "Seconds", "Hold", "LockFocus"],
+        "cooling-settings.json" => &["Low", "Middle", "High", "Delay", "Hysteresis"],
+        "wall.json" => &[
+            "Mode", "Palette", "Size", "Speed", "Fps", "Battery", "Disabled",
+        ],
+        "desktop.txt" => &["top", "auto"],
+        _ => &[],
+    }
+}
+fn valid_field(file: &str, key: &str, v: &Value) -> bool {
+    if !allowed_fields(file).contains(&key) {
+        return false;
+    }
+    let range = match key {
+        "X" | "Y" => -100000..=100000,
+        "Width" if file == "pets-settings.json" => 72..=480,
+        "Width" => 160..=800,
+        "Alpha" => 30..=100,
+        "Low" | "Middle" | "High" => 20..=100,
+        "Delay" => 0..=180,
+        "Hysteresis" => 0..=15,
+        "Motion" | "Animal" => 0..=2,
+        "Toy" => 0..=5,
+        "Fur" => i32::MIN as i64..=0,
+        "Mode" => 0..=19,
+        "Palette" => 0..=7,
+        "Size" => 10..=48,
+        "Speed" => 10..=300,
+        "Fps" => 1..=24,
+        "Rate" => 1..=40,
+        "Limit" => 0..=1000000,
+        "Seconds" => 0..=3600,
+        _ => return v.is_boolean(),
+    };
+    v.as_i64().is_some_and(|x| range.contains(&x))
+}
+fn screen_key(key: &str) -> bool {
+    key.strip_prefix(r"\\.\DISPLAY")
+        .is_some_and(|x| (1..=5).contains(&x.len()) && x.bytes().all(|c| c.is_ascii_digit()))
+}
+fn fields(file: &str, data: &[u8]) -> Res<Fields> {
+    if data.is_empty() {
+        return Ok(Fields::new());
+    }
+    let text = std::str::from_utf8(data)?.trim_start_matches('\u{feff}');
+    if file == "desktop.txt" {
+        let mut lines = text.lines().skip(1);
+        let edge = lines.next().ok_or(INVALID)?;
+        let mode = lines.next().ok_or(INVALID)?;
+        require(matches!(edge, "top" | "bottom") && matches!(mode, "auto" | "fixed"))?;
+        return Ok(Fields::from([
+            ("top".into(), Value::Bool(edge == "top")),
+            ("auto".into(), Value::Bool(mode == "auto")),
+        ]));
+    }
+    Ok(serde_json::from_str(text)?)
+}
+fn combine(file: &str, old: &[u8], updates: &Fields) -> Res<Vec<u8>> {
+    if file == "desktop.txt" {
+        let mut lines: Vec<_> = std::str::from_utf8(old)?.lines().collect();
+        if lines.len() < 3 {
+            lines = vec!["", "bottom", "fixed"]
+        }
+        lines[1] = if updates["top"] == true {
+            "top"
+        } else {
+            "bottom"
+        };
+        lines[2] = if updates["auto"] == true {
+            "auto"
+        } else {
+            "fixed"
+        };
+        return Ok(lines.join("\r\n").into_bytes());
+    }
+    let mut merged = fields(file, old)?;
+    if file == "wall.json" {
+        for (screen, values) in updates {
+            let item = merged
+                .entry(screen.clone())
+                .or_insert_with(|| Value::Object(Default::default()));
+            item.as_object_mut()
+                .ok_or(INVALID)?
+                .extend(values.as_object().ok_or(INVALID)?.clone());
+        }
+    } else {
+        merged.extend(updates.clone());
+    }
+    let data = serde_json::to_vec(&merged)?;
+    require(data.len() <= FILE_LIMIT)?;
+    Ok(data)
+}
+fn pairs<T: rusqlite::types::FromSql>(db: &Connection, sql: &str) -> Res<BTreeMap<String, T>> {
+    let mut stmt = db.prepare(sql)?;
+    let mut result = BTreeMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        require(result.len() < 4096)?;
+        result.insert(row.get(0)?, row.get(1)?);
+    }
+    Ok(result)
+}
+impl Snapshot {
+    fn capture(root: &Path, db: &Connection) -> Res<Self> {
+        let mut s = Self {
+            modules: pairs(db, "SELECT id,enabled FROM prefs_v03")?,
+            settings: pairs(db, "SELECT id,value FROM settings")?,
+            preferred: pairs(db, "SELECT flow,device FROM preferred")?,
+            names: pairs(db, "SELECT device,name FROM names")?,
+            ..Default::default()
+        };
+        s.modules.retain(|id, _| available(id));
+        s.settings.retain(|id, _| setting(id).is_some());
+        s.names
+            .retain(|id, _| display(id) || id.starts_with("hid:") || id.starts_with("BTH"));
+        for (id, raw) in pairs::<String>(db, "SELECT device,data FROM profiles")? {
+            if audio(&id) {
+                s.profiles.insert(id, serde_json::from_str(&raw)?);
+            }
+        }
+        let mut stmt = db.prepare("SELECT action,mods,vk FROM hotkeys")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if ACTIONS.contains(&id.as_str()) {
+                s.hotkeys.insert(id, (row.get(1)?, row.get(2)?));
+            }
+        }
+        for file in FILES {
+            let path = root.join(file);
+            if !path.try_exists()? {
+                continue;
+            }
+            let mut map = fields(file, &read(&path, FILE_LIMIT)?)?;
+            if file == "wall.json" {
+                map.retain(|k, v| {
+                    let Some(scene) = v.as_object_mut() else {
+                        return false;
+                    };
+                    scene.retain(|name, _| allowed_fields(file).contains(&name.as_str()));
+                    screen_key(k) && !scene.is_empty()
+                });
+            } else {
+                map.retain(|k, _| allowed_fields(file).contains(&k.as_str()));
+            }
+            if !map.is_empty() {
+                s.files.insert(file.into(), map);
+            }
+        }
+        s.validate()?;
+        Ok(s)
+    }
+    fn validate(&self) -> Res<()> {
+        for (id, v) in &self.modules {
+            require(available(id) && matches!(*v, 0 | 1))?
+        }
+        for (id, v) in &self.settings {
+            require(setting(id).is_some_and(|range| range.contains(v)))?;
+            if let Some(key) = id.strip_prefix("lo/") {
+                require(v < self.settings.get(&format!("hi/{key}")).unwrap_or(&100))?
+            }
+        }
+        for (flow, id) in &self.preferred {
+            require(
+                matches!(flow.as_str(), "in" | "out")
+                    && audio(id)
+                    && id.starts_with(&format!("{flow}:")),
+            )?
+        }
+        for (id, name) in &self.names {
+            require(
+                (display(id) || id.starts_with("hid:") || id.starts_with("BTH"))
+                    && clean(id, 512)
+                    && clean(name, 64),
+            )?
+        }
+        for (id, p) in &self.profiles {
+            require(
+                audio(id)
+                    && (0..=100).contains(&p.compression)
+                    && (0..=60).contains(&p.gate)
+                    && p.bands.iter().all(|n| (-12..=12).contains(n))
+                    && p.hz.iter().all(|n| (20..=20000).contains(n))
+                    && p.q.iter().all(|n| (3..=50).contains(n))
+                    && (-24..=6).contains(&p.preamp)
+                    && (0..=100).contains(&p.denoise),
+            )?
+        }
+        let mut assigned = HashSet::new();
+        for (action, &(mods, vk)) in &self.hotkeys {
+            require(
+                ACTIONS.contains(&action.as_str())
+                    && (0..=15).contains(&mods)
+                    && (action != "clicker.F8" || vk != 0)
+                    && ((mods, vk) == (0, 0)
+                        || (action == "preview.Space" && vk == 32 && mods == 0
+                            || matches!(vk, 112..=122)
+                            || mods != 0 && mods != 4 && matches!(vk,32|48..=57|65..=90))
+                            && assigned.insert((mods, vk))),
+            )?;
+        }
+        for (file, values) in &self.files {
+            require(
+                FILES.contains(&file.as_str())
+                    && !values.is_empty()
+                    && values.iter().all(|(k, v)| {
+                        if file == "wall.json" {
+                            screen_key(k)
+                                && v.as_object().is_some_and(|o| {
+                                    !o.is_empty()
+                                        && o.iter().all(|(name, val)| valid_field(file, name, val))
+                                })
+                        } else {
+                            valid_field(file, k, v)
+                        }
+                    }),
+            )?;
+            if file == "cooling-settings.json" {
+                require(
+                    values.len() == 5
+                        && values["Low"].as_i64() <= values["Middle"].as_i64()
+                        && values["Middle"].as_i64() <= values["High"].as_i64(),
+                )?;
+            }
+            if file == "desktop.txt" {
+                require(values.len() == 2)?
+            }
+        }
+        Ok(())
+    }
+}
+
+fn put(db: &Connection, s: &Snapshot) -> Res<()> {
+    // Leave migrations, non-portable keys and tables from newer releases alone.
+    for (id, _) in pairs::<i64>(db, "SELECT id,value FROM settings")? {
+        if setting(&id).is_some() {
+            db.execute("DELETE FROM settings WHERE id=?", [id])?;
+        }
+    }
+    for m in hub::core::CATALOG {
+        db.execute("DELETE FROM prefs_v03 WHERE id=?", [m.0])?;
+    }
+    for action in ACTIONS {
+        db.execute("DELETE FROM hotkeys WHERE action=?", [action])?;
+    }
+    db.execute_batch("DELETE FROM preferred WHERE flow IN ('in','out');
+ DELETE FROM profiles WHERE device GLOB 'in:*' OR device GLOB 'out:*';
+ DELETE FROM names WHERE device GLOB 'ddc:*' OR device GLOB 'panel:*' OR device GLOB 'hid:*' OR device GLOB 'BTH*';")?;
+    for (k, v) in &s.modules {
+        db.execute(
+            "INSERT INTO prefs_v03(id,enabled) VALUES(?,?)",
+            params![k, v],
+        )?;
+    }
+    for (k, v) in &s.settings {
+        db.execute("INSERT INTO settings(id,value) VALUES(?,?)", params![k, v])?;
+    }
+    for (k, v) in &s.names {
+        db.execute("INSERT INTO names(device,name) VALUES(?,?)", params![k, v])?;
+    }
+    for (k, v) in &s.preferred {
+        db.execute(
+            "INSERT INTO preferred(flow,device) VALUES(?,?)",
+            params![k, v],
+        )?;
+    }
+    for (k, v) in &s.profiles {
+        db.execute(
+            "INSERT INTO profiles(device,data) VALUES(?,?)",
+            params![k, serde_json::to_string(v)?],
+        )?;
+    }
+    for (k, (mods, vk)) in &s.hotkeys {
+        db.execute(
+            "INSERT INTO hotkeys(action,mods,vk) VALUES(?,?,?)",
+            params![k, mods, vk],
+        )?;
+    }
+    Ok(())
+}
+
+fn generation(db: &Connection) -> Res<i32> {
+    Ok(db
+        .query_row("SELECT value FROM settings WHERE id=?", [GENERATION], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(0))
+}
+
+// Hold the SQLite write lock across staging and publication. A crash before
+// COMMIT rolls SQLite back; the generation number then selects file rollback
+// on next startup. All journal filenames are constants, never archive data.
+fn recover_at(root: &Path, db: &mut Connection) -> Res<()> {
+    let pending = root.join("restore.pending");
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if pending.try_exists()? {
+        require(fs::symlink_metadata(&pending)?.is_dir())?;
+        let marker = pending.join("generation");
+        if marker.try_exists()? {
+            let id = std::str::from_utf8(&read(&marker, 16)?)?.parse::<i32>()?;
+            if generation(&tx)? != id {
+                for file in FILES {
+                    let old = pending.join(format!("{file}.old"));
+                    let dst = root.join(file);
+                    if old.try_exists()? {
+                        require(fs::symlink_metadata(&old)?.is_file())?;
+                        fs::rename(old, dst)?;
+                    } else if pending.join(format!("{file}.absent")).try_exists()?
+                        && dst.try_exists()?
+                    {
+                        fs::remove_file(dst)?;
+                    }
+                }
+            }
+            fs::remove_file(marker)?;
+        }
+        let incomplete = pending.join("generation.tmp");
+        if incomplete.try_exists()? {
+            fs::remove_file(incomplete)?;
+        }
+        // No recursive deletion of unexpected files in a user-writable directory.
+        for file in FILES {
+            for suffix in ["old", "new", "absent"] {
+                let path = pending.join(format!("{file}.{suffix}"));
+                if path.try_exists()? {
+                    fs::remove_file(path)?;
+                }
+            }
+        }
+        fs::remove_dir(pending)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn publish(root: &Path, db: &mut Connection, s: &Snapshot) -> Res<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = generation(&tx)?.wrapping_add(1);
+    let pending = root.join("restore.pending");
+    fs::create_dir(&pending)?;
+    for (file, updates) in &s.files {
+        let current = root.join(file);
+        let old = if current.try_exists()? {
+            read(&current, FILE_LIMIT)?
+        } else {
+            write_new(&pending.join(format!("{file}.absent")), &[])?;
+            vec![]
+        };
+        write_new(
+            &pending.join(format!("{file}.new")),
+            &combine(file, &old, updates)?,
+        )?;
+    }
+    put(&tx, s)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings(id,value) VALUES(?,?)",
+        params![GENERATION, id],
+    )?;
+    write_new(&pending.join("generation.tmp"), id.to_string().as_bytes())?;
+    fs::rename(pending.join("generation.tmp"), pending.join("generation"))?;
+    for file in s.files.keys() {
+        let dst = root.join(file);
+        if dst.try_exists()? {
+            fs::rename(&dst, pending.join(format!("{file}.old")))?;
+        }
+        fs::rename(pending.join(format!("{file}.new")), dst)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+fn apply(root: &Path, db: &mut Connection, s: &Snapshot) -> Res<()> {
+    let result = publish(root, db, s);
+    if let Err(e) = recover_at(root, db) {
+        return Err(format!("Не завершено восстановление настроек. Сохраните папку restore.pending и повторите запуск: {e}").into());
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Example(PathBuf);
+    impl Drop for Example {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn setup() -> Res<Example> {
+        let root = std::env::temp_dir().join(format!(
+            "stools-test-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let dir = Example(root);
+        let db = Connection::open(dir.0.join("orbit-v2.db"))?;
+        db.execute_batch(
+            "CREATE TABLE settings(id TEXT PRIMARY KEY,value INTEGER);
+ CREATE TABLE preferred(flow TEXT PRIMARY KEY,device TEXT);
+ CREATE TABLE profiles(device TEXT PRIMARY KEY,data TEXT);
+ CREATE TABLE names(device TEXT PRIMARY KEY,name TEXT);
+ CREATE TABLE hotkeys(action TEXT PRIMARY KEY,mods INTEGER,vk INTEGER);
+ CREATE TABLE prefs_v03(id TEXT PRIMARY KEY,enabled INTEGER);
+ CREATE TABLE history(secret TEXT);
+ INSERT INTO history VALUES('private');
+ INSERT INTO settings VALUES('dark',1),('unknown',99);
+ INSERT INTO prefs_v03 VALUES('audio',1);
+ INSERT INTO names VALUES('hid:mouse','Мышь');
+ INSERT INTO preferred VALUES('in','in:mic');
+ INSERT INTO hotkeys VALUES('audio.A',3,65);",
+        )?;
+        db.execute(
+            "INSERT INTO profiles VALUES('in:mic',?)",
+            [serde_json::to_string(&Profile::default())?],
+        )?;
+        fs::write(
+            dir.0.join("pets-settings.json"),
+            br#"{"Width":192,"Codex":true,"Selected":"private"}"#,
+        )?;
+        fs::write(dir.0.join("desktop.txt"), "monitor\ntop\nauto\nprivate")?;
+        Ok(dir)
+    }
+    #[test]
+    fn encrypted_roundtrip_excludes_private_data_and_preserves_local_choices() -> Res<()> {
+        let path = setup()?;
+        let root = &path.0;
+        let db = open(root)?;
+        let raw = serde_json::to_string(&Snapshot::capture(root, &db)?)?;
+        for s in ["private", "unknown", "Codex", "Selected"] {
+            assert!(!raw.contains(s))
+        }
+        let key = save(root)?;
+        assert_eq!(key.len(), 43);
+        assert_ne!(key, save(root)?);
+        db.execute_batch("UPDATE settings SET value=0;DELETE FROM profiles;DELETE FROM hotkeys;")?;
+        fs::write(
+            root.join("pets-settings.json"),
+            br#"{"Width":96,"Codex":false,"Selected":"local"}"#,
+        )?;
+        fs::write(root.join("desktop.txt"), "target\nbottom\nfixed\nlocal")?;
+        load(root, &key)?;
+        let restored = Snapshot::capture(root, &db)?;
+        assert_eq!(raw, serde_json::to_string(&restored)?);
+        assert_eq!(restored.profiles["in:mic"], Profile::default());
+        assert_eq!(
+            db.query_row("SELECT value FROM settings WHERE id='unknown'", [], |r| r
+                .get::<_, i32>(
+                0
+            ))?,
+            0
+        );
+        let opts = fields(
+            "pets-settings.json",
+            &fs::read(root.join("pets-settings.json"))?,
+        )?;
+        assert_eq!(opts["Codex"], false);
+        assert_eq!(opts["Selected"], "local");
+        assert_eq!(
+            fs::read_to_string(root.join("desktop.txt"))?,
+            "target\r\ntop\r\nauto\r\nlocal"
+        );
+        Ok(())
+    }
+    #[test]
+    fn wall_scenes_are_nested_and_private_symbols_stay_local() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let path = root.join("wall.json");
+        let key = r"\\.\DISPLAY1";
+        fs::write(
+            &path,
+            serde_json::to_vec(
+                &serde_json::json!({key: {"Mode":19,"Palette":7,"Disabled":true,"Glyphs":"private"}}),
+            )?,
+        )?;
+        let snapshot = save(root)?;
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({key: {"Mode":2,"Glyphs":"local"}}))?,
+        )?;
+        load(root, &snapshot)?;
+        let result = fields("wall.json", &fs::read(path)?)?;
+        assert_eq!(result[key]["Mode"], 19);
+        assert_eq!(result[key]["Palette"], 7);
+        assert_eq!(result[key]["Glyphs"], "local");
+        assert_eq!(result[key]["Disabled"], true);
+        Ok(())
+    }
+    #[test]
+    fn tampering_is_rejected_before_writes() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let key = save(root)?;
+        let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(&key)?.try_into().unwrap();
+        let file = archive(root, &bytes);
+        let mut data = fs::read(&file)?;
+        *data.last_mut().unwrap() ^= 1;
+        fs::write(file, data)?;
+        fs::write(root.join("desktop.txt"), "untouched")?;
+        assert!(load(root, &key).is_err());
+        assert!(load(root, "../bad").is_err());
+        assert_eq!(fs::read_to_string(root.join("desktop.txt"))?, "untouched");
+        Ok(())
+    }
+    #[test]
+    fn rejects_unsafe_values_and_duplicate_hotkeys() {
+        let mut s = Snapshot::default();
+        s.files.insert("../bad".into(), Fields::new());
+        assert!(s.validate().is_err());
+        s.files.clear();
+        s.settings.insert("autoexec".into(), 1);
+        assert!(s.validate().is_err());
+        s.settings.clear();
+        s.hotkeys.insert("audio.A".into(), (0, 65));
+        assert!(s.validate().is_err());
+        s.hotkeys.insert("audio.A".into(), (3, 65));
+        s.hotkeys.insert("voice.D".into(), (3, 65));
+        assert!(s.validate().is_err());
+        s.hotkeys.values_mut().for_each(|v| *v = (0, 0));
+        assert!(s.validate().is_ok());
+    }
+    #[test]
+    fn rolls_back_uncommitted_publication_and_keeps_committed_files() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let mut db = open(root)?;
+        let pending = root.join("restore.pending");
+        let file = root.join("desktop.txt");
+        for committed in [false, true] {
+            fs::create_dir(&pending)?;
+            fs::write(pending.join("generation"), "1")?;
+            fs::write(pending.join("desktop.txt.old"), "old")?;
+            fs::write(&file, "new")?;
+            fs::write(pending.join("wall.json.absent"), "")?;
+            fs::write(root.join("wall.json"), "new")?;
+            if committed {
+                db.execute("INSERT INTO settings VALUES(?,1)", [GENERATION])?;
+            }
+            recover_at(root, &mut db)?;
+            assert_eq!(
+                fs::read_to_string(&file)?,
+                if committed { "new" } else { "old" }
+            );
+            assert_eq!(root.join("wall.json").exists(), committed);
+            assert!(!pending.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transaction_failure_preserves_both_stores() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let mut db = open(root)?;
+        let original = fs::read(root.join("desktop.txt"))?;
+        let mut s = Snapshot::capture(root, &db)?;
+        s.settings.insert("dark".into(), 0);
+        s.files
+            .get_mut("desktop.txt")
+            .unwrap()
+            .insert("top".into(), Value::Bool(false));
+        db.execute_batch("CREATE TRIGGER stop_restore BEFORE INSERT ON profiles BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        assert!(apply(root, &mut db, &s).is_err());
+        assert_eq!(fs::read(root.join("desktop.txt"))?, original);
+        assert_eq!(Snapshot::capture(root, &db)?.settings["dark"], 1);
+        assert!(!root.join("restore.pending").exists());
+        Ok(())
+    }
+}

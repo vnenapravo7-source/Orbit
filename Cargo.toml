@@ -1,9 +1,12 @@
 [workspace]
 [package]
 name="hub"
-version="0.3.1"
+version="0.4.0"
 edition="2021"
 [dependencies]
+aes-gcm={version="0.10.3",default-features=false,features=["aes","alloc"]}
+base64="0.22"
+getrandom="0.4"
 flate2="1"
 image-webp="0.2.5"
 nnnoiseless={version="0.5.2",default-features=false}

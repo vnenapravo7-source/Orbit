@@ -15,78 +15,134 @@ class Tool : Orbit
             return true;
         }
     }
+    static readonly string[] Formats = { "PNG", "JPG", "PDF", "ICO", "TIFF", "GIF", "BMP", "TGA", "PPM", "PGM" };
+    int highlighted = -1;
+    DateTime release;
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder text,int count);
+    static bool FromExplorer()
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return false;
+        var name = new System.Text.StringBuilder(80);
+        GetClassName(GetForegroundWindow(),name,name.Capacity);
+        return new[] { "CabinetWClass", "Progman", "WorkerW" }.Contains(name.ToString());
+    }
+    static int Sector(int x, int y, int diameter)
+    {
+        double radius = diameter/2.0;
+        x -= diameter/2;
+        y -= diameter/2;
+        double distance = Math.Sqrt((double)x*x+(double)y*y);
+        if (distance < radius*.46 || distance >= radius) return -1;
+        double angle = Math.Atan2(y,x) + Math.PI/2 + Math.PI/Formats.Length;
+        if (angle < 0) angle += 2*Math.PI;
+        return (int)(angle*Formats.Length/(2*Math.PI)) % Formats.Length;
+    }
+    void Highlight(Point point)
+    {
+        int value = Sector(point.X,point.Y,ClientSize.Width);
+        if (value != highlighted) { highlighted = value; Invalidate(); }
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int size = ClientSize.Width, center = size/2;
+        float step = 360f / Formats.Length;
+        using (var ordinary = new SolidBrush(Surface.GetBrightness() < .5f ? Color.FromArgb(46,49,56) : Color.White))
+        using (var chosen = new SolidBrush(Accent))
+        using (var background = new SolidBrush(Surface))
+        {
+            for (int i=0;i<Formats.Length;i++)
+                g.FillPie(i == highlighted ? chosen : ordinary,4,4,size-8,size-8,
+                    i*step - 90 - step/2 + .75f,step-1.5f);
+            g.FillEllipse(background, size*.27f,size*.27f,size*.46f,size*.46f);
+            for (int i=0;i<Formats.Length;i++)
+            {
+                double angle = (i*step - 90)*Math.PI/180;
+                var point = new Point(center+(int)(Math.Cos(angle)*size*.36),center+(int)(Math.Sin(angle)*size*.36));
+                var label = new Rectangle(point.X-size/10,point.Y-size/16,size/5,size/8);
+                TextRenderer.DrawText(g,Formats[i],Font,label,i == highlighted ?
+                    (Surface.GetBrightness() < .5f ? Color.Black : Color.White) : Ink,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+            TextRenderer.DrawText(g,highlighted < 0 ? "Отмена" : "→ " + Formats[highlighted],Font,
+                new Rectangle(size/4,size/4,size/2,size/2),Ink,TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+    void Pick(int sector)
+    {
+        if (sector < 0 || working) { Hide(); return; }
+        using (var picker = new OpenFileDialog {
+            Title = "Преобразовать в " + Formats[sector], Multiselect = true,
+            Filter = "Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.webp;*.tga" })
+        {
+            if (picker.ShowDialog(this) == DialogResult.OK) ConvertBatch(picker.FileNames,Formats[sector]);
+        }
+    }
     protected override void StartModule()
     {
-        Text = "sTools · Перетащите на формат";
+        Text = "sTools · Конвертер";
         TopMost = true;
-        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(354, 150);
-        KeyPreview = true;
-        KeyDown += (s, e) =>
+        DoubleBuffered = true;
+        AllowDrop = true;
+        AccessibleName = "Конвертер изображений. Выберите формат стрелками и нажмите Enter. Escape закрывает окно.";
+        int size = Math.Max(290,Font.Height*18);
+        ClientSize = new Size(size,size);
+        using (var path = new System.Drawing.Drawing2D.GraphicsPath())
         {
-            if (e.KeyCode == Keys.Escape)
-                Hide();
-        };
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(6) };
-        Controls.Add(panel);
-        foreach (var ext in new[] { "PNG", "JPG", "BMP", "GIF", "TIFF", "ICO" })
-        {
-            var b = new Label { Text = ext, TextAlign = ContentAlignment.MiddleCenter, Width = 108, Height = 62, Cursor = Cursors.Hand,
-                                AllowDrop = true };
-            b.DragEnter += (s, e) =>
-            {
-                if (!working && (e.AllowedEffect & DragDropEffects.Copy) != 0 && e.Data.GetDataPresent(DataFormats.FileDrop))
-                {
-                    b.BackColor = Accent;
-                    e.Effect = DragDropEffects.Copy;
-                }
-            };
-            b.DragLeave += delegate
-            {
-                b.BackColor = Surface;
-            };
-            b.DragDrop += (s, e) =>
-            {
-                b.BackColor = Surface;
-                if (!working && (e.AllowedEffect & DragDropEffects.Copy) != 0)
-                {
-                    e.Effect = DragDropEffects.Copy;
-                    ConvertBatch(e.Data.GetData(DataFormats.FileDrop) as string[], ext);
-                }
-            };
-            b.Click += delegate {
-                if (working) return;
-                using (var picker = new OpenFileDialog {
-                    Title = "Преобразовать в " + ext, Multiselect = true,
-                    Filter = "Изображения|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.ico" })
-                {
-                    if (picker.ShowDialog(this) == DialogResult.OK) ConvertBatch(picker.FileNames, ext);
-                }
-            };
-            panel.Controls.Add(b);
+            path.AddEllipse(ClientRectangle);
+            Region = new Region(path);
         }
-        Hotkey(Keys.C, Open);
-        Every(65, delegate {
+        KeyDown += (s,e) => {
+            if (e.KeyCode == Keys.Escape) Hide();
+            if (e.KeyCode == Keys.Enter) Pick(highlighted);
+            if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Down)
+                highlighted = (highlighted+1)%Formats.Length;
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Up)
+                highlighted = highlighted < 0 ? Formats.Length-1 : (highlighted + Formats.Length-1)%Formats.Length;
+            Invalidate();
+        };
+        MouseMove += (s,e) => Highlight(e.Location);
+        MouseClick += (s,e) => Pick(e.Button == MouseButtons.Left ? Sector(e.X,e.Y,Width) : -1);
+        DragEnter += DragPosition;
+        DragOver += DragPosition;
+        DragLeave += delegate { highlighted = -1; Invalidate(); };
+        DragDrop += (s,e) => {
+            DragPosition(s,e);
+            if (e.Effect == DragDropEffects.Copy && highlighted >= 0)
+                ConvertBatch(e.Data.GetData(DataFormats.FileDrop) as string[], Formats[highlighted]);
+            else Hide();
+        };
+        Hotkey(Keys.C,Open);
+        Every(50,delegate {
             bool down = Down(Keys.LButton);
-            if (down && !pressed)
-                start = Cursor.Position;
+            if (down && !pressed) start = Cursor.Position;
             pressed = down;
             bool now = down && Down(Keys.ControlKey) &&
-                       (Math.Abs(start.X - Cursor.Position.X) > 6 || Math.Abs(start.Y - Cursor.Position.Y) > 6);
-            if (!down && dragPopup)
+                (Math.Abs(start.X-Cursor.Position.X)>6 || Math.Abs(start.Y-Cursor.Position.Y)>6);
+            if (down) release = DateTime.UtcNow.AddMilliseconds(170);
+            if (dragPopup && ((!down && DateTime.UtcNow > release) || Down(Keys.Escape)))
             {
                 dragPopup = false;
-                if (!working)
-                    Hide();
+                Hide();
             }
-            if (!held && now && !working)
+            if (!held && now && !working && !Visible && FromExplorer())
             {
                 Open();
                 dragPopup = true;
             }
             held = now;
         });
+    }
+    void DragPosition(object sender, DragEventArgs e)
+    {
+        Highlight(PointToClient(new Point(e.X,e.Y)));
+        e.Effect = !working && highlighted >= 0 && (e.AllowedEffect & DragDropEffects.Copy) != 0 &&
+            e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
     }
     async void ConvertBatch(string[] paths, string ext)
     {
@@ -104,11 +160,134 @@ class Tool : Orbit
     }
     protected override void Open()
     {
+        if (working) return;
+        highlighted = -1;
+        Invalidate();
         Rectangle r = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(Math.Max(r.Left, Math.Min(r.Right - Width, Cursor.Position.X - Width / 2)),
-                             Math.Max(r.Top, Math.Min(r.Bottom - Height, Cursor.Position.Y + 28)));
+                             Math.Max(r.Top, Math.Min(r.Bottom - Height, Cursor.Position.Y - Height / 2)));
         Show();
         if (!Down(Keys.LButton)) Activate();
+    }
+    static Image Source(FileInfo info)
+    {
+        if (info.Extension.Equals(".tga",StringComparison.OrdinalIgnoreCase)) return ReadTga(info.FullName);
+        if (!info.Extension.Equals(".webp",StringComparison.OrdinalIgnoreCase)) return Image.FromFile(info.FullName);
+        if (info.Length > 32*1024*1024) throw new IOException("WebP больше 32 МиБ");
+        return DecodeWebP(File.ReadAllBytes(info.FullName));
+    }
+    // A single flattened image. No scripts, external references or user-supplied PDF syntax.
+    static void WritePdf(Bitmap flat, MemoryStream target)
+    {
+        var offsets = new System.Collections.Generic.List<long>();
+        Action<string> write = text => {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(text);
+            target.Write(bytes,0,bytes.Length);
+        };
+        Action<string> obj = body => {
+            offsets.Add(target.Position);
+            write(offsets.Count + " 0 obj\n" + body + "\n");
+        };
+        write("%PDF-1.4\n");
+        obj("<< /Type /Catalog /Pages 2 0 R >>\nendobj");
+        obj("<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj");
+        double k = Math.Min(.75, 1200.0/Math.Max(flat.Width,flat.Height));
+        int w = Math.Max(1,(int)Math.Round(flat.Width*k)), h = Math.Max(1,(int)Math.Round(flat.Height*k));
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+w+" "+h+"] /Resources << /XObject << /I 4 0 R >> >> /Contents 5 0 R >>\nendobj");
+        using (var jpeg = new MemoryStream())
+        {
+            flat.Save(jpeg,ImageFormat.Jpeg);
+            obj("<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 /Width " + flat.Width +
+                " /Height " + flat.Height + " /Filter /DCTDecode /Length " + jpeg.Length + " >>\nstream");
+            jpeg.WriteTo(target);
+            write("\nendstream\nendobj\n");
+        }
+        string content = "q "+w+" 0 0 "+h+" 0 0 cm /I Do Q\n";
+        obj("<< /Length "+content.Length+" >>\nstream\n"+content+"endstream\nendobj");
+        long table = target.Position;
+        write("xref\n0 6\n0000000000 65535 f \n");
+        foreach (var offset in offsets) write(offset.ToString("D10",System.Globalization.CultureInfo.InvariantCulture)+" 00000 n \n");
+        write("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+table+"\n%%EOF\n");
+    }
+    // TGA type 2 uses little-endian BGRA pixels. Accept both vertical origins.
+    static Bitmap ReadTga(string file)
+    {
+        using (var input = new BinaryReader(File.OpenRead(file)))
+        {
+            var h = input.ReadBytes(18);
+            if (h.Length != 18 || h[1] != 0 || h[2] != 2 || (h[16] != 24 && h[16] != 32) || (h[17] & 0xd0) != 0)
+                throw new IOException("Поддерживается несжатый TGA 24/32 бит без палитры.");
+            int width = h[12]+256*h[13], height = h[14]+256*h[15], bpp = h[16]/8;
+            long pixels = (long)width*height;
+            if (pixels == 0 || pixels > 32000000 || 18+h[0]+pixels*bpp > input.BaseStream.Length)
+                throw new IOException("Недопустимый размер TGA.");
+            input.BaseStream.Position += h[0];
+            var bitmap = new Bitmap(width,height,PixelFormat.Format32bppArgb);
+            try
+            {
+                var data = bitmap.LockBits(new Rectangle(0,0,width,height),ImageLockMode.WriteOnly,bitmap.PixelFormat);
+                try
+                {
+                    byte[] line = new byte[width*4];
+                    for (int i=0; i<height; ++i)
+                    {
+                        int y = (h[17]&32)!=0 ? i : height-1-i;
+                        var source = input.ReadBytes(width*bpp);
+                        for (int x=0; x<width; ++x)
+                        {
+                            line[x*4] = source[x*bpp];
+                            line[x*4+1] = source[x*bpp+1];
+                            line[x*4+2] = source[x*bpp+2];
+                            line[x*4+3] = bpp == 3 || (h[17]&15)==0 ? (byte)255 : source[x*bpp+3];
+                        }
+                        System.Runtime.InteropServices.Marshal.Copy(line,0,IntPtr.Add(data.Scan0,y*data.Stride),line.Length);
+                    }
+                }
+                finally { bitmap.UnlockBits(data); }
+                return bitmap;
+            }
+            catch { bitmap.Dispose(); throw; }
+        }
+    }
+    static void WriteRaster(Image image, string format, MemoryStream target)
+    {
+        int w = image.Width, h = image.Height;
+        bool tga = format == "TGA", gray = format == "PGM";
+        if (tga)
+        {
+            if (w>65535 || h>65535) throw new IOException("Размер TGA больше 65 535 пикселей по стороне.");
+            target.Write(new byte[] {0,0,2,0,0,0,0,0,0,0,0,0,(byte)w,(byte)(w>>8),(byte)h,(byte)(h>>8),32,40},0,18);
+        }
+        else
+        {
+            var header = System.Text.Encoding.ASCII.GetBytes((gray?"P5":"P6")+"\n"+w+" "+h+"\n255\n");
+            target.Write(header,0,header.Length);
+        }
+        using (var canvas = new Bitmap(w,h,PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(canvas))
+            {
+                if (!tga) g.Clear(Color.White);
+                g.DrawImageUnscaled(image,0,0);
+            }
+            var data = canvas.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,canvas.PixelFormat);
+            try
+            {
+                byte[] row = new byte[w*4];
+                for (int y=0; y<h; ++y)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
+                    if (!tga) for (int x=0; x<w; ++x)
+                    {
+                        byte b = row[x*4], green = row[x*4+1], r = row[x*4+2];
+                        if (gray) row[x] = (byte)((77*r+150*green+29*b+128)>>8);
+                        else { row[x*3]=r; row[x*3+1]=green; row[x*3+2]=b; }
+                    }
+                    target.Write(row,0,tga ? row.Length : gray ? w : w*3);
+                }
+            }
+            finally { canvas.UnlockBits(data); }
+        }
     }
     static void ConvertFiles(string[] paths, string ext)
     {
@@ -117,7 +296,7 @@ class Tool : Orbit
             var info = new FileInfo(path);
             if (info.FullName.StartsWith(@"\\") || new DriveInfo(info.FullName.Substring(0, 3)).DriveType == DriveType.Network ||
                 !info.Exists || info.Length > 48 * 1024 * 1024 ||
-                !new[] { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".ico" }.Contains(
+                !new[] { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".webp", ".tga" }.Contains(
                     info.Extension.ToLowerInvariant()))
                 throw new IOException("Нужны локальные изображения до 48 МБ");
             var format = ext == "PNG"   ? ImageFormat.Png
@@ -126,13 +305,14 @@ class Tool : Orbit
                          : ext == "BMP" ? ImageFormat.Bmp
                                         : ImageFormat.Gif;
             string output = Path.ChangeExtension(path, "orbit." + ext.ToLowerInvariant());
-            using (var img = Image.FromFile(path))
+            using (var img = Source(info))
             {
                 if ((long)img.Width * img.Height > 32000000)
                     throw new IOException("Слишком большое разрешение");
                 using (var buffer = new MemoryStream())
                 {
-                    if (ext == "ICO")
+                    if (ext == "TGA" || ext == "PPM" || ext == "PGM") WriteRaster(img,ext,buffer);
+                    else if (ext == "ICO")
                     {
                         using (var square = new Bitmap(256, 256))
                         using (var graphics = Graphics.FromImage(square))
@@ -144,14 +324,15 @@ class Tool : Orbit
                             square.Save(buffer, ImageFormat.Png);
                         }
                     }
-                    else if (ext == "JPG" || ext == "BMP")
+                    else if (ext == "JPG" || ext == "BMP" || ext == "PDF")
                     {
                         using (var flat = new Bitmap(img.Width, img.Height, PixelFormat.Format24bppRgb))
                         using (var graphics = Graphics.FromImage(flat))
                         {
                             graphics.Clear(Color.White);
                             graphics.DrawImageUnscaled(img, 0, 0);
-                            flat.Save(buffer, format);
+                            if (ext == "PDF") WritePdf(flat,buffer);
+                            else flat.Save(buffer, format);
                         }
                     }
                     else img.Save(buffer, format);

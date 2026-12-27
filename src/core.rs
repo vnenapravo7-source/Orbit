@@ -18,43 +18,13 @@ pub const CATALOG: &[Module] = &[
         "Bluetooth и USB-приёмники",
         "BatteryMonitorOffline Bluetooth",
     ),
+    Module("desktop", "Панель", "Избранное, окна и нагрузка", "Smooth"),
     Module(
-        "brightness",
-        "Яркость",
-        "Экраны, связанная яркость и панель трея",
-        "Monitorian DDC",
+        "cat",
+        "Сфинкс",
+        "Пять вариантов, прогулка и вязание",
+        "KuroCat",
     ),
-    Module(
-        "preview",
-        "Быстрый просмотр",
-        "Пробел · PDF, текст, фото, аудио и видео",
-        "QuickLook",
-    ),
-    Module(
-        "layout",
-        "Помощник",
-        "Раскладка RU / EN · Ctrl + Alt + L",
-        "Clover",
-    ),
-    Module(
-        "convert",
-        "Конвертер",
-        "Ctrl + перетаскивание · 6 форматов",
-        "Filee",
-    ),
-    Module(
-        "capture",
-        "Снимки экрана",
-        "Область, окно, экран и редактор снимков",
-        "ShareX",
-    ),
-    Module(
-        "desktop",
-        "Панель",
-        "Панель окон · Ctrl + Alt + пробел",
-        "Smooth",
-    ),
-    Module("cat", "Сфинкс", "Реакции на клавиатуру и мышь", "KuroCat"),
     Module(
         "pets",
         "Питомцы",
@@ -80,6 +50,18 @@ pub const CATALOG: &[Module] = &[
         "Fan Control",
     ),
     Module(
+        "preview",
+        "Быстрый просмотр",
+        "PDF, текст, фото, аудио и видео в Проводнике",
+        "QuickLook",
+    ),
+    Module(
+        "brightness",
+        "Яркость",
+        "Экраны, связанная яркость и панель трея",
+        "Monitorian DDC",
+    ),
+    Module(
         "home",
         "Умный дом",
         "Устройства, комнаты и сценарии",
@@ -94,14 +76,50 @@ pub const CATALOG: &[Module] = &[
     Module(
         "voice",
         "Диктовка",
-        "Локальная диктовка · Ctrl + Alt + D",
+        "Запись и вставка текста голосом",
         "Handy",
+    ),
+    Module(
+        "layout",
+        "Помощник",
+        "Раскладка RU / EN и инструменты браузера",
+        "Clover",
+    ),
+    Module(
+        "convert",
+        "Конвертер",
+        "Круговое меню · изображения и PDF",
+        "Filee",
     ),
     Module(
         "trace",
         "Плавность",
         "FPS и скачки времени кадра · CSV",
         "Stuttometer ETW",
+    ),
+    Module(
+        "capture",
+        "Снимки экрана",
+        "Область, окно, экран и редактор снимков",
+        "ShareX",
+    ),
+    Module(
+        "camera",
+        "Камера",
+        "Кадр, настройки устройства и приватность",
+        "Capture Broadcast",
+    ),
+    Module(
+        "studio",
+        "Студия записи",
+        "Видео экрана, автозум и обрезка",
+        "Recordly Studio",
+    ),
+    Module(
+        "clicker",
+        "Автокликер",
+        "ЛКМ и ПКМ по клавише, таймер и лимит",
+        "clicker",
     ),
 ];
 pub fn available(id: &str) -> bool {
@@ -173,9 +191,16 @@ mod tests {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Profile {
-    pub bands: [i32; 5],
-    pub hz: [i32; 5],
-    pub q: [i32; 5],
+    #[serde(deserialize_with = "read_bands")]
+    pub bands: [i32; 10],
+    #[serde(deserialize_with = "read_hz")]
+    pub hz: [i32; 10],
+    #[serde(deserialize_with = "read_q")]
+    pub q: [i32; 10],
+    #[serde(default)]
+    pub compression: i32,
+    #[serde(default)]
+    pub gate: i32,
     pub preamp: i32,
     pub denoise: i32,
     pub bypass: bool,
@@ -183,9 +208,11 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            bands: [0; 5],
-            hz: [60, 250, 1000, 4000, 12000],
-            q: [10; 5],
+            bands: [0; 10],
+            hz: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+            q: [10; 10],
+            compression: 0,
+            gate: 0,
             preamp: 0,
             denoise: 100,
             bypass: false,
@@ -198,4 +225,43 @@ pub struct Stream {
     pub target: String,
     pub mode: String,
     pub profile: Profile,
+}
+
+// A legacy 5-band filter occupies every second slot. New filters start flat.
+fn expand<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    mut out: [i32; 10],
+) -> Result<[i32; 10], D::Error> {
+    use serde::Deserialize;
+    let data = Vec::<i32>::deserialize(d)?;
+    if data.len() == 5 {
+        for (i, v) in data.into_iter().enumerate() {
+            out[2 * i + 1] = v;
+        }
+        Ok(out)
+    } else {
+        data.try_into()
+            .map_err(|_| serde::de::Error::custom("ожидалось 5 или 10 полос"))
+    }
+}
+fn read_bands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
+    expand(d, Profile::default().bands)
+}
+fn read_hz<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
+    expand(d, Profile::default().hz)
+}
+fn read_q<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 10], D::Error> {
+    expand(d, Profile::default().q)
+}
+#[test]
+fn import_old_eq() {
+    let p:Profile=serde_json::from_str(r#"{"bands":[1,2,-1,0,3],"hz":[60,250,1100,4000,12000],"q":[8,12,10,5,12],"preamp":-2,"denoise":50,"bypass":false}"#).unwrap();
+    assert_eq!(p.bands, [0, 1, 0, 2, 0, -1, 0, 0, 0, 3]);
+    assert_eq!(p.q[1], 8);
+    assert_eq!(p.hz[9], 12000);
+    assert_eq!(p.hz[5], 1100);
+    assert_eq!(
+        serde_json::from_str::<Profile>(&serde_json::to_string(&p).unwrap()).unwrap(),
+        p
+    );
 }

@@ -1,0 +1,116 @@
+import { LineEdit, Button, CheckBox } from "std-widgets.slint";
+
+export struct Meter { key: string, title: string, level: int }
+
+export component ChargeWindow inherits Window {
+    title: "sTools · Заряд";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    in property <[Meter]> meters;
+    preferred-width: max(1, root.meters.length) * 120px;
+    preferred-height: 50px;
+    callback drag(int);
+    callback edit(string);
+    callback cycle(int);
+    Rectangle {
+        background: #191c21;
+        border-width: 1px;
+        border-color: #3c4249;
+        border-radius: 16px;
+        if root.meters.length == 0: Text {
+            text: "Нет данных";
+            color: #c4cbd0;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        for m[i] in root.meters: Rectangle {
+            x: i * 120px;
+            width: 120px;
+            height: 50px;
+            accessible-role: text;
+            accessible-label: m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
+            if i > 0: Rectangle { x: 0; y: 13px; width: 1px; height: 24px; background: #45494e; }
+            Rectangle {
+                x: 17px; y: 16px; width: 31px; height: 18px;
+                border-radius: 4px; border-width: 1.5px; border-color: #a4abb2;
+                if m.level > 0: Rectangle {
+                    x: 3px; y: 3px; width: max(1px, 25px * m.level / 100); height: 12px;
+                    border-radius: 2px; background: #36dec9;
+                }
+            }
+            Rectangle { x: 49px; y: 22px; width: 2px; height: 6px; border-radius: 1px; background: #a4abb2; }
+            Text {
+                x: 60px; width: 56px; height: 50px;
+                color: m.level == -1 ? #a4abb2 : #f9fbfc;
+                text: m.level == -2 ? "Заряд" : m.level < 0 ? "—" : m.level + "%";
+                font-size: m.level == -2 ? 15px : 19px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        TouchArea {
+            mouse-cursor: grab;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.drag(0); }
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.drag(2); }
+                if event.button == PointerEventButton.right && event.kind == PointerEventKind.up && root.meters.length > 0 {
+                    root.edit(root.meters[max(0,min(root.meters.length - 1, floor(self.mouse-x / 120px)))].key);
+                }
+            }
+            moved => { if self.pressed { root.drag(1); } }
+            scroll-event(event) => {
+                if event.delta-y != 0px { root.cycle(event.delta-y > 0px ? -1 : 1); return accept; }
+                return reject;
+            }
+        }
+    }
+}
+
+export component ChargeEditor inherits Window {
+    title: "sTools · Настройки заряда";
+    preferred-width: 440px;
+    preferred-height: 360px;
+    min-width: 390px;
+    min-height: 360px;
+    in property<string> device;
+    in-out property<string> alias;
+    in-out property<bool> included;
+    in property<[int]> samples;
+    in property<string> message;
+    callback save();
+    callback cancel();
+    VerticalLayout {
+        padding: 18px; spacing: 10px;
+        Text { text: root.device; overflow: elide; font-weight: 600; font-size: 16px; height: 24px; }
+        LineEdit {
+            text <=> root.alias;
+            placeholder-text: "Название устройства по умолчанию";
+            accepted => { root.save(); }
+        }
+        CheckBox { text: "Показывать на виджете"; checked <=> root.included; }
+        Text { text: "Заряд за 24 часа"; height: 22px; font-size: 15px; font-weight: 600; }
+        Rectangle {
+            min-height: 68px; vertical-stretch: 1; background: #1c2127; border-radius: 9px;
+            if root.samples.length == 0: Text {
+                text: "Нет показаний"; color: #c4cbd0; font-size: 14px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            for value[i] in root.samples: Rectangle {
+                width: (parent.width - 22px) / 24 - 3px;
+                height: value < 0 ? 1px : max(2px, (parent.height - 20px) * value / 100);
+                x: 12px + i * (self.width + 3px);
+                y: parent.height - self.height - 10px;
+                border-radius: 2px;
+                background: value < 0 ? #59636d : #36dec9;
+            }
+        }
+        Text { text: root.message; min-height: 36px; wrap: word-wrap; font-size: 13px; }
+        HorizontalLayout {
+            spacing: 12px;
+            Button { text: "Отмена"; clicked => { root.cancel(); } }
+            Button { text: "Сохранить"; primary: true; clicked => { root.save(); } }
+        }
+    }
+}

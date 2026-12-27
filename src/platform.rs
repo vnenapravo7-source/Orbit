@@ -265,17 +265,12 @@ pub fn low_battery(message: &str) -> windows::core::Result<()> {
     }
 }
 
-pub fn audio_hotkey(enabled: bool) -> windows::core::Result<()> {
+pub fn audio_hotkey(binding: Option<crate::shortcuts::Binding>) -> windows::core::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe {
         let h = FindWindowW(w!("sTools_Tray_v031"), None)?;
-        if enabled {
-            RegisterHotKey(
-                Some(h),
-                1,
-                MOD_ALT | MOD_CONTROL | MOD_NOREPEAT,
-                b'A' as u32,
-            )
+        if let Some((m, k)) = binding {
+            RegisterHotKey(Some(h), 1, HOT_KEY_MODIFIERS(m) | MOD_NOREPEAT, k)
         } else {
             UnregisterHotKey(Some(h), 1)
         }
