@@ -54,7 +54,30 @@ partial class Tool
         var file=new FileInfo(Path.Combine(folder,item.Name));
         return file.Exists && file.Length==item.Size && (file.Attributes&FileAttributes.ReparsePoint)==0;
     }
-    bool Available(LocalSpeech.Asset item){return item==null || !damaged.Contains(item.Name) && Exists(item) && Exists(LocalSpeech.Engine);}
+    bool Cached(LocalSpeech.Asset item){return !damaged.Contains(item.Name) && Exists(item);}
+    bool Available(LocalSpeech.Asset item){return item==null || Cached(item) && Cached(LocalSpeech.Engine);}
+    void RefreshCatalog()
+    {
+        SetModels(models.SelectedIndex);Describe();
+    }
+    string VoiceError(Exception error)
+    {
+        var cache=error as LocalSpeech.BadCache;
+        if(cache!=null)
+        {
+            damaged.Add(cache.Item.Name);RefreshCatalog();
+            return cache.Message;
+        }
+        var network=error as System.Net.WebException;
+        if(network!=null)
+        {
+            var response=network.Response as System.Net.HttpWebResponse;
+            string reason=response==null?network.Status.ToString():"HTTP "+(int)response.StatusCode;
+            if(response!=null)response.Dispose();
+            return "Не удалось получить пакет ("+reason+"). Повторите загрузку или используйте «Импорт».";
+        }
+        return error.GetBaseException().Message;
+    }
     void CreatePanel()
     {
         settings.Dock=DockStyle.Left;settings.Width=375;
@@ -146,9 +169,13 @@ partial class Tool
         download.Text=ready?"Проверить":"Скачать";
         remove.Enabled=!windows && File.Exists(Path.Combine(folder,model.Name));
         locale.Visible=language.Visible=!windows && !model.Parakeet;
-        summary.Text=windows?"Windows Speech · язык из системы":
-            (ready?"Установлено":model.Amount+(Exists(LocalSpeech.Engine)?"":" + "+LocalSpeech.Engine.Amount+" для движка"))+
-            (model.Parakeet?" · автоязык":" · Whisper");
+        if(windows)summary.Text="Windows Speech · язык из системы";
+        else
+        {
+            string needed=Cached(model)?"":model.Amount;
+            if(!Cached(LocalSpeech.Engine))needed+=(needed==""?"":" + ")+LocalSpeech.Engine.Amount+" для движка";
+            summary.Text=(ready?"Установлено":needed)+(model.Parakeet?" · автоязык":" · Whisper");
+        }
         if(!windows)tip.SetToolTip(summary,model.Name+" · "+model.Url);
         else tip.SetToolTip(summary,"Встроенный голосовой пакет Windows");
         Report(ready?"Запишите фразу кнопкой или сочетанием клавиш.":"Скачайте модель или выберите локальные файлы. Голос остаётся на компьютере.");
@@ -229,57 +256,62 @@ partial class Tool
     {
         if(closed || job!=null || Model==null)return;
         var model=Model;
-        string source=null,runtime=null;
-        if(fromDisk)
-        {
-            using(var picker=new OpenFileDialog{Title="Модель "+model.Name,Filter="Модель|*.bin"})
-            {
-                if(picker.ShowDialog(this)!=DialogResult.OK)return;
-                source=picker.FileName;
-                if(!Exists(LocalSpeech.Engine))
-                {
-                    picker.FileName="";picker.Title="Движок whisper-bin-x64.zip · b5907";picker.Filter="Движок|*.zip";
-                    if(picker.ShowDialog(this)!=DialogResult.OK)return;
-                    runtime=picker.FileName;
-                }
-            }
-        }
-        if(job!=null || closed)return;
         bool check=Available(model) && !fromDisk;
         var cts=job=new CancellationTokenSource();
         UpdateUi();Report(check?"Проверка контрольных сумм…":"Подготовка файлов…");
         IProgress<string> progress=new Progress<string>(message=>{if(!closed && job==cts)Report(message);});
+        bool engineValid=false;
         try
         {
-            var task=Task.Run(delegate{
-                if(check || fromDisk && runtime==null)
+            string runtime=null,source=null;
+            if(fromDisk)
+            {
+                if(Cached(LocalSpeech.Engine))
                 {
-                    string engine=Path.Combine(folder,LocalSpeech.Engine.Name);
-                    LocalSpeech.RejectLink(engine);
-                    using(var file=File.OpenRead(engine))LocalSpeech.Engine.Verify(file,cts.Token);
+                    // A same-size damaged ZIP must be replaceable offline too.
+                    try
+                    {
+                        operation=Task.Run(()=>LocalSpeech.Engine.CheckInstalled(folder,cts.Token));
+                        await operation;
+                        engineValid=true;
+                    }
+                    catch(LocalSpeech.BadCache ex){if(!closed)Report(VoiceError(ex));}
                 }
-                else LocalSpeech.Engine.Install(folder,runtime,cts.Token,n=>progress.Report("whisper.cpp · "+n+" %"));
-                if(check)
+                if(closed || cts.IsCancellationRequested)return;
+                using(var picker=new OpenFileDialog())
                 {
-                    string bin=Path.Combine(folder,model.Name);LocalSpeech.RejectLink(bin);
-                    using(var file=File.OpenRead(bin))model.Verify(file,cts.Token);
+                    if(!engineValid)
+                    {
+                        picker.Title="Движок whisper-bin-x64.zip · b5907";picker.Filter="Движок|*.zip";
+                        if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
+                        runtime=picker.FileName;
+                    }
+                    if(engineValid || !Cached(model))
+                    {
+                        picker.FileName="";picker.Title="Модель "+model.Name;picker.Filter="Модель|*.bin";
+                        if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
+                        source=picker.FileName;
+                    }
                 }
+            }
+            operation=Task.Run(delegate{
+                if(check)LocalSpeech.Engine.CheckInstalled(folder,cts.Token);
+                else if(!engineValid)LocalSpeech.Engine.Install(folder,runtime,cts.Token,n=>progress.Report("whisper.cpp · "+n+" %"));
+                engineValid=true;
+                if(check || fromDisk && source==null)model.CheckInstalled(folder,cts.Token);
                 else model.Install(folder,source,cts.Token,n=>progress.Report(model.Title+" · "+n+" %"));
             });
-            operation=task;await task;
+            await operation;
             if(!closed)
             {
-                damaged.Remove(model.Name);SetModels(models.SelectedIndex);Describe();
+                damaged.Remove(LocalSpeech.Engine.Name);damaged.Remove(model.Name);RefreshCatalog();
                 Report(model.Title+" · файлы проверены. Можно начать запись.");
             }
         }
         catch(Exception e)
         {
-            if(!closed && check && !cts.IsCancellationRequested)
-            {
-                damaged.Add(model.Name);SetModels(models.SelectedIndex);Describe();
-            }
-            if(!closed)Report(cts.IsCancellationRequested?"Загрузка отменена.":e.GetBaseException().Message);
+            if(!closed && engineValid && damaged.Remove(LocalSpeech.Engine.Name))RefreshCatalog();
+            if(!closed)Report(cts.IsCancellationRequested?"Загрузка отменена.":VoiceError(e));
         }
         finally
         {

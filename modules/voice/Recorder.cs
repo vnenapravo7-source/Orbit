@@ -7,7 +7,8 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-// Both WinMM and the optional sTools processing stream deliver mono PCM16 at 48 kHz.
+// WinMM can supply different rates and mono or stereo PCM16. The optional
+// sTools stream supplies 48 kHz mono. Convert to the recognizer's 16 kHz once.
 // A recording lives in memory until the recognizer finishes. No raw microphone
 // samples are persisted or sent to a network service.
 sealed class VoiceRecorder
@@ -17,6 +18,7 @@ sealed class VoiceRecorder
     readonly VoiceInput.Endpoint source;
     readonly int noise;
     readonly bool trim;
+    int capturedRate=Rate;
     volatile bool ending;
     internal volatile int Milliseconds,Peak;
     internal bool Ending{get{return ending;}}
@@ -90,6 +92,48 @@ sealed class VoiceRecorder
         waveInGetErrorText(result,error,error.Capacity);
         throw new IOException("Микрофон · "+error+" ("+result+"). Проверьте доступ в параметрах Windows.");
     }
+    static Format Pcm(int rate,ushort channels)
+    {
+        return new Format{tag=1,channels=channels,rate=(uint)rate,bytes=(uint)(rate*channels*2),
+            align=(ushort)(2*channels),bits=16};
+    }
+    Format OpenWindows(IntPtr signal,out IntPtr device,CancellationToken token)
+    {
+        // A successful open through the automatic format mapper is not proof
+        // that the selected input is producing samples at the requested rate.
+        // Prefer a driver-confirmed direct format, including Bluetooth speech.
+        const uint query=1,direct=8,callbackEvent=0x50000;
+        IntPtr opened;
+        foreach(int rate in new[]{48000,44100,16000,32000,22050,8000,11025,96000})
+        foreach(ushort channels in new ushort[]{1,2})
+        {
+            token.ThrowIfCancellationRequested();
+            var candidate=Pcm(rate,channels);
+            IntPtr unused;
+            if(waveInOpen(out unused,source.WinId,ref candidate,IntPtr.Zero,IntPtr.Zero,query|direct)!=0)continue;
+            int result=waveInOpen(out opened,source.WinId,ref candidate,signal,IntPtr.Zero,callbackEvent|direct);
+            if(result==32 || result==8 || result==10)continue; // unsupported format, operation or flag
+            Check(result);
+            device=opened;
+            return candidate;
+        }
+        // Some WinMM implementations require the system format converter.
+        var fallback=Pcm(Rate,1);
+        Check(waveInOpen(out opened,source.WinId,ref fallback,signal,IntPtr.Zero,callbackEvent));
+        device=opened;
+        return fallback;
+    }
+    internal static int Downmix(byte[] pcm,int count)
+    {
+        if(pcm==null || count<0 || count>pcm.Length || (count&3)!=0)
+            throw new InvalidDataException("Неполный стереосигнал.");
+        for(int i=0;i<count;i+=4)
+        {
+            int mix=(BitConverter.ToInt16(pcm,i)+BitConverter.ToInt16(pcm,i+2))/2;
+            pcm[i/2]=unchecked((byte)mix);pcm[i/2+1]=unchecked((byte)(mix>>8));
+        }
+        return count/2;
+    }
     static bool Quiet(byte[] pcm,int index,int count)
     {
         long energy=0;
@@ -101,14 +145,17 @@ sealed class VoiceRecorder
         // Ignore only near-silence. This is not a neural voice detector.
         return energy<32L*32*(count/2);
     }
-    internal static byte[] Prepare(byte[] pcm,int length,bool trimSilence)
+    internal static byte[] Prepare(byte[] pcm,int length,bool trimSilence,int rate=Rate,
+        CancellationToken token=default(CancellationToken))
     {
-        if(pcm==null || length<Bytes/8 || length>Bytes*Limit || length>pcm.Length || (length&1)!=0)
+        if(rate<8000 || rate>96000 || pcm==null || length<rate/4 || length>2*rate*Limit ||
+            length>pcm.Length || (length&1)!=0)
             throw new InvalidDataException("Слишком короткая запись или микрофон недоступен.");
-        int first=-1,last=0;
-        for(int pos=0;pos<length;pos+=Block)
+        int first=-1,last=0,block=2*(rate/50);
+        for(int pos=0;pos<length;pos+=block)
         {
-            int count=Math.Min(length-pos,Block);
+            token.ThrowIfCancellationRequested();
+            int count=Math.Min(length-pos,block);
             if(!Quiet(pcm,pos,count))
             {
                 if(first<0)first=pos;
@@ -116,22 +163,23 @@ sealed class VoiceRecorder
             }
         }
         if(first<0)throw new InvalidDataException("Микрофон передал тишину. Проверьте уровень и выключение звука.");
-        if(!trimSilence)return LocalSpeech.Wave(pcm,length);
-        first=Math.Max(0,first-Bytes/4);
-        last=Math.Min(length,last+Bytes/4);
+        if(!trimSilence)return LocalSpeech.Wave(pcm,length,rate,token);
+        int guard=2*(rate/4);
+        first=Math.Max(0,first-guard);
+        last=Math.Min(length,last+guard);
         if(first>0)Buffer.BlockCopy(pcm,first,pcm,0,last-first);
-        return LocalSpeech.Wave(pcm,last-first);
+        return LocalSpeech.Wave(pcm,last-first,rate,token);
     }
     void Append(MemoryStream data,byte[] buffer,int count)
     {
-        int n=(int)Math.Min(count,Bytes*Limit-data.Length);
+        int n=(int)Math.Min(count,2*capturedRate*Limit-data.Length);
         n-=n&1;
         if(n==0)return;
         int max=0;
         for(int i=0;i<n;i+=2)max=Math.Max(max,Math.Abs((int)BitConverter.ToInt16(buffer,i)));
         Peak=Math.Min(100,(int)(Math.Sqrt(max/32768.0)*100));
         data.Write(buffer,0,n);
-        Milliseconds=(int)(data.Length*1000/Bytes);
+        Milliseconds=(int)(data.Length*500/capturedRate);
     }
     internal byte[] Capture(CancellationToken token)
     {
@@ -143,7 +191,7 @@ sealed class VoiceRecorder
                 if(source.Processed)ReadProcessed(data,token);
                 else ReadWindows(data,token);
                 token.ThrowIfCancellationRequested();
-                return Prepare(data.GetBuffer(),(int)data.Length,trim);
+                return Prepare(data.GetBuffer(),(int)data.Length,trim,capturedRate,token);
             }
             finally
             {
@@ -202,18 +250,20 @@ sealed class VoiceRecorder
         var ready=new AutoResetEvent(false);
         var blocks=new IntPtr[slots];
         var prepared=new bool[slots];
-        var buffer=new byte[Block];
+        byte[] buffer=null;
         int size=Marshal.SizeOf(typeof(Header)),index=0;
         IntPtr device=IntPtr.Zero;
         bool reset=false;
         try
         {
-            var format=new Format{tag=1,channels=1,rate=Rate,bytes=Bytes,align=2,bits=16};
-            Check(waveInOpen(out device,source.WinId,ref format,ready.SafeWaitHandle.DangerousGetHandle(),IntPtr.Zero,0x50000));
+            var format=OpenWindows(ready.SafeWaitHandle.DangerousGetHandle(),out device,token);
+            capturedRate=(int)format.rate;
+            int blockBytes=(capturedRate/50)*format.align;
+            buffer=new byte[blockBytes];
             for(int i=0;i<slots;i++)
             {
-                var slot=blocks[i]=Marshal.AllocHGlobal(size+Block);
-                Marshal.StructureToPtr(new Header{data=IntPtr.Add(slot,size),size=Block},slot,false);
+                var slot=blocks[i]=Marshal.AllocHGlobal(size+blockBytes);
+                Marshal.StructureToPtr(new Header{data=IntPtr.Add(slot,size),size=blockBytes},slot,false);
                 Check(waveInPrepareHeader(device,slot,size));
                 prepared[i]=true;
                 Check(waveInAddBuffer(device,slot,size));
@@ -222,7 +272,7 @@ sealed class VoiceRecorder
             if(ending)return;
             Check(waveInStart(device));
             var idle=Stopwatch.StartNew();
-            while(data.Length<Bytes*Limit)
+            while(data.Length<2*capturedRate*Limit)
             {
                 token.ThrowIfCancellationRequested();
                 if(ending){Check(waveInReset(device));reset=true;}
@@ -232,13 +282,13 @@ sealed class VoiceRecorder
                     IntPtr slot=blocks[index];
                     var block=(Header)Marshal.PtrToStructure(slot,typeof(Header));
                     if((block.flags&1)==0)break;
-                    if(block.recorded<0 || block.recorded>Block || (block.recorded&1)!=0 ||
-                       block.size!=Block || block.data!=IntPtr.Add(slot,size))
+                    if(block.recorded<0 || block.recorded>blockBytes || block.recorded%format.align!=0 ||
+                       block.size!=blockBytes || block.data!=IntPtr.Add(slot,size))
                         throw new InvalidDataException("Повреждён пакет входного аудио.");
                     if(block.recorded>0)
                     {
                         Marshal.Copy(block.data,buffer,0,block.recorded);
-                        Append(data,buffer,block.recorded);
+                        Append(data,buffer,format.channels==2?Downmix(buffer,block.recorded):block.recorded);
                         idle.Restart();
                     }
                     if(!reset)Check(waveInAddBuffer(device,slot,size));
@@ -258,7 +308,7 @@ sealed class VoiceRecorder
                 int error=prepared[n]?waveInUnprepareHeader(device,slot,size):0;
                 // Do not release buffers still owned by a malfunctioning driver.
                 if(error!=0){failure=error;continue;}
-                Array.Clear(buffer,0,buffer.Length);Marshal.Copy(buffer,0,IntPtr.Add(slot,size),Block);
+                Array.Clear(buffer,0,buffer.Length);Marshal.Copy(buffer,0,IntPtr.Add(slot,size),buffer.Length);
                 Marshal.FreeHGlobal(slot);
             }
             if(device!=IntPtr.Zero)

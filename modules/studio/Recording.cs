@@ -69,14 +69,16 @@ sealed class StudioFeed : IDisposable
     readonly Thread worker;
     readonly object gate=new object();
     readonly Size inset;
+    readonly bool detectCover;
     Bitmap image;
     long timestamp;
     volatile bool stopping;
     int frames;
     public int SampleCount { get { return Interlocked.Exchange(ref frames,0); } }
-    public StudioFeed(int index,int fps,Size output,bool bake,FrameMailbox display,Action<string> message)
+    public StudioFeed(int index,int fps,Size output,bool bake,FrameMailbox display,Action<string> message,bool useCover=false)
     {
         mailbox=display;warning=message;this.fps=Math.Max(1,Math.Min(60,fps));
+        detectCover=useCover && index!=StudioVideo.Source;
         inset=bake ? new Size(Math.Min(960,Math.Max(192,output.Width/3)),
                              Math.Min(540,Math.Max(108,output.Height/3))) : Size.Empty;
         try
@@ -91,7 +93,7 @@ sealed class StudioFeed : IDisposable
         {
             stopping=true;
             try { if (input!=null) input.Dispose();if(link!=null)link.Dispose(); }
-            finally { ready.Dispose(); mailbox.Dispose(); }
+            finally { ready.Dispose();if(mailbox!=null)mailbox.Dispose(); }
             throw;
         }
     }
@@ -122,7 +124,8 @@ sealed class StudioFeed : IDisposable
                 if (raw==null) continue;
                 try
                 {
-                    if (link==null && cover.Covered(raw))
+                    double progress,confidence;
+                    if (detectCover && cover.Covered(raw,clock.ElapsedMilliseconds,out progress,out confidence))
                     {
                         hidden=!hidden;
                         warning(hidden?"Объектив закрыт. Закройте его ещё раз, чтобы вернуть камеру.":"Камера включена.");
@@ -141,8 +144,12 @@ sealed class StudioFeed : IDisposable
                         }
                     }
                     Interlocked.Increment(ref frames);
-                    mailbox.Offer(raw);
-                    raw=null;
+                    if(mailbox!=null)
+                    {
+                        var box=MediaView.Fit(raw.Size,new Rectangle(0,0,156,88));
+                        if(raw.Width>box.Width)mailbox.Offer(Scale(raw,box.Size));
+                        else {mailbox.Offer(raw);raw=null;}
+                    }
                 }
                 finally { if (raw!=null) raw.Dispose(); }
             }
@@ -152,9 +159,12 @@ sealed class StudioFeed : IDisposable
             if (!stopping)
             {
                 lock(gate) { if (image!=null) image.Dispose(); image=null; }
-                var blank=new Bitmap(16,9);
-                using(var g=Graphics.FromImage(blank))g.Clear(Color.Black);
-                mailbox.Offer(blank);
+                if(mailbox!=null)
+                {
+                    var blank=new Bitmap(16,9);
+                    using(var g=Graphics.FromImage(blank))g.Clear(Color.Black);
+                    mailbox.Offer(blank);
+                }
                 warning(link==null ? "Камера недоступна. "+ex.GetBaseException().Message :
                     "Передача с камеры остановлена. Запись экрана продолжается.");
             }
@@ -192,7 +202,7 @@ sealed class StudioFeed : IDisposable
     {
         stopping=true;
         ready.Set();
-        mailbox.Dispose();
+        if(mailbox!=null)mailbox.Dispose();
         try { if(link!=null)link.Dispose();else input.Dispose(); }
         finally
         {
@@ -224,6 +234,8 @@ sealed class Recording : IDisposable
     readonly Thread worker;
     readonly string path;
     readonly Rectangle area;
+    readonly StudioWindow selectedWindow;
+    Rectangle overlay;
     readonly Size size;
     readonly int fps;
     readonly bool audio,loopback;
@@ -250,11 +262,13 @@ sealed class Recording : IDisposable
     public int Encoded { get { return Volatile.Read(ref encoded); } }
     public string Error { get { lock(write) return failure!=null?failure.GetBaseException().Message:null; } }
     public Recording(string target,Rectangle source,Size output,int rate,bool mic,StudioFeed feed,
-                     Action<string> message,Action complete,bool windows=false,string microphone=null)
+                     Action<string> message,Action complete,bool windows=false,string microphone=null,
+                     StudioWindow window=null,Rectangle controls=default(Rectangle))
     {
         if (rate<1 || rate>60) throw new ArgumentOutOfRangeException();
         path=target;area=source;size=output;fps=rate;audio=mic;
         status=message;ended=complete;camera=feed;loopback=windows;micName=microphone;
+        selectedWindow=window;overlay=controls;
         worker=new Thread(Run){Name="sTools Studio desktop",IsBackground=true};
         worker.SetApartmentState(ApartmentState.MTA);
         worker.Start();
@@ -277,16 +291,27 @@ sealed class Recording : IDisposable
     {
         lock(sync) { muted=!muted;redact++; }
     }
-    internal bool Mark()
+    internal void Exclude(Rectangle bounds)
+    {
+        lock(sync)overlay=bounds;
+    }
+    Point Pointer()
     {
         Point p;
-        if(!GetCursorPos(out p) || !area.Contains(p) || stopping.WaitOne(0))return false;
+        if(!GetCursorPos(out p))return new Point(-1,-1);
+        lock(sync)if(overlay.Contains(p))return new Point(-1,-1);
+        if(selectedWindow!=null && !selectedWindow.Owns(p))return new Point(-1,-1);
+        return StudioWindow.Map(p,selectedWindow==null?area:selectedWindow.Area(),size,selectedWindow!=null);
+    }
+    internal bool Mark()
+    {
+        Point p=Pointer();
+        if(p.X<0 || p.Y<0 || stopping.WaitOne(0))return false;
         lock(sync)
         {
             if(!started || paused || marks.Count>=300)return false;
             int at=Slot(clock.ElapsedTicks,fps,Stopwatch.Frequency);
-            var focus=new Edition.Focus{X=(int)((long)(p.X-area.X)*size.Width/area.Width),
-                Y=(int)((long)(p.Y-area.Y)*size.Height/area.Height),
+            var focus=new Edition.Focus{X=p.X,Y=p.Y,
                 First=Math.Max(0,at-fps/3),Last=at+2*fps,Zoom=175};
             marks.Add(focus);
             return true;
@@ -428,6 +453,7 @@ sealed class Recording : IDisposable
             next=n+1;
             Job job;
             if (!free.TryDequeue(out job)) continue;
+            if(force)reader.Resume(activeSince);
             job.Changed=reader.Read(job.Buffer,force);
             force=false;
             lock(sync)
@@ -437,13 +463,12 @@ sealed class Recording : IDisposable
                     force=true;free.Enqueue(job);continue;
                 }
             }
-            Point pointer;
-            var valid=GetCursorPos(out pointer) && area.Contains(pointer);
+            Point pointer=Pointer();
+            bool valid=pointer.X>=0 && pointer.Y>=0;
             bool down=(GetAsyncKeyState(1)&0x8000)!=0 || (GetAsyncKeyState(2)&0x8000)!=0;
             if (down && !pressed && valid) click=n;
             pressed=down;
-            job.Pointer=valid?new Point((int)((long)(pointer.X-area.X)*size.Width/area.Width),
-                                         (int)((long)(pointer.Y-area.Y)*size.Height/area.Height)):new Point(-1,-1);
+            job.Pointer=pointer;
             job.Index=n;job.Click=click;job.Order=serial++;
             if(inset!=null)inset.Offer(camera.Take(activeSince),n);
             jobs.Add(job);
@@ -463,7 +488,7 @@ sealed class Recording : IDisposable
             using (project=new Project(path,size.Width,size.Height,fps,tracks))
             try
             {
-                using (var reader=new DesktopReader(area,size,status))
+                using (var reader=new DesktopReader(area,size,status,selectedWindow))
                 using (var timer=new FrameTimer(stopping))
                 using (var mic=audio?new StudioMicrophone(Path.ChangeExtension(path,".wav"),micName):null)
                 using (var system=loopback?new StudioLoopback(EditedPcm.SystemPath(path)):null)

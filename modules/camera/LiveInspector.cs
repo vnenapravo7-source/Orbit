@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
@@ -19,7 +18,7 @@ partial class Tool
     {
         internal MediaCheck Switch;
         internal MediaButton Install;
-        internal Label Status;
+        internal Label Status,Description;
         internal CameraTable.Entry Item;
     }
     readonly List<InspectorItem> items=new List<InspectorItem>();
@@ -36,9 +35,6 @@ partial class Tool
         power=new MediaSlider("Яркость лампы",0,100,68,FieldWidth,"%"),
         lampTone=new MediaSlider("Оттенок света",-100,100,12,FieldWidth);
     bool showingEffects;
-    bool runtimeInstalled=Maxine.Location!=null;
-    MediaButton installRuntime;
-    Label rtxInfo;
     static readonly string[] BeautyNames={"Ретушь","Тон кожи","Локальный цвет","Свет и тень",
         "Сглаживание","Глаза","Тонкие детали","Мелкие детали","Средние детали","Крупные детали",
         "Масштаб текстуры","Защита контуров","Область цвета","Границы цвета"};
@@ -82,13 +78,15 @@ partial class Tool
         var status=MediaStyle.Label("",119,34);
         status.TextAlign=ContentAlignment.MiddleRight;
         var get=Button("",119,()=>ToggleDownload(flag));
-        get.AccessibleName="Загрузить или отменить · "+item.Name;
+        bool nvidia=CameraAssets.Has(flag,CameraAssets.Maxine);
+        get.AccessibleName=(nvidia?"Настроить NVIDIA · ":"Загрузить или отменить · ")+item.Name;
         hint.SetToolTip(on,item.Description);
-        hint.SetToolTip(get,"Скачать проверенные файлы для эффекта. Нажмите повторно для отмены загрузки.");
+        hint.SetToolTip(get,nvidia?"Показать, как включить эффекты RTX.":
+            "Скачать проверенные файлы для эффекта. Нажмите повторно для отмены загрузки.");
         on.CheckedChanged+=delegate{if(!showingEffects && !initial && !syncQuality)SetEffect(flag,on.Checked);};
         var help=Help(item.Description);
         pages[group].Body.Controls.AddRange(new Control[]{on,status,get,help});
-        items.Add(new InspectorItem{Switch=on,Status=status,Install=get,Item=item});
+        items.Add(new InspectorItem{Switch=on,Status=status,Install=get,Item=item,Description=help});
     }
     void CreateInspector()
     {
@@ -97,9 +95,7 @@ partial class Tool
         zoomPanel.Add(Help("Выберите один способ увеличения. Для камеры 720p предлагается 1440p, для 1080p — 4K. Остальные фильтры можно сочетать."));
         foreach(var id in new[]{Effect.Upscale,Effect.EspcnFast,Effect.EspcnFine,Effect.Raisr})
             AddEffect(9,id);
-        rtxInfo=Help("Для RTX нужны совместимая видеокарта и NVIDIA Video Effects. Пакет выбирается на сайте NVIDIA.");
-        installRuntime=Button("NVIDIA Video Effects ↗",FieldWidth,OpenNvidia);
-        zoomPanel.AddRange(new Control[]{rtxInfo,installRuntime});
+        SetupNvidia(zoomPanel);
         AddEffect(9,Effect.NvidiaSuper);zoomPanel.Add(superMode);
         AddEffect(9,Effect.NvidiaScale);zoomPanel.Add(sharpRtx);
         AddEffect(9,Effect.NvidiaClean);zoomPanel.Add(cleanMode);
@@ -150,18 +146,6 @@ partial class Tool
         files.Add(openJob=Button("Обработать фото или видео",FieldWidth,OpenMediaJob,true));
         files.Add(stopJob=Button("Остановить обработку",FieldWidth,CancelQualityJob));
         files.Add(Help("FastDVDnet и RealBasicVSR используют соседние кадры в видео. Исходный файл сохраняется."));
-        Activated+=delegate{
-            bool available=Maxine.Location!=null;
-            if(available!=runtimeInstalled){runtimeInstalled=available;Changed(true);}
-        };
-    }
-    void OpenNvidia()
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo("https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-sdk/resources/"){UseShellExecute=true});
-        }
-        catch(Exception ex){State("Не удалось открыть сайт NVIDIA. "+ex.Message);}
     }
     void SetPortrait(int[] values)
     {
@@ -251,27 +235,36 @@ partial class Tool
                 bool fetch=fetching.ContainsKey(id);
                 long missing=Missing(id);
                 bool selected=entry.Switch.Checked=Selected(id);
-                bool rtx=CameraAssets.Has(id,CameraAssets.Maxine);
-                entry.Switch.Enabled=!rtx || runtimeInstalled || selected;
-                bool button=fetch || missing>0;
+                bool setup=NeedsNvidia(id);
+                bool button=fetch || missing>0 || setup;
                 entry.Install.Visible=button;
                 entry.Status.Visible=!button;
                 if(button)
                 {
-                    string text=fetch?"Стоп · "+percentages[id]+"%":"↓ "+CameraAssets.Size(missing);
+                    string text=setup?"Настроить":fetch?"Стоп · "+percentages[id]+"%":"↓ "+CameraAssets.Size(missing);
                     if(entry.Install.Text!=text)entry.Install.Text=text;
                 }
                 else
                 {
-                    string state=rtx && !runtimeInstalled?"Нужен RTX":!selected?"":EffectStatus(id);
+                    string state=!selected?"":EffectStatus(id);
                     MediaStyle.Status(entry.Status,state);
                     entry.Status.ForeColor=selected?MediaStyle.Accent:MediaStyle.Sub;
                 }
             }
-            installRuntime.Visible=rtxInfo.Visible=!runtimeInstalled;
+            ShowNvidia();
             cleanMode.Visible=Selected(Effect.NvidiaClean);
-            superMode.Visible=Selected(Effect.NvidiaSuper);
-            sharpRtx.Visible=Selected(Effect.NvidiaScale);
+            bool super=Selected(Effect.NvidiaSuper);
+            superMode.Visible=super;
+            sharpRtx.Visible=Selected(Effect.NvidiaScale) || super;
+            if(sharpRtx.Visible)
+            {
+                var controls=pages[9].Body.Controls;
+                int current=controls.GetChildIndex(sharpRtx);
+                var previous=super?(Control)superMode:items.Single(x=>x.Item.Flag==Effect.NvidiaScale).Description;
+                int target=controls.GetChildIndex(previous);
+                if(current>target)target++;
+                if(current!=target)controls.SetChildIndex(sharpRtx,target);
+            }
             sigma.Visible=Selected(Effect.Dvd);
             bool face=CameraAssets.Has(requested,CameraAssets.Retouch);
             advanced.Visible=beautyProfile.Visible=face;

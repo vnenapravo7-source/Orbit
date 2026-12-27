@@ -166,10 +166,9 @@ partial class Tool
     }
     void SetEffect(Effect id,bool on)
     {
-        if(on && CameraAssets.Has(id,CameraAssets.Maxine) && !runtimeInstalled)
+        if(on && NeedsNvidia(id))
         {
-            State("Установите NVIDIA Video Effects для своей RTX. Ссылка есть в разделе «Увеличение и детализация».");
-            RefreshResolutionPanel();return;
+            GoNvidia(id);return;
         }
         if(job==null)jobStatus="";
         if(id==Effect.Telemetry)
@@ -212,6 +211,7 @@ partial class Tool
     }
     async void ToggleDownload(Effect id)
     {
+        if(CameraAssets.Has(id,CameraAssets.Maxine)){GoNvidia(id);return;}
         CancellationTokenSource existing;
         if(fetching.TryGetValue(id,out existing)){existing.Cancel();return;}
         var list=CameraAssets.For(id).Where(x=>!ModelOnDisk(x)).ToArray();
@@ -264,14 +264,15 @@ partial class Tool
     string EffectStatus(Effect id)
     {
         if(fetching.ContainsKey(id))return "Загружается";
-        if(CameraAssets.Has(id,CameraAssets.Maxine) && !runtimeInstalled)return "Нужен RTX";
+        if(CameraAssets.Has(id,CameraAssets.Maxine) && !vfx.Supports(id))
+            return vfx.Folder==null?"Нет пакета":"Нет модели";
         if(id==Effect.Flicker)
         {
             int k=AntiFlickerMode;
             return k<0?"Недоступно":k==1?"50 Гц":k==2?"60 Гц":k==3?"Авто":"Выкл";
         }
+        if(CameraAssets.Has(id,CameraAssets.Maxine) && engine.SelectedIndex==1)return "Выбран CPU";
         if(!Selected(id))return "Выкл";
-        if(CameraAssets.Has(id,CameraAssets.Maxine) && engine.SelectedIndex==1)return "Нужен GPU";
         if(Missing(id)>0)return "Нужны файлы";
         if(id==Effect.RealVideo)return "Видеофайлы";
         if(CameraAssets.Has(id,CameraAssets.StillOnly))
@@ -336,12 +337,12 @@ partial class Tool
         if(table!=null && !table.IsDisposed && table.Visible)
             table.UpdateState(qualityMode.SelectedIndex,targetMode.SelectedIndex,
                 selected+" "+note,Selected,EffectStatus,Missing,fetching.ContainsKey,
-                id=>percentages.ContainsKey(id)?percentages[id]:0,AntiFlickerMode>=0);
+                id=>percentages.ContainsKey(id)?percentages[id]:0,AntiFlickerMode>=0,NeedsNvidia);
     }
     Effect AvailableEffects()
     {
         var mask=requested;
-        if(!runtimeInstalled || engine.SelectedIndex==1)mask&=~CameraAssets.Maxine;
+        mask&=~CameraAssets.Maxine | (engine.SelectedIndex==1?Effect.None:vfx.Ready);
         foreach(var item in CameraTable.Features)
             if(CameraAssets.Has(mask,item.Flag) && Missing(item.Flag)>0)mask&=~item.Flag;
         return mask;
@@ -362,6 +363,7 @@ partial class Tool
     {
         if(qualityClosed)return;
         qualityClosed=true;
+        if(nvidiaCheck!=null)nvidiaCheck.Cancel();
         CancelQualityJob();
         foreach(var token in fetching.Values.ToArray())token.Cancel();
         if(table!=null)table.Dispose();

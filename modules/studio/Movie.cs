@@ -259,6 +259,9 @@ sealed class Project : IDisposable
     [Flags] internal enum Tracks { Legacy=-1, None=0, Mic=1, Windows=2, Camera=4 }
     readonly FileStream file;
     Project camera;
+    readonly object wallpaperLock=new object();
+    Bitmap wallpaper;
+    string wallpaperId;
     readonly Tracks tracks;
     internal bool HasMic {get{return (tracks&Tracks.Mic)!=0 && File.Exists(Path.ChangeExtension(Name,".wav"));}}
     internal bool HasWindows {get{return tracks!=Tracks.Legacy && (tracks&Tracks.Windows)!=0 && File.Exists(EditedPcm.SystemPath(Name));}}
@@ -438,6 +441,10 @@ sealed class Project : IDisposable
         }
         return direction<0?current:-1;
     }
+    internal int[] Clicks()
+    {
+        return entries.Where(e=>e.Click>=0 && e.Click<=e.Index).Select(e=>e.Click).Distinct().OrderBy(i=>i).ToArray();
+    }
     byte[] Read(Frame e)
     {
         lock(file)
@@ -451,15 +458,21 @@ sealed class Project : IDisposable
             }
         }
     }
-    internal Bitmap CameraFrame(int index)
+    internal Size CameraSize(int index)
     {
-        if(!HasCamera || index<camera.entries[0].Index)return null;
+        if(!HasCamera || index<camera.entries[0].Index)return Size.Empty;
         var item=camera.Find(index);
         // A stopped camera must never freeze a previously visible portrait
         // over the rest of the recording.
-        if(index-item.Index>Math.Max(1,Fps/2))return null;
+        if(index-item.Index>Math.Max(1,Fps/2))return Size.Empty;
         if(item.X<1 || item.Y<1 || item.X>camera.Width || item.Y>camera.Height ||
            item.Length>3000000)throw new InvalidDataException("Повреждена дорожка камеры.");
+        return new Size(item.X,item.Y);
+    }
+    internal Bitmap CameraFrame(int index)
+    {
+        if(CameraSize(index).IsEmpty)return null;
+        var item=camera.Find(index);
         using(var bytes=new MemoryStream(camera.Read(item)))
         using(var image=new Bitmap(bytes))
         {
@@ -467,6 +480,59 @@ sealed class Project : IDisposable
                image.RawFormat.Guid!=ImageFormat.Jpeg.Guid && image.RawFormat.Guid!=ImageFormat.Png.Guid)
                 throw new InvalidDataException("Размер или формат кадра камеры изменился.");
             return image.Clone(new Rectangle(Point.Empty,image.Size),PixelFormat.Format32bppArgb);
+        }
+    }
+    // A project never stores or automatically dereferences an arbitrary path.
+    // Imported images are normalized into one adjacent file with a random ID.
+    string Asset(string id)
+    {
+        Guid parsed;
+        if(!Guid.TryParseExact(id,"N",out parsed))throw new InvalidDataException("Проверьте имя фона.");
+        return Name+"."+parsed.ToString("N")+".png";
+    }
+    static Bitmap DecodeBackdrop(string path)
+    {
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 || new FileInfo(path).Length>67108864)
+            throw new InvalidDataException("Выберите локальный PNG или JPEG размером до 64 МБ.");
+        using(var file=File.OpenRead(path))
+        using(var image=Image.FromStream(file,false,false))
+        {
+            if((long)image.Width*image.Height>32000000 || image.Width>8192 || image.Height>8192 ||
+                image.RawFormat.Guid!=ImageFormat.Jpeg.Guid && image.RawFormat.Guid!=ImageFormat.Png.Guid)
+                throw new InvalidDataException("Нужен PNG или JPEG до 32 Мп, каждая сторона до 8192 пикселей.");
+            double scale=Math.Min(1,3840.0/Math.Max(image.Width,image.Height));
+            return new Bitmap(image,Math.Max(1,(int)Math.Round(image.Width*scale)),Math.Max(1,(int)Math.Round(image.Height*scale)));
+        }
+    }
+    internal string ImportBackdrop(string selected)
+    {
+        string id=Guid.NewGuid().ToString("N"),dest=Asset(id),part=dest+".tmp";
+        using(var image=DecodeBackdrop(selected))
+        {
+            try
+            {
+                using(var stream=new FileStream(part,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    image.Save(stream,ImageFormat.Png);
+                File.Move(part,dest);
+            }
+            finally{if(File.Exists(part))File.Delete(part);}
+        }
+        return id;
+    }
+    internal void DrawBackdrop(Graphics g,Size output,string id)
+    {
+        lock(wallpaperLock)
+        {
+            if(wallpaperId!=id)
+            {
+                var next=DecodeBackdrop(Asset(id));
+                if(wallpaper!=null)wallpaper.Dispose();
+                wallpaper=next;wallpaperId=id;
+            }
+            double scale=Math.Max(output.Width/(double)wallpaper.Width,output.Height/(double)wallpaper.Height);
+            int w=Math.Max(1,(int)Math.Round(output.Width/scale)),h=Math.Max(1,(int)Math.Round(output.Height/scale));
+            g.InterpolationMode=InterpolationMode.Bilinear;
+            g.DrawImage(wallpaper,new Rectangle(Point.Empty,output),(wallpaper.Width-w)/2,(wallpaper.Height-h)/2,w,h,GraphicsUnit.Pixel);
         }
     }
     internal Edition Plan(int first,int last,int zoom,bool pointer,bool border)
@@ -477,7 +543,7 @@ sealed class Project : IDisposable
     {
         return Render(index,Plan(0,Duration,zoom,pointer,border));
     }
-    public Bitmap Render(int index,Edition plan)
+    public Bitmap Render(int index,Edition plan,Size preview=default(Size))
     {
         if (index<0 || index>=Duration) throw new ArgumentOutOfRangeException();
         using (var stream=new MemoryStream(Read(Find(index))))
@@ -485,7 +551,7 @@ sealed class Project : IDisposable
         {
             if (source.Width!=Width || source.Height!=Height || source.RawFormat.Guid!=ImageFormat.Jpeg.Guid)
                 throw new InvalidDataException("Размер или формат кадра изменился.");
-            return plan.Render(this,source,index);
+            return plan.Render(this,source,index,preview);
         }
     }
     public void Export(string dest,int first,int last,int zoom,bool pointer,bool border,Action<int> progress,
@@ -524,6 +590,7 @@ sealed class Project : IDisposable
     public void Dispose()
     {
         if(camera!=null)camera.Dispose();
+        lock(wallpaperLock){if(wallpaper!=null)wallpaper.Dispose();wallpaper=null;}
         lock(file) file.Dispose();
     }
 }

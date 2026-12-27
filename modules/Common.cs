@@ -575,7 +575,7 @@ abstract class Orbit : Form
     }
     struct NativeRect { public int left, top, right, bottom; }
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
         try
         {
@@ -585,6 +585,12 @@ abstract class Orbit : Form
             // SSL3/TLS1.0, which GitHub rejects. Defer protocol choice to Windows.
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush=true });
+#if CAMERA
+            if (args.Length==1 && args[0]=="--check-rtx")
+            {
+                return NvidiaProbe.Worker();
+            }
+#endif
 #if PRELOAD
             if (args.Length==2 && args[1]=="--download")
             {
@@ -592,13 +598,13 @@ abstract class Orbit : Form
                 using (var download=new Portable())
                 using (var cancel=new System.Threading.Timer(delegate { if (owner.HasExited) download.Dispose(); }, null, 1000, 1000))
                     Tool.Preload(download);
-                return;
+                return Environment.ExitCode;
             }
 #endif
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
 #if PREVIEW
-            if (Tool.RunDecoder(args)) return;
+            if (Tool.RunDecoder(args)) return Environment.ExitCode;
 #endif
             // The hub owns one process per module. Key IPC by its PID so that
             // an orphan from a previous launch cannot receive this window request.
@@ -633,7 +639,7 @@ abstract class Orbit : Form
                     {
                         try
                         {
-                            if (stop.WaitOne(0) || (parent != null && parent.HasExited)) return;
+                            if (stop.WaitOne(0) || (parent != null && parent.HasExited)) return Environment.ExitCode;
                             app.StartModule();
                             app.PrepareWindow();
                             started = true;
@@ -650,5 +656,6 @@ abstract class Orbit : Form
             if (args.Length == 0) Warn(e.Message);
             Environment.ExitCode = 1;
         }
+        return Environment.ExitCode;
     }
 }

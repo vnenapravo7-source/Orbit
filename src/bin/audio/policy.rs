@@ -84,10 +84,43 @@ impl Api {
         Ok(())
     }
 }
+pub(super) type Apps = HashMap<String, std::collections::BTreeSet<u32>>;
 struct Saved {
+    app: String,
     before: [HSTRING; 3],
     last: HSTRING,
-    pid: u32,
+    pids: std::collections::BTreeSet<u32>,
+}
+// Windows stores role preferences by application identity. Keep the
+// original per executable *path* in memory even if several processes share
+// that preference. Only the EXE name is persisted in the user's rules.
+fn group(
+    app: &str,
+    candidates: impl IntoIterator<Item = u32>,
+    mut lookup: impl FnMut(u32) -> Option<String>,
+) -> Apps {
+    let mut groups = Apps::default();
+    for pid in candidates {
+        if pid == 0 || pid == std::process::id() {
+            continue;
+        }
+        let Some(path) = lookup(pid).map(|p| p.to_lowercase()) else {
+            continue;
+        };
+        if path.rsplit('\\').next() == Some(app) {
+            groups.entry(path).or_default().insert(pid);
+        }
+    }
+    groups
+}
+fn restore(current: &[HSTRING; 3], saved: &Saved) -> [HSTRING; 3] {
+    std::array::from_fn(|i| {
+        if current[i] == saved.last {
+            saved.before[i].clone()
+        } else {
+            current[i].clone()
+        }
+    })
 }
 #[derive(Default)]
 pub(super) struct Mapper {
@@ -97,7 +130,7 @@ pub(super) struct Mapper {
 impl Mapper {
     pub(super) unsafe fn apply(
         &mut self,
-        apps: &HashMap<String, u32>,
+        apps: &Apps,
         targets: &HashMap<String, String>,
     ) -> Result<(), String> {
         if self.saved.is_empty() && targets.is_empty() {
@@ -111,61 +144,88 @@ impl Mapper {
         let api = self.api.as_ref().unwrap();
         let mut problem = None;
         let mut keys: HashSet<_> = targets.keys().cloned().collect();
-        keys.extend(self.saved.keys().cloned());
+        let mut seen = Apps::default();
+        for v in self.saved.values() {
+            keys.insert(v.app.clone());
+            seen.entry(v.app.clone()).or_default().extend(&v.pids);
+        }
         for app in keys {
-            let pid = apps
-                .get(&app)
-                .copied()
-                .or_else(|| self.saved.get(&app).map(|s| s.pid));
-            let Some(pid) = pid else { continue };
-            // Revalidate the identity after enumeration. A PID may have been reused.
-            if pid == 0 || pid == std::process::id() || process_name(pid).to_lowercase() != app {
-                continue;
+            let mut candidates = seen.remove(&app).unwrap_or_default();
+            if let Some(active) = apps.get(&app) {
+                candidates.extend(active);
             }
-            let result = (|| -> Win<()> {
-                if let Some(dest) = targets.get(&app) {
-                    let next = packed(dest);
+            let next = targets.get(&app).map(|dest| packed(dest));
+            for (image, pids) in group(&app, candidates, |pid| process_path(pid)) {
+                if let Some(saved) = self.saved.get_mut(&image) {
+                    saved.pids.retain(|pid| pids.contains(pid));
+                }
+                let mut success = true;
+                for pid in pids {
                     if self
                         .saved
-                        .get(&app)
-                        .is_some_and(|s| s.last == next && s.pid == pid)
+                        .get(&image)
+                        .is_some_and(|s| Some(&s.last) == next.as_ref() && s.pids.contains(&pid))
                     {
-                        return Ok(());
+                        continue;
                     }
-                    let before = api.roles(pid)?;
-                    api.assign(pid, &before, &std::array::from_fn(|_| next.clone()))?;
-                    self.saved
-                        .entry(app.clone())
-                        .and_modify(|s| {
-                            s.pid = pid;
-                            s.last = next.clone();
-                        })
-                        .or_insert(Saved {
-                            before,
-                            last: next,
-                            pid,
-                        });
-                } else if let Some(saved) = self.saved.get(&app) {
-                    let before = api.roles(pid)?;
-                    // Do not undo a change the user made in the Windows mixer.
-                    let original = std::array::from_fn(|i| {
-                        if before[i] == saved.last {
-                            saved.before[i].clone()
-                        } else {
-                            before[i].clone()
+                    // Revalidate after the enumeration and before a policy change.
+                    if process_path(pid).is_none_or(|p| p.to_lowercase() != image) {
+                        continue;
+                    }
+                    let result = (|| -> Win<()> {
+                        if let Some(dest) = &next {
+                            let before = api.roles(pid)?;
+                            api.assign(pid, &before, &std::array::from_fn(|_| dest.clone()))?;
+                            let saved = self.saved.entry(image.clone()).or_insert_with(|| Saved {
+                                app: app.clone(),
+                                before,
+                                last: dest.clone(),
+                                pids: Default::default(),
+                            });
+                            if saved.last != *dest {
+                                saved.pids.clear();
+                                saved.last = dest.clone();
+                            }
+                            saved.pids.insert(pid);
+                        } else if let Some(saved) = self.saved.get(&image) {
+                            let before = api.roles(pid)?;
+                            api.assign(pid, &before, &restore(&before, saved))?;
                         }
-                    });
-                    api.assign(pid, &before, &original)?;
-                    self.saved.remove(&app);
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        success = false;
+                        problem = Some(format!("{app} · Windows не изменила выход ({e})."));
+                    }
                 }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                problem = Some(format!("{app} · Windows не изменила выход ({e})."));
+                if next.is_none() && success {
+                    self.saved.remove(&image);
+                }
             }
         }
         problem.map_or(Ok(()), Err)
     }
+}
+#[test]
+fn route_instances_and_preserve_windows_edits() {
+    let groups = group("call.exe", [0, 1, 2, 3, 4, 5], |id| match id {
+        1 | 2 => Some(r"C:\App\Call.exe".to_owned()),
+        3 => Some(r"D:\Tools\call.exe".to_owned()),
+        4 => Some(r"C:\app\other.exe".to_owned()),
+        _ => None,
+    });
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[r"c:\app\call.exe"], [1, 2].into_iter().collect());
+    let saved = Saved {
+        app: "call.exe".into(),
+        before: ["a", "b", "c"].map(HSTRING::from),
+        last: "game".into(),
+        pids: Default::default(),
+    };
+    assert_eq!(
+        restore(&["game", "manual", "game"].map(HSTRING::from), &saved),
+        ["a", "manual", "c"].map(HSTRING::from)
+    );
 }
 #[test]
 fn format_endpoint_id() {

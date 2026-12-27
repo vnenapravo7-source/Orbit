@@ -53,6 +53,7 @@ try {
         if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert','camera')) { $sources += 'modules/shared/Portable.cs' }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
         if ($id -in @('pets','timer','desktop')) { $sources += '/define:PRELOAD' }
+        if ($id -eq 'camera') { $sources += '/define:CAMERA' }
         if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
         if ($id -eq "cat") { foreach ($res in Get-ChildItem modules/sphynx/*.json) { $sources += "/resource:$($res.FullName),sTools.$($res.Name)" } }
         if ($id -eq 'capture') { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs') }
@@ -61,7 +62,7 @@ try {
                 $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
             }
         }
-        if (($id -in @('camera','studio','convert','cooling','cat','trace','home','voice','wall','layout')) -and (Test-Path "modules/$id")) {
+        if (($id -in @('camera','studio','convert','cooling','cat','trace','home','voice','wall','layout','history')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }

@@ -9,6 +9,7 @@ pub struct Manager {
     pub status: Report,
     pub control: Option<Sender<String>>,
     pub generation: u64,
+    pub limit_changed: bool,
 }
 
 pub fn load(db: &Connection) -> Result<Plan, String> {
@@ -50,6 +51,10 @@ impl State {
     pub fn route_settings(&self) -> Result<Settings, String> {
         let mut settings = Settings {
             plan: self.router.plan.clone(),
+            ceiling: self
+                .workers
+                .contains_key("audio")
+                .then(|| self.pref("limit", 50).clamp(5, 100) as u8),
             ..Default::default()
         };
         if settings.plan.virtual_devices {
@@ -73,6 +78,7 @@ impl State {
         Ok(settings)
     }
     pub fn stop_routing(&mut self, ui: &Hub) {
+        self.router.limit_changed = false;
         self.router.control = None;
         self.router.generation = self.router.generation.wrapping_add(1);
         self.router.status = Report::default();
@@ -119,11 +125,14 @@ impl State {
             self.router.control = Some(sender);
             self.workers.insert("router".into(), worker);
         }
+        self.refresh_routes()
+    }
+    pub fn refresh_routes(&self) -> Status {
+        let Some(control) = &self.router.control else {
+            return Ok(());
+        };
         let line = serde_json::to_string(&self.route_settings()?).map_err(err)?;
-        self.router
-            .control
-            .as_ref()
-            .unwrap()
+        control
             .send(line)
             .map_err(|_| "Аудиоканалы остановлены".into())
     }

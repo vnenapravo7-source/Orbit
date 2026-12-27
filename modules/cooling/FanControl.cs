@@ -78,7 +78,7 @@ sealed class FanControlPackage : IDisposable
             if(child!=null)child.Dispose();
             child=null;
             child=Portable.Start(new ProcessStartInfo(program) {
-                UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(program)
+                UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(program),Arguments="-w"
             },ExeDigest);
             await Task.Delay(750);
             if(!package.Cancelled && child!=null && child.HasExited && child.ExitCode!=0)
@@ -113,15 +113,15 @@ sealed class FanControlPackage : IDisposable
             Text="sTools · FanControl 291";
             FormBorderStyle=FormBorderStyle.FixedToolWindow;
             Padding=new Padding(20,0,20,16);
-            ClientSize=new Size(604,333);
+            ClientSize=new Size(604,365);
             var prompt=new Label { Dock=DockStyle.Fill,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft,
                 Text=(cached?"Открыть проверенную портативную версию FanControl?":
                     "Скачать FanControl с GitHub (12,9 МиБ) и открыть его отдельным окном?")+
                 "\r\n\r\nДоступ к датчикам и управление оборотами могут потребовать драйвер PawnIO и права администратора. "+
                 "Решение об установке вы принимаете отдельно в FanControl. sTools не ставит драйверы и службы."+
-                "\r\n\r\nПеред настройкой вентиляторов отключите другие программы управления. Кривую нужно настроить в FanControl. "+
-                "Расчёт из sTools не применяется к оборудованию."+
-                "\r\n\r\nДля полного выхода используйте меню FanControl в трее." };
+                "\r\n\r\nНе используйте два регулятора одновременно. FanControl может загрузить прошлые настройки. "+
+                "Кривую из sTools нужно выбрать и включить в самом FanControl."+
+                "\r\n\r\nПеред выходом отключите ручное управление в FanControl. Завершите его через меню в трее." };
             var row=new FlowLayoutPanel { Dock=DockStyle.Bottom,Height=46,FlowDirection=FlowDirection.RightToLeft };
             var ok=new MediaButton(cached?"Открыть FanControl":"Скачать и открыть",210,()=>DialogResult=DialogResult.OK,true);
             var cancel=new MediaButton("Отмена",114,()=>DialogResult=DialogResult.Cancel);

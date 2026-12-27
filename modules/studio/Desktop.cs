@@ -56,7 +56,7 @@ sealed class ScreenBuffer : IDisposable
 // IDXGIOutputDuplication on the adapter which owns the selected display.
 // Crop and bilinear downscale on-device, then copy only the output pixels.
 // Timeout means the desktop did not change, not a dropped video frame.
-sealed class DesktopDuplication : IDisposable
+sealed partial class DesktopDuplication : IDisposable
 {
     const string ResizeCode=@"
 Texture2D<float4> original : register(t0);
@@ -69,6 +69,16 @@ void Resize(uint3 id : SV_DispatchThreadID)
     if (id.x>=w || id.y>=h) return;
     original.GetDimensions(sw,sh);
     float2 pos=(float2(id.xy)+0.5)*float2(sw,sh)/float2(w,h)-0.5;
+#ifdef WINDOW
+    float fit=min(float(w)/float(sw),float(h)/float(sh));
+    float2 at=(float2(id.xy)+0.5-(float2(w,h)-float2(sw,sh)*fit)*0.5)/fit;
+    if(at.x<0 || at.y<0 || at.x>=sw || at.y>=sh)
+    {
+        outputImage[id.xy]=float4(0,0,0,1);
+        return;
+    }
+    pos=max(at-0.5,0.0);
+#endif
     int2 a=clamp(int2(floor(pos)),int2(0,0),int2(sw-1,sh-1));
     int2 b=min(a+1,int2(sw-1,sh-1));
     float2 f=frac(pos);
@@ -160,7 +170,7 @@ void Resize(uint3 id : SV_DispatchThreadID)
     Enqueue enqueue;
     Map map;
     Unmap unmap;
-    internal DesktopDuplication(Rectangle area,Size target)
+    internal DesktopDuplication(Rectangle area,Size target,StudioWindow window=null)
     {
         width=target.Width;height=target.Height;
         try
@@ -168,14 +178,18 @@ void Resize(uint3 id : SV_DispatchThreadID)
             if (area.Width>16384 || area.Height>16384 || width>area.Width || height>area.Height ||
                 width<16 || height<16 || width>3840 || height>2160)
                 throw new ArgumentOutOfRangeException("area");
-            Find(area);
-            next=Method<Acquire>(dup,8);finish=Method<End>(dup,14);
+            if(window==null)
+            {
+                Find(area);
+                next=Method<Acquire>(dup,8);finish=Method<End>(dup,14);
+            }
+            else StartWindow(window);
             copy=Method<Crop>(context,46);
             map=Method<Map>(context,14);unmap=Method<Unmap>(context,15);
             dxgi=As(device,"05008617-fbfd-4051-a790-144884b4f6a9"); // IDXGIDevice2
             enqueue=Method<Enqueue>(dxgi,16);
-            bool resize=width!=area.Width || height!=area.Height;
-            if (resize) ConfigureScaler(area.Width,area.Height);
+            bool resize=window!=null || width!=area.Width || height!=area.Height;
+            if(resize)ConfigureScaler(window==null?area.Width:itemSize.Width,window==null?area.Height:itemSize.Height);
             var d=new Texture{width=width,height=height,levels=1,array=1,samples=1,
                                format=resize?28:87,usage=3,cpu=0x20000};
             Check(Method<Allocate>(device,5)(device,ref d,IntPtr.Zero,out stage));
@@ -223,12 +237,20 @@ void Resize(uint3 id : SV_DispatchThreadID)
         }
         finally { Free(ref output1);Free(ref output);Free(ref adapter);Free(ref factory); }
     }
+    void ResizeInput(int w,int h)
+    {
+        Free(ref srv);Free(ref src);
+        var d=new Texture{width=w,height=h,levels=1,array=1,samples=1,bind=8,format=87};
+        Check(Method<Allocate>(device,5)(device,ref d,IntPtr.Zero,out src));
+        Check(Method<View>(device,7)(device,src,IntPtr.Zero,out srv));
+        Method<Sources>(context,67)(context,0,1,ref srv);
+    }
     void ConfigureScaler(int w,int h)
     {
         IntPtr code=IntPtr.Zero,error=IntPtr.Zero;
         try
         {
-            byte[] data=Encoding.ASCII.GetBytes(ResizeCode);
+            byte[] data=Encoding.ASCII.GetBytes((selected==null?"":"#define WINDOW 1\n")+ResizeCode);
             int hr=D3DCompile(data,(UIntPtr)data.Length,null,IntPtr.Zero,IntPtr.Zero,"Resize","cs_5_0",0,0,out code,out error);
             if (hr<0 && error!=IntPtr.Zero)
                 throw new NotSupportedException(Marshal.PtrToStringAnsi(Method<Blob>(error,3)(error)));
@@ -237,15 +259,11 @@ void Resize(uint3 id : SV_DispatchThreadID)
                                                IntPtr.Zero,out shader));
         }
         finally { Free(ref code);Free(ref error); }
-        var d=new Texture{width=w,height=h,levels=1,array=1,samples=1,bind=8,format=87};
-        var alloc=Method<Allocate>(device,5);
-        Check(alloc(device,ref d,IntPtr.Zero,out src));
-        d.width=width;d.height=height;d.bind=128;d.format=28;
-        Check(alloc(device,ref d,IntPtr.Zero,out dst));
-        Check(Method<View>(device,7)(device,src,IntPtr.Zero,out srv));
+        ResizeInput(w,h);
+        var d=new Texture{width=width,height=height,levels=1,array=1,samples=1,bind=128,format=28};
+        Check(Method<Allocate>(device,5)(device,ref d,IntPtr.Zero,out dst));
         Check(Method<View>(device,8)(device,dst,IntPtr.Zero,out uav));
         Method<Shader>(context,69)(context,shader,IntPtr.Zero,0);
-        Method<Sources>(context,67)(context,0,1,ref srv);
         Method<Targets>(context,68)(context,0,1,ref uav,IntPtr.Zero);
         scale=Method<Dispatch>(context,41);
         transfer=Method<Transfer>(context,47);
@@ -253,6 +271,33 @@ void Resize(uint3 id : SV_DispatchThreadID)
     internal bool Read(ScreenBuffer frame,bool refresh)
     {
         if (frame.Image.Width!=width || frame.Image.Height!=height) throw new ArgumentException();
+        bool changed=selected==null?DesktopFrame():WindowFrame();
+        if(!changed && !refresh)return false;
+        return Download(frame);
+    }
+    void Stage(IntPtr texture)
+    {
+        copy(context,src==IntPtr.Zero?stage:src,0,0,0,0,texture,0,ref crop);
+        if(src!=IntPtr.Zero)
+        {
+            scale(context,(width+15)/16,(height+15)/16,1);
+            transfer(context,stage,dst);
+        }
+        if(enqueue!=null)
+        {
+            int queued=enqueue(dxgi,done.SafeWaitHandle.DangerousGetHandle());
+            // Some compatibility drivers only support a synchronous mapping.
+            if(queued==unchecked((int)0x80004001))enqueue=null;
+            else
+            {
+                Check(queued);
+                if(!done.WaitOne(350))throw new TimeoutException("Истекло время ожидания DXGI.");
+            }
+        }
+        valid=true;
+    }
+    bool DesktopFrame()
+    {
         FrameInfo info;
         IntPtr resource=IntPtr.Zero,texture=IntPtr.Zero;
         int hr=next(dup,valid?0u:60u,out info,out resource);
@@ -269,25 +314,8 @@ void Resize(uint3 id : SV_DispatchThreadID)
                 if (!valid || info.present!=0)
                 {
                     texture=As(resource,"6f15aaf2-d208-4e89-9ab4-489535d34f9c"); // ID3D11Texture2D
-                    copy(context,src==IntPtr.Zero?stage:src,0,0,0,0,texture,0,ref crop);
-                    if (src!=IntPtr.Zero)
-                    {
-                        scale(context,(width+15)/16,(height+15)/16,1);
-                        transfer(context,stage,dst);
-                    }
-                    if(enqueue!=null)
-                    {
-                        int queued=enqueue(dxgi,done.SafeWaitHandle.DangerousGetHandle());
-                        // Compatibility drivers may expose IDXGIDevice2 yet
-                        // implement only the synchronous staging Map path.
-                        if(queued==unchecked((int)0x80004001))enqueue=null;
-                        else
-                        {
-                            Check(queued);
-                            if(!done.WaitOne(350))throw new TimeoutException("Истекло время ожидания DXGI.");
-                        }
-                    }
-                    valid=changed=true;
+                    Stage(texture);
+                    changed=true;
                 }
             }
             finally
@@ -295,7 +323,10 @@ void Resize(uint3 id : SV_DispatchThreadID)
                 Free(ref texture);Free(ref resource);Check(finish(dup));
             }
         }
-        if (!changed && !refresh) return false;
+        return changed;
+    }
+    bool Download(ScreenBuffer frame)
+    {
         Mapping data;
         Check(map(context,stage,0,1,enqueue==null?0:0x100000,out data));
         try
@@ -312,10 +343,12 @@ void Resize(uint3 id : SV_DispatchThreadID)
     }
     public void Dispose()
     {
+        StopWindow();
         if (context!=IntPtr.Zero) Method<Clear>(context,110)(context);
         Free(ref shader);Free(ref srv);Free(ref uav);Free(ref src);Free(ref dst);Free(ref stage);
         Free(ref dup);Free(ref dxgi);Free(ref context);Free(ref device);
         done.Dispose();
+        if(runtime){runtime=false;RoUninitialize();}
     }
 }
 
@@ -331,20 +364,27 @@ sealed class DesktopReader : IDisposable
 
     readonly Rectangle area;
     readonly Action<string> status;
+    readonly bool singleWindow;
     DesktopDuplication desktop;
     IntPtr screen;
-    internal DesktopReader(Rectangle bounds,Size output,Action<string> message)
+    internal DesktopReader(Rectangle bounds,Size output,Action<string> message,StudioWindow window=null)
     {
-        area=bounds;status=message;
-        try { desktop=new DesktopDuplication(area,output); }
+        area=bounds;status=message;singleWindow=window!=null;
+        try { desktop=new DesktopDuplication(area,output,window); }
         catch(Exception ex) { Fallback(ex); }
     }
     void Fallback(Exception ex)
     {
+        // A window-only request must never silently become screen capture.
+        if(singleWindow)throw new InvalidOperationException("Захват окна остановлен. Нужны Windows 10 2004 или новее и доступное окно. "+ex.Message);
         if(desktop!=null) { desktop.Dispose();desktop=null; }
         screen=GetDC(IntPtr.Zero);
         if (screen==IntPtr.Zero) throw new Win32Exception();
         status("Захват GDI · "+ex.GetBaseException().Message);
+    }
+    internal void Resume(long stamp)
+    {
+        if(singleWindow)desktop.IgnoreBefore(stamp);
     }
     internal bool Read(ScreenBuffer frame,bool refresh)
     {

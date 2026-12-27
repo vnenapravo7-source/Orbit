@@ -178,12 +178,7 @@ impl State {
                 .map_err(err)?;
             self.last_profile = None;
             if self.router.plan.virtual_devices {
-                if let Some(control) = &self.router.control {
-                    let settings = self.route_settings()?;
-                    control
-                        .send(serde_json::to_string(&settings).map_err(err)?)
-                        .map_err(err)?;
-                }
+                self.refresh_routes()?;
             }
         }
         Ok(())

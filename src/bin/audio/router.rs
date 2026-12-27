@@ -4,19 +4,27 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
-unsafe fn snapshot(e: &IMMDeviceEnumerator) -> Result<(Vec<Item>, HashMap<String, u32>), String> {
+fn applications(items: &[Item]) -> policy::Apps {
+    let mut apps = policy::Apps::new();
+    for row in items {
+        let Some((_, pid)) = row.0.strip_prefix("app:").and_then(|k| k.rsplit_once('|')) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || pid == std::process::id() {
+            continue;
+        }
+        if let Some(name) = routes::application(&row.1) {
+            apps.entry(name).or_default().insert(pid);
+        }
+    }
+    apps
+}
+unsafe fn snapshot(e: &IMMDeviceEnumerator) -> Result<(Vec<Item>, policy::Apps), String> {
     let items = enumerate(e, &Request::default()).map_err(|e| e.to_string())?;
-    let apps = items
-        .iter()
-        .filter_map(|row| {
-            let (_, pid) = row.0.strip_prefix("app:")?.rsplit_once('|')?;
-            let pid = pid.parse::<u32>().ok()?;
-            if pid == 0 || pid == std::process::id() {
-                return None;
-            }
-            Some((routes::application(&row.1)?, pid))
-        })
-        .collect();
+    let apps = applications(&items);
     Ok((items, apps))
 }
 
@@ -98,7 +106,7 @@ unsafe fn serve() -> Result<(), String> {
     let mut previous = None;
     let mut buses = virtualbus::Buses::default();
     let mut mapper = policy::Mapper::default();
-    let mut apps = HashMap::new();
+    let mut apps = policy::Apps::new();
     loop {
         let next = match snapshot(&e) {
             Ok((items, running)) => {
@@ -133,6 +141,24 @@ unsafe fn serve() -> Result<(), String> {
         }
     }
     mapper.apply(&apps, &HashMap::new())
+}
+#[test]
+fn all_rendering_processes_are_routed_once() {
+    let list = vec![
+        Item("app:first|21".into(), "CALL.exe\nHeadset".into(), 40, false),
+        Item(
+            "app:second|21".into(),
+            "CALL.exe\nSpeakers".into(),
+            40,
+            false,
+        ),
+        Item("app:third|22".into(), "Call.exe\nChat".into(), 50, false),
+        Item("out:default|23".into(), "call.exe".into(), 40, false),
+        Item("app:system|0".into(), "system.exe".into(), 40, false),
+    ];
+    let apps = applications(&list);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps["call.exe"], [21, 22].into_iter().collect());
 }
 #[test]
 fn assigned_app_prefers_live_bus_and_falls_back_to_real_device() {

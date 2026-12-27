@@ -17,14 +17,25 @@ sealed class Recording
         public string Name;
         public double Ms;
         public long Row;
+        internal long Index;
+        internal double Offset;
+        internal bool Pacing,Trigger,Stall,Spike,Resume;
+        internal string Location { get { return (Pacing?"Кадр ":"Строка ")+(Pacing?Index:Row); } }
+        internal string Marks { get {
+            return String.Join(" · ",new[]{Trigger?"Триггер":null,Stall?"Задержка":null,Spike?"Выброс":null}.Where(x=>x!=null));
+        } }
     }
     internal TraceSeries[] Series = {};
     internal double Threshold = 25;
     internal long Count { get { return count; } }
     internal long Skipped { get { return skipped; } }
+    internal long Pauses { get; private set; }
+    internal bool Pacing { get; private set; }
     readonly Queue<Frame> samples = new Queue<Frame>();
+    readonly Dictionary<string,long> pausesByApp=new Dictionary<string,long>();
     readonly string path;
-    int ms, pid, app, columns;
+    int ms, pid, app, columns, frameNumber, trigger, stall, spike, delta;
+    bool resume;
     char separator;
     long offset, count, skipped, row;
     DateTime created, written;
@@ -56,7 +67,19 @@ sealed class Recording
         separator = line.Contains(";") ? ';' : ',';
         string[] header = Fields(line.TrimStart('\uFEFF'), separator).Select(v => v.Trim().ToLowerInvariant()).ToArray();
         ms = Array.FindIndex(header, c => c == "msbetweenpresents" || c == "frametime" || c == "cpuframetime");
-        if (ms < 0) throw new IOException("Нет столбца MsBetweenPresents, FrameTime или CPUFrameTime.");
+        Pacing=ms<0 && header.Contains("duration_ms") && header.Contains("frame_index");
+        if(Pacing)
+        {
+            ms=Array.IndexOf(header,"duration_ms");
+            frameNumber=Array.IndexOf(header,"frame_index");
+            trigger=Array.IndexOf(header,"is_trigger_frame");
+            stall=Array.IndexOf(header,"is_pacing_stall");
+            spike=Array.IndexOf(header,"is_relative_spike");
+            delta=Array.IndexOf(header,"offset_from_trigger_ms");
+            if(trigger<0 || stall<0 || spike<0 || delta<0)
+                throw new IOException("Не хватает столбцов меток в CSV Stuttometer.");
+        }
+        if (ms < 0) throw new IOException("Откройте CSV PresentMon или экспорт кадров Stuttometer.");
         pid = Array.IndexOf(header, "processid");
         app = Array.IndexOf(header, "application");
         columns = header.Length;
@@ -74,14 +97,31 @@ sealed class Recording
             ++skipped;
             return;
         }
-        string name = app >= 0 ? fields[app] : "Процесс";
+        string name = Pacing?"Кадры Stuttometer":app >= 0 ? fields[app] : "Процесс";
         if (pid >= 0) name += " · " + fields[pid];
         if (name.Length > 1024) { ++skipped; return; }
         if(String.IsNullOrWhiteSpace(name))name="Приложение";
         name=name.Replace('\t',' ').Replace('\r',' ');
+        if(value>=2000)
+        {
+            long prior;
+            if(pausesByApp.TryGetValue(name,out prior) || pausesByApp.Count<100)
+                pausesByApp[name]=prior+1;
+            ++Pauses;resume=true;return;
+        }
+        var sample=new Frame { Name=name,Ms=value,Row=row,Pacing=Pacing,Resume=resume };
+        if(Pacing && (!Int64.TryParse(fields[frameNumber],NumberStyles.None,CultureInfo.InvariantCulture,out sample.Index) ||
+            !Double.TryParse(fields[delta],NumberStyles.Float,CultureInfo.InvariantCulture,out sample.Offset) ||
+            !(Math.Abs(sample.Offset)<=1e9) || !Boolean.TryParse(fields[trigger],out sample.Trigger) ||
+            !Boolean.TryParse(fields[stall],out sample.Stall) || !Boolean.TryParse(fields[spike],out sample.Spike)))
+        {
+            ++skipped;
+            return;
+        }
         ++count;
+        resume=false;
         if (samples.Count == Window) samples.Dequeue();
-        samples.Enqueue(new Frame { Name = name, Ms = value, Row = row });
+        samples.Enqueue(sample);
     }
     internal string[] Read(bool live)
     {
@@ -92,6 +132,9 @@ sealed class Recording
         {
             samples.Clear();
             count = offset = skipped = row = columns = 0;
+            Pauses=0;
+            pausesByApp.Clear();
+            Pacing=resume=false;
             created = info.CreationTimeUtc;
         }
         if (offset > 0 && offset == info.Length) return null;
@@ -133,6 +176,7 @@ sealed class Recording
         Series=groups.Take(100).Select(group=>TraceSeries.Csv(group.Key,group.ToArray(),Threshold)).ToArray();
         foreach(var series in Series)
         {
+            pausesByApp.TryGetValue(series.Name,out series.Pauses);
             result.Add(String.Format("{0}    {1:N0} кадров    {2:F1} FPS    p50 {3:F1} мс    скачков {4}",
                 series.Name,series.Count,series.Average,series.Median,series.SpikeCount));
             foreach(var incident in series.Incidents.Take(10))
@@ -262,7 +306,8 @@ class Tool : Orbit
     readonly NotifyIcon alerts=new NotifyIcon{ Text="sTools · Анализ FPS",Icon=SystemIcons.Information };
     readonly ToolTip hint=new ToolTip { InitialDelay=350,AutoPopDelay=10000 };
     readonly Timer debounce=new Timer { Interval=190 };
-    MediaButton original,start,stop,open,export,reset,details;
+    MediaButton original,start,stop,open,export,reset,details,summary,method;
+    PacingProfile tuning;
     string path,caption;
     TraceSeries[] options=new TraceSeries[0];
     TraceSeries selected;
@@ -293,7 +338,7 @@ class Tool : Orbit
     {
         bool csv=recording!=null;
         bool bundle=selected!=null && selected.IsBundle;
-        process.Visible=threshold.Visible=live.Visible=notify.Visible=!bundle;
+        process.Visible=live.Visible=notify.Visible=!bundle;
         reportName.Visible=bundle;
         if(bundle)
         {
@@ -303,9 +348,11 @@ class Tool : Orbit
         process.Enabled=options.Length>1;
         start.Enabled=open.Enabled=capture==null;
         stop.Enabled=capture!=null && !stopping;
-        export.Enabled=anonymous.Enabled=selected!=null;
+        export.Enabled=anonymous.Enabled=summary.Enabled=selected!=null;
+        method.Visible=!bundle;
+        method.Enabled=csv && selected!=null;
         live.Enabled=csv && capture==null;
-        threshold.Enabled=csv;
+        threshold.Visible=csv && selected!=null && selected.Profile!=null && selected.Profile.UsesThreshold;
         notify.Enabled=csv && live.Checked;
         if(!notify.Enabled || !notify.Checked)alerts.Visible=false;
         details.Enabled=view.SelectedItem!=null;
@@ -337,18 +384,20 @@ class Tool : Orbit
             else Note("Перетащите один CSV, JSON или JSONL.");
         };
         var bar=MediaStyle.Row();
-        original=Button(full.Title,207,StartFull,true);
-        open=Button("Открыть файл",147,SelectLog);
-        start=Button("Запись CSV",126,StartCapture);
-        stop=Button("Стоп",76,StopCapture);
-        export=Button("Сводка JSON",134,Export);
-        bar.Controls.AddRange(new Control[]{original,open,start,stop,export});
+        original=Button(full.Title,202,StartFull,true);
+        open=Button("Открыть файл",135,SelectLog);
+        start=Button("Запись CSV",118,StartCapture);
+        stop=Button("Стоп",70,StopCapture);
+        summary=Button("Сводка",103,ShowSummary);
+        export=Button("JSON",73,Export);
+        bar.Controls.AddRange(new Control[]{original,open,start,stop,summary,export});
         hint.SetToolTip(original,"Официальный инструмент ETW для поиска причин рывков и звуковых сбоев");
         hint.SetToolTip(open,"Открыть файл PresentMon или Stuttometer  ·  Ctrl + O");
         hint.SetToolTip(start,"Выбрать локальный PresentMon CLI 2.x для записи CSV");
         hint.SetToolTip(export,"Сохранить сводку без необработанных событий  ·  Ctrl + S");
         hint.SetToolTip(anonymous,"При экспорте убрать имя, PID и тексты из отчёта. Времена кадров останутся.");
-        hint.SetToolTip(threshold,"Скачок превышает этот порог и удвоенную медиану. Двойной щелчок вернёт 25 мс.");
+        hint.SetToolTip(threshold,"Порог зависит от метода поиска. Двойной щелчок вернёт 25 мс.");
+        hint.SetToolTip(summary,"Сводка с графиком, экспортом PNG и копированием текста");
         hint.SetToolTip(live,"Обновлять CSV по мере записи файла");
         hint.SetToolTip(notify,"Показывать уведомления при скачках, пока открыт обновляемый CSV");
         process.SelectedIndexChanged+=delegate { if(!filling){latest=0;Display();} };
@@ -386,12 +435,13 @@ class Tool : Orbit
         point.ForeColor=Ink;
         top.Controls.AddRange(new Control[]{graph,point});
         var commands=new Panel { Dock=DockStyle.Top,Height=42 };
-        details=Button("Сведения",132,Inspect);
-        reset=Button("Весь график",151,graph.ResetRange);
+        details=Button("Сведения",115,Inspect);
+        reset=Button("Весь график",137,graph.ResetRange);
+        method=Button("Метод",95,Settings);
         var right=MediaStyle.Row();
         right.Dock=DockStyle.Right;
-        right.AutoSize=false;right.WrapContents=false;right.Width=304;
-        right.Controls.AddRange(new Control[]{reset,details});
+        right.AutoSize=false;right.WrapContents=false;right.Width=376;
+        right.Controls.AddRange(new Control[]{method,reset,details});
         status.Dock=DockStyle.Fill;
         commands.Controls.AddRange(new Control[]{status,right});
         empty.Dock=DockStyle.Fill;
@@ -420,8 +470,8 @@ class Tool : Orbit
         foreach(var item in new[]{
             new[]{"Поиск причины рывков","В Stuttometer выберите игру. Ctrl + F11 запускает и останавливает трассировку. "+
                 "В инспекторе доступны причины, драйверы и график проблемного кадра."},
-            new[]{"Разбор записи","Перетащите сюда CSV из PresentMon или JSON и JSONL из Stuttometer. "+
-                "На графике можно выделить интервал и открыть сведения о событии."},
+            new[]{"Разбор записи","Перетащите CSV из PresentMon или CSV, JSON и JSONL из Stuttometer. "+
+                "Откройте сводку, чтобы сохранить карточку PNG или скопировать текст."},
             new[]{"Наблюдение за FPS","Для собственного CSV выберите PresentMon CLI 2.x. Включите «Следить» для обновления графика "+
                 "и уведомлений о длинных кадрах."}})
         {
@@ -466,22 +516,36 @@ class Tool : Orbit
     {
         if(selected==null)return;
         int i=Array.FindIndex(selected.Incidents,item=>item.Row==row);
+        if(i<0 && !selected.IsBundle)
+        {
+            var sample=selected.Frames.FirstOrDefault(x=>x.Row==row);
+            if(sample==null)return;
+            var entry=new TraceSeries.Event { Row=row,Ms=sample.Ms,Sample=sample,Category=sample.Location,Title="Кадр" };
+            using(var dialog=new Detail(selected,entry,anonymous.Checked))dialog.ShowDialog(this);
+            return;
+        }
         if(i<0){point.Text="Для этого интервала нет отдельного события. Выберите строку в списке.";return;}
         view.SelectedIndex=i;
         Inspect();
     }
     sealed class Detail : Orbit
     {
-        internal Detail(TraceSeries series,TraceSeries.Event item)
+        internal Detail(TraceSeries series,TraceSeries.Event item,bool anonymous)
         {
-            Text=series.IsBundle?"Событие "+item.Row+"   ·   "+item.Category:"Время кадра   ·   строка "+item.Row;
+            Text=series.IsBundle?"Событие "+item.Row+"   ·   "+item.Category:"Время кадра   ·   "+item.Category;
             Padding=new Padding(18,0,18,18);
             Size=new Size(708,494);
             MinimumSize=new Size(558,344);
             var body=new TraceScroll(series.Description(item));
+            var heading=new Panel { Dock=DockStyle.Top,Height=42 };
             var name=Caption(42);
+            name.Dock=DockStyle.Fill;
             name.Text=series.ToString()+"   ·   "+(item.Title.Length>24?item.Title.Substring(0,23)+"…":item.Title);
             name.ForeColor=Ink;
+            var card=new MediaButton("Карточка",124,delegate {
+                using(var dialog=new TraceSummary(series,item,anonymous))dialog.ShowDialog(this);
+            }) { Dock=DockStyle.Right };
+            heading.Controls.AddRange(new Control[]{name,card});
             Controls.Add(body);
             var sample=item.Frames;
             if(!series.IsBundle)
@@ -494,10 +558,10 @@ class Tool : Orbit
                 var chart=new TraceChart { Height=148,Dock=DockStyle.Top };
                 var note=Caption(30);
                 chart.Describe=text=>note.Text=text??"Время кадров вокруг события";
-                chart.Fill(null,sample,series.Limit);
+                chart.Fill(series.IsBundle?null:series,sample,series.Limit);
                 Controls.Add(note);Controls.Add(chart);
             }
-            Controls.Add(name);
+            Controls.Add(heading);
             Shown+=delegate { body.Focus(); };
             KeyPreview=true;KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape)Close();};
         }
@@ -506,7 +570,23 @@ class Tool : Orbit
     {
         var item=view.SelectedItem;
         if(item==null || selected==null)return;
-        using(var dialog=new Detail(selected,item))dialog.ShowDialog(this);
+        using(var dialog=new Detail(selected,item,anonymous.Checked))dialog.ShowDialog(this);
+    }
+    void ShowSummary()
+    {
+        if(selected==null)return;
+        using(var dialog=new TraceSummary(selected,null,anonymous.Checked))dialog.ShowDialog(this);
+    }
+    void Settings()
+    {
+        if(selected==null || selected.IsBundle)return;
+        using(var form=new PacingDialog(selected.Profile,selected.NativeCsv))
+        {
+            if(form.ShowDialog(this)!=DialogResult.OK)return;
+            tuning=form.Settings;
+            latest=0;
+            Display();
+        }
     }
     void Display()
     {
@@ -523,16 +603,22 @@ class Tool : Orbit
             ControlsForSource();
             return;
         }
-        if(!selected.IsBundle && selected.Limit!=Math.Max(threshold.Value,2*selected.Median))selected.Apply(threshold.Value);
+        if(!selected.IsBundle)
+        {
+            var profile=tuning??selected.Profile;
+            if(profile.Mode==PacingProfile.Rule.Original && !selected.NativeCsv)profile=selected.Profile;
+            if(profile!=selected.Profile || selected.AppliedThreshold!=threshold.Value)profile.Analyze(selected,threshold.Value);
+        }
         stats.Data=selected;
-        string interval=selected.IsBundle?"События Stuttometer":selected.Count.ToString("N0")+" кадров   ·   порог "+selected.Limit.ToString("F1")+" мс";
-        caption=interval+"   ·   Выделите интервал мышью. Правая кнопка сбрасывает выбор.";
+        string interval=selected.IsBundle?"События Stuttometer":selected.Count.ToString("N0")+" кадров   ·   "+selected.Profile.Title+
+            (selected.Limit>0?"   "+selected.Limit.ToString("F1")+" мс":"");
+        caption=interval+"   ·   Выделите интервал мышью. ПКМ сбрасывает выбор.";
         graph.Fill(selected,selected.Frames,selected.Limit);
         hint.SetToolTip(process,selected.Name);
         status.Text=selected.IsBundle?"События   ·   "+selected.SpikeCount+"   ·   гипотезы Stuttometer":
-            "Самые длинные кадры   ·   "+selected.Incidents.Length+" из "+selected.SpikeCount;
+            "События   ·   "+selected.Incidents.Length+" из "+selected.SpikeCount;
         view.Set(selected.Incidents);
-        empty.Text=selected.IsBundle?"В этом отчёте нет отдельных событий.":"Кадры не превышают порог и двойную медиану одновременно.";
+        empty.Text=selected.IsBundle?"В этом отчёте нет отдельных событий.":"Для этого метода событий не найдено.";
         view.Visible=selected.Incidents.Length>0;
         empty.Visible=selected.Incidents.Length==0;
         ControlsForSource();
@@ -571,6 +657,7 @@ class Tool : Orbit
             if(exe.ShowDialog(this)!=DialogResult.OK || csv.ShowDialog(this)!=DialogResult.OK)return;
             if(File.Exists(csv.FileName))throw new IOException("Укажите новое имя файла CSV.");
             capture=new LiveCapture(exe.FileName,csv.FileName);
+            tuning=null;
             path=csv.FileName;
             filling=true; live.Checked=true; filling=false;
             Reload();
@@ -636,7 +723,8 @@ class Tool : Orbit
         try
         {
             if(!new[]{".csv",".json",".jsonl",".ndjson"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase))
-                throw new IOException("Нужен CSV из PresentMon или сеанс JSON и JSONL из Stuttometer.");
+                throw new IOException("Откройте CSV PresentMon или CSV, JSON, JSONL из Stuttometer.");
+            tuning=null;
             path=file;
             filling=true;
             live.Checked=false;
@@ -688,7 +776,8 @@ class Tool : Orbit
                     return;
                 }
                 Note((capture!=null?"Идёт запись   ·   ":watch?"Наблюдение   ·   ":"")+Path.GetFileName(file)+
-                    "   ·   кадров "+current.Count.ToString("N0")+"   ·   пропущено строк "+current.Skipped.ToString("N0"));
+                    "   ·   кадров "+current.Count.ToString("N0")+"   ·   пауз "+current.Pauses.ToString("N0")+
+                    "   ·   неверных строк "+current.Skipped.ToString("N0"));
             }
             else Note(Path.GetFileName(file)+"   ·   Stuttometer   ·   "+(data[0].Average>0?
                 "выберите событие для просмотра причин и контекста кадра.":"в отчёте нет общей сводки FPS."));

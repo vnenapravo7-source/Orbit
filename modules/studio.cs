@@ -7,8 +7,9 @@ using System.Linq;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
-class Tool : Orbit
+partial class Tool : Orbit
 {
+    const int BaseHeight=388;
     static readonly string DefaultFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"sTools");
     string Folder=DefaultFolder;
     static readonly int[] Delays={0,3,5,10};
@@ -18,15 +19,17 @@ class Tool : Orbit
     {
         public string Display,Camera,Microphone,Folder;
         public int Rate=2,Resolution=1,Countdown=-1;
-        public bool Mic,Inset,Delay=true,SystemAudio,TrayOnly;
+        public bool Mic,Inset,Delay=true,SystemAudio,TrayOnly,Cover;
     }
-    readonly MediaChoice monitor=new MediaChoice("Выберите экран",289),
+    readonly MediaChoice sourceKind=new MediaChoice("Источник",116,"Экран","Окно"),
+        monitor=new MediaChoice("Выберите источник",289),
         cameras=new MediaChoice("Камера",289,"Без камеры"),
         microphones=new MediaChoice("Микрофон",289,"По умолчанию"),
         delay=new MediaChoice("Обратный отсчёт",192,"Сразу","Отсчёт 3 с","Отсчёт 5 с","Отсчёт 10 с"),
         size=new MediaChoice("Разрешение",139,"До 720p","До 1080p","Исходное"),
         rate=new MediaChoice("Частота",140,"15 к/с","24 к/с","30 к/с","60 к/с");
     readonly MediaCheck sound=new MediaCheck("Микрофон",143),
+        cover=new MediaCheck("Скрывать камеру жестом",292),
         bake=new MediaCheck("Камера в видео",191),
         system=new MediaCheck("Звук Windows",161),
         trayOnly=new MediaCheck("Только трей",162);
@@ -47,6 +50,7 @@ class Tool : Orbit
     NotifyIcon tray;
     ContextMenuStrip trayMenu;
     Rectangle selection,capture;
+    StudioWindow selectedWindow;
     Screen[] screens=new Screen[0];
     Size output;
     int frequency,camera,frames,countdownSeconds;
@@ -58,16 +62,16 @@ class Tool : Orbit
     public Tool()
     {
         Text="sTools · Студия записи";
-        Size=new Size(704,363);
-        MinimumSize=new Size(685,356);
+        Size=new Size(704,BaseHeight);
+        MinimumSize=new Size(685,BaseHeight);
         var run=MediaStyle.Row();
         var library=MediaStyle.Row();
-        controls.Controls.AddRange(new Control[]{MediaStyle.Label("Источник",116),monitor,
+        controls.Controls.AddRange(new Control[]{sourceKind,monitor,
             area=Button("Область",105,Pick),Button("Обновить",103,Devices),
             MediaStyle.Label("Качество",116),size,rate,delay,
             MediaStyle.Label("Камера",116),cameras,bake,
-            MediaStyle.Label("Запись",116),sound,system,trayOnly,micLabel,microphones});
-        foreach(int end in new[]{3,7,10,14}) controls.SetFlowBreak(controls.Controls[end],true);
+            MediaStyle.Label("Запись",116),sound,system,trayOnly,micLabel,microphones,cover});
+        foreach(int end in new[]{3,7,10,14,16}) controls.SetFlowBreak(controls.Controls[end],true);
         run.Padding=new Padding(1,10,1,6);
         start=Button(StartLabel(),243,Toggle,true);
         pause=Button("Пауза",132,()=>Pause(false));
@@ -86,6 +90,8 @@ class Tool : Orbit
         hint.SetToolTip(sound,"Записать выбранный микрофон на отдельную дорожку.");
         hint.SetToolTip(system,"Записать все звуки устройства вывода Windows по умолчанию, включая уведомления.");
         hint.SetToolTip(trayOnly,"Скрыть панель во время записи. Управлять можно в трее или горячими клавишами.");
+        hint.SetToolTip(cover,"Закройте объектив на полсекунды и откройте. Повторите для возврата картинки. Вход sTools использует команды из модуля «Камера».");
+        hint.SetToolTip(sourceKind,"Выберите рабочий стол или отдельное окно. Запись окна остановится при его сворачивании или закрытии.");
         hint.SetToolTip(start,"Пауза · "+HotkeyLabel(Keys.F8)+" · Приблизить под курсором · "+HotkeyLabel(Keys.Z));
         hint.SetToolTip(size,"Исходное разрешение ограничено 3840 × 2160. Размер кадра всегда чётный.");
         hint.SetToolTip(area,"Выделите прямоугольник мышью. Повторное нажатие вернёт весь экран.");
@@ -102,14 +108,17 @@ class Tool : Orbit
         system.Checked=settings.SystemAudio;trayOnly.Checked=settings.TrayOnly;
         delay.SelectedIndex=settings.Countdown<0?(settings.Delay?1:0):Math.Min(3,settings.Countdown);
         sound.CheckedChanged+=delegate{MicrophoneRow();};
-        sound.Checked=settings.Mic;bake.Checked=settings.Inset;
+        sound.Checked=settings.Mic;bake.Checked=settings.Inset;cover.Checked=settings.Cover;
         MicrophoneRow();
-        cameras.SelectedIndexChanged+=delegate{ bake.Enabled=cameras.SelectedIndex>0; };
+        cameras.SelectedIndexChanged+=delegate{bake.Enabled=cameras.SelectedIndex>0;MicrophoneRow();};
+        sourceKind.SelectedIndexChanged+=delegate{if(!initial)Safe(Sources);};
         monitor.SelectedIndexChanged+=delegate{
             if (!initial)
             {
                 selection=Rectangle.Empty;area.Text="Область";
-                State("Запись откроется в отдельном редакторе.");
+                if(sourceKind.SelectedIndex==1)
+                    State("Захватывается одно окно. При его сворачивании или закрытии запись завершится.");
+                else State("Запись откроется в отдельном редакторе.");
             }
         };
         ticker.Tick+=delegate{
@@ -123,10 +132,14 @@ class Tool : Orbit
     void MicrophoneRow()
     {
         micLabel.Visible=microphones.Visible=sound.Checked;
-        int target=sound.Checked?402:363;
-        if(WindowState==FormWindowState.Normal && (Height==402 || Height==363 || Height<target))
-            Height=target;
-        MinimumSize=new Size(685,target-7);
+        cover.Visible=cameras.SelectedIndex>=2;
+        double scale=size.Width/139.0;
+        // Include the custom title bar and status row after toggling the microphone
+        // or camera. Windows applies the minimum to the *outer* form.
+        int target=(int)Math.Ceiling((BaseHeight+(sound.Checked?41:0)+(cameras.SelectedIndex>=2?38:0))*scale);
+        bool compact=Height<=MinimumSize.Height+26*scale;
+        MinimumSize=new Size((int)Math.Round(685*scale),target);
+        if(WindowState==FormWindowState.Normal && (compact || Height<target))Height=target;
     }
     internal static string LocalFolder(string path)
     {
@@ -142,7 +155,7 @@ class Tool : Orbit
     }
     void FolderChanged()
     {
-        last=Directory.Exists(Folder)?Directory.EnumerateFiles(Folder,"*.strec")
+        last=Directory.Exists(Folder)?Directory.EnumerateFiles(Folder,"*.strec").Where(p=>new FileInfo(p).Length>=40)
             .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault():null;
         hint.SetToolTip(folderButton,Folder);
     }
@@ -203,7 +216,7 @@ class Tool : Orbit
     }
     protected override void StartModule()
     {
-        Hotkey(Keys.F10,Toggle);
+        Hotkey(Keys.F10,()=>Safe(Toggle));
         Hotkey(Keys.F8,()=>Safe(()=>Pause(false)));
         Hotkey(Keys.Z,()=>Safe(Mark));
         if (Environment.OSVersion.Platform==PlatformID.Win32NT)
@@ -231,11 +244,12 @@ class Tool : Orbit
         string tmp=FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            settings.Display=monitor.SelectedIndex>=0 && monitor.SelectedIndex<screens.Length ?
-                screens[monitor.SelectedIndex].DeviceName:null;
+            if(sourceKind.SelectedIndex==0 && monitor.SelectedIndex>=0 && monitor.SelectedIndex<screens.Length)
+                settings.Display=screens[monitor.SelectedIndex].DeviceName;
             settings.Camera=cameras.SelectedItem as string;
             settings.Rate=rate.SelectedIndex;settings.Resolution=size.SelectedIndex;
             settings.Mic=sound.Checked;settings.Inset=bake.Checked;
+            settings.Cover=cover.Checked;
             settings.Microphone=microphones.SelectedIndex>0?microphones.SelectedItem as string:null;
             settings.SystemAudio=system.Checked;settings.TrayOnly=trayOnly.Checked;
             settings.Countdown=delay.SelectedIndex;settings.Delay=settings.Countdown>0;
@@ -250,15 +264,31 @@ class Tool : Orbit
             catch(Exception ex) { State(ex.Message); }
         }
     }
+    void Sources()
+    {
+        var old=monitor.SelectedItem as StudioWindow;
+        bool windows=sourceKind.SelectedIndex==1;
+        area.Enabled=!windows;
+        selection=Rectangle.Empty;area.Text="Область";
+        if(!windows)
+        {
+            monitor.Set(screens.Select((s,i)=>(s.Primary?"Основной экран":"Экран "+(i+1))+
+                " · "+s.Bounds.Width+" × "+s.Bounds.Height),Array.FindIndex(screens,s=>s.DeviceName==settings.Display));
+            return;
+        }
+        monitor.Set(new[]{"Выберите окно"},0);
+        var list=StudioWindow.List();
+        int selected=old==null?-1:list.FindIndex(x=>x.Handle==old.Handle);
+        monitor.Set(new object[]{"Выберите окно"}.Concat(list),selected+1);
+        if(list.Count==0)State("Нет доступных окон. Разверните нужное окно и обновите список.");
+    }
     void Devices()
     {
         if (recording!=null || selecting || countdownActive) return;
         if(!initial) Save();
         initial=true;
         screens=Screen.AllScreens.OrderByDescending(s=>s.Primary).ToArray();
-        monitor.Set(screens.Select((s,i)=>(s.Primary?"Основной экран":"Экран "+(i+1))+
-            " · "+s.Bounds.Width+" × "+s.Bounds.Height),Array.FindIndex(screens,s=>s.DeviceName==settings.Display));
-        selection=Rectangle.Empty;area.Text="Область";
+        Sources();
         var list=new List<string>{"Без камеры",StudioVideo.Title};
         if (Environment.OSVersion.Platform==PlatformID.Win32NT)
             try { list.AddRange(VideoInput.Names()); }
@@ -339,11 +369,14 @@ class Tool : Orbit
     void Prepare(bool gesture)
     {
         if(screens.Length==0) Devices();
-        if (monitor.SelectedIndex<0 || monitor.SelectedIndex>=screens.Length)
+        bool app=!gesture && sourceKind.SelectedIndex==1;
+        selectedWindow=app?monitor.SelectedItem as StudioWindow:null;
+        if(app && selectedWindow==null)throw new InvalidOperationException("Выберите окно для записи.");
+        if(!gesture && !app && (monitor.SelectedIndex<0 || monitor.SelectedIndex>=screens.Length))
             throw new InvalidOperationException("Проверьте подключение монитора.");
         capture=gesture ? Screen.PrimaryScreen.Bounds :
-            selection.IsEmpty?screens[monitor.SelectedIndex].Bounds:selection;
-        if (!SystemInformation.VirtualScreen.Contains(capture)) throw new InvalidOperationException("Выберите экран заново.");
+            app?selectedWindow.Area():selection.IsEmpty?screens[monitor.SelectedIndex].Bounds:selection;
+        if (!app && !SystemInformation.VirtualScreen.Contains(capture))throw new InvalidOperationException("Выберите экран заново.");
         output=OutputSize(capture,size.SelectedIndex);
         frequency=Rates[rate.SelectedIndex];
         // The camera is already active in the gestures module. Never open it a
@@ -379,7 +412,7 @@ class Tool : Orbit
     void BeginSession()
     {
         file=Path.Combine(Folder,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".strec");
-        details="DXGI";warning=null;frames=0;markedUntil=0;
+        details=selectedWindow==null?"DXGI":"Окно Windows";warning=null;frames=0;markedUntil=0;
         rateText="Запуск…";
         try
         {
@@ -387,21 +420,33 @@ class Tool : Orbit
                 ()=>Safe(()=>Pause(false)),()=>Safe(StopRecording),()=>Safe(Mute),
                 system.Checked?(Action)(()=>Safe(MuteWindows)):null);
             bool protectedWindow=!trayOnly.Checked && overlay.Protect();
-            if (camera!=-1)
+            if(protectedWindow)
+            {
+                overlay.Show();
+                protectedWindow=overlay.Protected();
+                if(!protectedWindow)overlay.Hide();
+            }
+            if (camera!=-1 && (protectedWindow || bake.Checked))
             {
                 feed=new StudioFeed(camera,frequency,output,bake.Checked,
-                    new FrameMailbox(this,overlay.Camera.Present),message=>Post(()=>warning=message));
+                    protectedWindow?new FrameMailbox(this,overlay.Camera.Present):null,
+                    message=>Post(()=>warning=message),cover.Checked);
             }
-            if (protectedWindow) {overlay.Show();Hide();}
-            else
+            if(!protectedWindow)
             {
                 FallbackTray();
-                WindowState=FormWindowState.Minimized;
                 if(!trayOnly.Checked)warning="Панель не скрывается от захвата. Управление перенесено в трей.";
             }
+            Hide();
             recording=new Recording(file,capture,output,frequency,sound.Checked,bake.Checked?feed:null,
                 message=>Post(()=>details=message),()=>Post(Finished),system.Checked,
-                sound.Checked && microphones.SelectedIndex>0?microphones.SelectedItem as string:null);
+                sound.Checked && microphones.SelectedIndex>0?microphones.SelectedItem as string:null,
+                selectedWindow,protectedWindow?overlay.Bounds:Rectangle.Empty);
+            if(protectedWindow)
+            {
+                overlay.LocationChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
+                overlay.SizeChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
+            }
             fpsClock.Restart();
             ticker.Start();
             Text="sTools · Идёт запись";
@@ -462,13 +507,16 @@ class Tool : Orbit
         if (fpsClock.ElapsedMilliseconds>=900)
         {
             int captured=recording.Encoded;
-            rateText=Math.Round((captured-frames)/fpsClock.Elapsed.TotalSeconds,1)+" к/с";
+            double seconds=fpsClock.Elapsed.TotalSeconds;
+            rateText=feed==null?Math.Round((captured-frames)/seconds,1)+" к/с":
+                Math.Round((captured-frames)/seconds)+" / "+Math.Round(feed.SampleCount/seconds)+" к/с";
             frames=captured;
             fpsClock.Restart();
         }
         int missed=Math.Max(0,(int)(elapsed.TotalSeconds*frequency)-recording.Encoded);
         string info=details+"   ·   "+output.Width+" × "+output.Height+
             "   ·   пропущено "+missed+"   ·   новых кадров "+recording.Updates;
+        if(feed!=null)info+="   ·   Частота экрана / камеры";
         if (!String.IsNullOrEmpty(warning)) info+="   ·   "+warning;
         string label=Stopwatch.GetTimestamp()<markedUntil?(markerAccepted?"Метка":"Нет метки"):rateText;
         overlay.SetStats(time,label,recording.Paused,recording.Muted,info,recording.WindowsMuted);

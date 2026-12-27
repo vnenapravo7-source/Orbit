@@ -15,6 +15,7 @@ static class WorkbenchTests
     }
     [STAThread] static int Main(string[] args)
     {
+        if(args.SequenceEqual(new[]{"--check-rtx"}))return NvidiaProbe.Worker();
         Application.EnableVisualStyles();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         string root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
@@ -39,6 +40,54 @@ partial class Tool
             Action<bool,string> check=WorkbenchTests.Check;
             ui.Show();
             Application.DoEvents();
+            if(ui.vfx.Ready==Effect.None)
+            {
+                ui.SetBoards(new[]{"NVIDIA GeForce RTX 5080"});
+                var super=ui.items.Single(x=>x.Item.Flag==Effect.NvidiaSuper);
+                check(ui.rtxInfo.Text.Contains("5080") && ui.rtxInfo.Text.Contains("747") &&
+                    ui.installRuntime.Visible && !ui.probeRuntime.Visible,"select the Blackwell package");
+                check(super.Switch.Enabled && super.Install.Visible && super.Install.Text=="Настроить",
+                    "RTX setup must remain accessible without the SDK");
+                super.Switch.Checked=true;
+                Application.DoEvents();
+                check(!ui.Selected(Effect.NvidiaSuper) && !super.Switch.Checked &&
+                    (ui.AvailableEffects()&CameraAssets.Maxine)==0,"missing SDK never claims an enabled effect");
+                ui.OpenTable();
+                Application.DoEvents();
+                ui.SetEffect(Effect.NvidiaClean,true);
+                check(!ui.table.Visible && !ui.Selected(Effect.NvidiaClean),"effect table opens setup in the inspector");
+                ui.SetBoards(new[]{"NVIDIA GeForce RTX 5070","NVIDIA GeForce RTX 3090"});
+                check(ui.package==null,"explicit generation on multi-GPU systems");
+                ui.SetBoards(new string[0]);
+                check(ui.package==null && ui.installRuntime.Visible,"no guess when adapter detection is unavailable");
+                ui.SelectTab(0);
+            }
+            if(ui.vfx.Supports(CameraAssets.Maxine))
+            {
+                int engine=ui.engine.SelectedIndex;
+                ui.engine.SelectedIndex=1;
+                ui.SetEffect(Effect.NvidiaSuper,true);
+                check(!ui.Selected(Effect.NvidiaSuper) && ui.gpuRuntime.Visible && ui.probeRuntime.Enabled,
+                    "CPU mode offers an explicit GPU switch");
+                ui.gpuRuntime.PerformClick();
+                ui.SetEffect(Effect.NvidiaSuper,true);
+                check(ui.engine.SelectedIndex==0 && ui.sharpRtx.Visible && !ui.gpuRuntime.Visible &&
+                    (ui.AvailableEffects()&CameraAssets.Maxine)==Effect.NvidiaSuper,"manual GPU activation");
+                var controls=ui.pages[9].Body.Controls;
+                check(controls.GetChildIndex(ui.sharpRtx)==controls.GetChildIndex(ui.superMode)+1,
+                    "strength follows the super resolution mode");
+                ui.SetEffect(Effect.NvidiaScale,true);
+                var description=ui.items.Single(x=>x.Item.Flag==Effect.NvidiaScale).Description;
+                check(controls.GetChildIndex(ui.sharpRtx)==controls.GetChildIndex(description)+1 &&
+                    !ui.Selected(Effect.NvidiaSuper),"strength follows Upscale after replacing SuperRes");
+                ui.SetEffect(Effect.NvidiaSuper,true);
+                ui.engine.SelectedIndex=1;
+                check(ui.Selected(Effect.NvidiaSuper) && (ui.AvailableEffects()&CameraAssets.Maxine)==0,
+                    "CPU blocks execution, remembers choice");
+                ui.SetEffect(Effect.NvidiaSuper,false);
+                ui.engine.SelectedIndex=engine;
+                ui.SelectTab(0);
+            }
             ui.devices.Set(new[]{"USB Camera"},0);
             ui.start.Enabled=true;
             ui.rate.SelectedIndex=1;
@@ -58,7 +107,19 @@ partial class Tool
             ui.lampX.Value=-75;ui.lampY.Value=85;ui.sharpRtx.Value=14;
             ui.sigma.Value=8;ui.beautyProfile.SelectedIndex=0;
             ui.SetEffect(Effect.Lens,false);
-            ui.profiles.SelectedIndex=0;ui.profiles.SelectedIndex=1;
+            // Click the very same menu item that was just saved. Switching
+            // through the placeholder first would mask a failed reapply.
+            check(ui.profiles.SelectedIndex==1,"view stays selected while experimenting");
+            ui.profiles.SelectedIndex=1;
+            check(ui.detail.Value==8 && !ui.Selected(Effect.Lens),"programmatic sync preserves edits");
+            ui.profiles.PerformClick();
+            Application.DoEvents();
+            var menu=(ContextMenuStrip)typeof(MediaChoice).GetField("menu",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(ui.profiles);
+            check(menu.Visible && menu.Items.Count==2,"open saved view menu");
+            menu.Items[1].PerformClick();
+            menu.Close();
+            Application.DoEvents();
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.lampX.Value==50 && ui.lampY.Value==-63 && ui.sharpRtx.Value==72,"restore lighting and RTX");
             check(ui.sigma.Value==28 && ui.portraitControls[11].Value==147 && ui.portraitControls[1].Value==36 &&
@@ -138,11 +199,18 @@ partial class Tool
                 }
                 int page;
                 if(args.Length>2 && int.TryParse(args[2],out page))ui.SelectTab(page);
+                if(args.Contains("--rtx"))
+                {
+                    ui.SetBoards(new[]{"NVIDIA GeForce RTX 5080"});
+                    if(args.Contains("--cpu"))ui.engine.SelectedIndex=1;
+                    ui.GoNvidia(Effect.NvidiaSuper);
+                }
                 Application.DoEvents();
                 check(ui.stats.Width==ui.preview.Width,"restore telemetry width");
                 using(var timeout=new Timer{Interval=230000})
                 {
                     timeout.Tick+=delegate{Application.ExitThread();};
+                    ui.FormClosed+=delegate{Application.ExitThread();};
                     timeout.Start();Application.Run();
                 }
             }

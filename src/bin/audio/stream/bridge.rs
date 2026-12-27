@@ -10,6 +10,8 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 pub struct Route {
     target: String,
     mic: bool,
+    bus: usize,
+    ceiling: u8,
     stages: [Profile; 3],
 }
 impl Route {
@@ -50,6 +52,12 @@ impl Route {
         };
         Self {
             mic,
+            bus: index,
+            ceiling: if mic {
+                100
+            } else {
+                settings.ceiling.unwrap_or(100).clamp(5, 100)
+            },
             target: target.to_owned(),
             stages,
         }
@@ -57,10 +65,12 @@ impl Route {
 }
 enum Port {
     Source(Client, IAudioCaptureClient),
-    Sink(Playback),
+    Sink(mixer::Output),
 }
 struct Link {
     port: Port,
+    bus: usize,
+    ceiling: u8,
     precise_clock: bool,
     input: VecDeque<[f32; 2]>,
     output: VecDeque<[f32; 2]>,
@@ -98,34 +108,30 @@ fn cap_size(queue: &mut VecDeque<[f32; 2]>) {
     }
 }
 impl Link {
-    unsafe fn open(route: &Route) -> Result<Self> {
-        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let d = device(
-            &e,
-            &route.target,
-            if route.mic { eCapture } else { eRender },
-        )?;
-        if route.target.is_empty()
-            || identity::label(&e, &d).map_or(true, |s| virtual_id(&s).is_some())
-        {
-            return Err("Для маршрута нужен физический выход или микрофон".into());
-        }
-        let mut output = VecDeque::with_capacity(BLOCK * 10);
+    unsafe fn open(route: &Route, outputs: &mixer::Outputs) -> Result<Self> {
         let port = if route.mic {
+            let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let d = device(&e, &route.target, eCapture)?;
+            if route.target.is_empty()
+                || identity::label(&e, &d).map_or(true, |s| virtual_id(&s).is_some())
+            {
+                return Err("Для маршрута нужен физический микрофон".into());
+            }
             let source = open(&d)?;
             let capture_client: IAudioCaptureClient = source.0.GetService()?;
             source.0.Start()?;
             Port::Source(source, capture_client)
         } else {
-            output.resize(BLOCK, [0.; 2]); // prime one quantum to absorb small scheduling jitter
-            Port::Sink(Playback::new(&d)?)
+            Port::Sink(outputs.connect(&route.target)?)
         };
         let filters =
             std::array::from_fn(|i| Processor::new(&route.stages[i], i == 0 && route.mic));
         Ok(Self {
             port,
+            bus: route.bus,
+            ceiling: route.ceiling,
             input: VecDeque::with_capacity(BLOCK * 10),
-            output,
+            output: VecDeque::with_capacity(if route.mic { BLOCK * 10 } else { 0 }),
             filters,
             precise_clock: timeBeginPeriod(1) == 0,
         })
@@ -139,19 +145,7 @@ impl Link {
         if !self.input.is_empty() {
             self.input.resize(BLOCK, [0.; 2]);
         }
-        self.transfer(&[], &mut [])?;
-        let Port::Sink(speaker) = &self.port else {
-            return Ok(());
-        };
-        let until = Instant::now() + Duration::from_millis(95);
-        while Instant::now() < until {
-            if self.output.is_empty() && speaker.client.0.GetCurrentPadding()? == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(3));
-            speaker.pump(&mut self.output)?;
-        }
-        Ok(())
+        self.transfer(&[], &mut [])
     }
     unsafe fn transfer(&mut self, src: &[u8], dst: &mut [u8]) -> Result<()> {
         match &self.port {
@@ -160,21 +154,27 @@ impl Link {
         }
         while self.input.len() >= BLOCK {
             let mut data = std::array::from_fn(|_| self.input.pop_front().unwrap());
-            for filter in &mut self.filters {
-                filter.process(&mut data);
+            if let Port::Sink(speaker) = &self.port {
+                for filter in &mut self.filters {
+                    filter.process_float(&mut data);
+                }
+                speaker.submit(self.bus, self.ceiling, data)?;
+            } else {
+                for filter in &mut self.filters {
+                    filter.process(&mut data);
+                }
+                self.output.extend(data);
             }
-            self.output.extend(data);
         }
-        if let Port::Sink(speaker) = &self.port {
-            speaker.pump(&mut self.output)?;
-        } else {
+        if matches!(self.port, Port::Source(..)) {
             pack(&mut self.output, dst);
+            cap_size(&mut self.output);
         }
-        cap_size(&mut self.output);
         Ok(())
     }
 }
 pub struct Bridge {
+    outputs: mixer::Outputs,
     link: Option<Link>,
     route: Route,
     rx: mpsc::Receiver<Route>,
@@ -182,8 +182,13 @@ pub struct Bridge {
     error: Arc<Mutex<String>>,
 }
 impl Bridge {
-    pub fn new(rx: mpsc::Receiver<Route>, error: Arc<Mutex<String>>) -> Self {
+    pub fn new(
+        rx: mpsc::Receiver<Route>,
+        error: Arc<Mutex<String>>,
+        outputs: mixer::Outputs,
+    ) -> Self {
         Self {
+            outputs,
             link: None,
             route: Route::default(),
             rx,
@@ -198,6 +203,7 @@ impl Bridge {
                 self.retry = Instant::now();
                 self.error.lock().unwrap().clear();
             } else if let Some(link) = self.link.as_mut() {
+                link.ceiling = update.ceiling;
                 for (i, p) in update.stages.iter().enumerate() {
                     if *p != self.route.stages[i] {
                         link.filters[i].update(p);
@@ -212,7 +218,7 @@ impl Bridge {
         let result = unsafe {
             (|| -> Result<()> {
                 if self.link.is_none() {
-                    self.link = Some(Link::open(&self.route)?);
+                    self.link = Some(Link::open(&self.route, &self.outputs)?);
                     self.error.lock().unwrap().clear();
                 }
                 self.link.as_mut().unwrap().transfer(src, dst)

@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 
 sealed class VoiceBubble : Form
 {
+    [DllImport("user32.dll",SetLastError=true)]
+    static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
     readonly Action stop,cancel;
     bool decoding;
     int peak,seconds;
@@ -18,7 +20,9 @@ sealed class VoiceBubble : Form
         StartPosition=FormStartPosition.Manual;
         ShowInTaskbar=false;
         FormBorderStyle=FormBorderStyle.None;
-        TopMost=true;
+        // Setting Form.TopMost before Show can activate the bubble even with
+        // WS_EX_NOACTIVATE. Set the native z-order without changing focus.
+        TopMost=Environment.OSVersion.Platform!=PlatformID.Win32NT;
         BackColor=MediaStyle.Surface;
         AccessibleName="Диктовка";
         SizeChanged+=delegate{MediaStyle.ShapeWindow(this,Height/2);};
@@ -42,6 +46,10 @@ sealed class VoiceBubble : Form
         Location=new Point(area.Left+(area.Width-Width)/2,area.Bottom-h*2);
         MediaStyle.ShapeWindow(this,h/2);
         Show();
+        const uint noSize=1,noMove=2,noActivate=16;
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT &&
+            !SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,noSize|noMove|noActivate))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
     internal void UpdateMeter(int percent,int elapsed,bool working)
     {

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Runtime.InteropServices;
 
@@ -174,6 +175,35 @@ static class MediaCamera
         string model=Path.Combine(dir,VisionModel.Hand.FileName);
         using(var f=File.Create(model)) f.SetLength(4099621);
         Check(!VisionModel.Hand.Installed(dir),"invalid but correctly sized model");
+        int calls=0;
+        VisionModel.TransferWithRetry(delegate{
+            if(++calls==1)throw new WebException("dropped keep-alive",WebExceptionStatus.KeepAliveFailure);
+        },CancellationToken.None);
+        Check(calls==2,"recover dropped model transfer");
+        Check(VisionModel.Transient(WebExceptionStatus.ProtocolError,503) &&
+            !VisionModel.Transient(WebExceptionStatus.ProtocolError,404) &&
+            !VisionModel.Transient(WebExceptionStatus.ProtocolError,403) &&
+            !VisionModel.Transient(WebExceptionStatus.TrustFailure,0),"retry transient network failures only");
+        calls=0;
+        try {
+            VisionModel.TransferWithRetry(delegate{calls++;throw new InvalidDataException("hash");},CancellationToken.None);
+            throw new Exception("accepted bad digest");
+        } catch(InvalidDataException){Check(calls==1,"digest failure never retried");}
+        calls=0;
+        try {
+            VisionModel.TransferWithRetry(delegate{calls++;throw new WebException("timeout",WebExceptionStatus.Timeout);},CancellationToken.None);
+            throw new Exception("retries not bounded");
+        } catch(WebException){Check(calls==3,"bounded attempts");}
+        using(var cancel=new CancellationTokenSource())
+        {
+            calls=0;
+            try {
+                VisionModel.TransferWithRetry(delegate{
+                    calls++;cancel.Cancel();throw new WebException("cancel",WebExceptionStatus.ConnectionClosed);
+                },cancel.Token);
+                throw new Exception("cancel ignored");
+            } catch(OperationCanceledException){Check(calls==1,"interrupt wait before retry");}
+        }
         using(var token=new CancellationTokenSource())
         {
             token.Cancel();
@@ -607,6 +637,34 @@ static class MediaCamera
                 h,count,measurements.Average(),measurements[count/2],measurements[(int)Math.Ceiling(count*.95)-1]);
         }
     }
+    // An explicit online check. Keep large files out of normal CI and
+    // discard each one as soon as the real download and cache paths pass.
+    static void CheckDownloads(string root)
+    {
+        string folder=Path.Combine(root,"fresh-models");
+        var assets=CameraTable.Features.SelectMany(item=>CameraAssets.For(item.Flag))
+            .Concat(new[]{VisionModel.Palm,VisionModel.Hand}).Distinct().OrderBy(x=>x.SizeBytes);
+        int failures=0;
+        foreach(var asset in assets)
+        {
+            try
+            {
+                int last=-1;
+                asset.Fetch(folder,CancellationToken.None,x=>last=x);
+                Check(last==100 && asset.Installed(folder),"network digest "+asset.FileName);
+                asset.Fetch(folder,CancellationToken.None,x=>{throw new Exception("redownload of a valid file");});
+                File.Delete(Path.Combine(folder,asset.FileName));
+                Check(!Directory.EnumerateFiles(folder).Any(),"download residue "+asset.FileName);
+                Console.WriteLine("OK {0} {1}",asset.FileName,asset.SizeBytes);
+            }
+            catch(Exception e)
+            {
+                failures++;
+                Console.Error.WriteLine("ERROR {0} {1} {2}",asset.FileName,e.GetType().Name,e.Message);
+            }
+        }
+        Check(failures==0,"model download failures "+failures);
+    }
     [STAThread]
     static void Main(string[] args)
     {
@@ -614,6 +672,7 @@ static class MediaCamera
         Directory.CreateDirectory(path);
         try
         {
+            if(args.Contains("--downloads")){CheckDownloads(path);return;}
             Geometry();Gestures();Filters(path);VirtualOutput();
             CameraControlChecks();CameraSharing();Quality(null);
             if(args.Contains("--timing"))Timing();

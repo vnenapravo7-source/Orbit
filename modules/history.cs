@@ -11,7 +11,7 @@ using System.Management;
 using System.Threading.Tasks;
 using System.Net.NetworkInformation;
 
-class Tool : MonitorWorkspace
+partial class Tool : MonitorWorkspace
 {
     readonly Table<Item> log=new Table<Item>("История событий",
         new[]{"Время","Событие","Приложение","PID","Нагрузка","ОЗУ, МБ"},
@@ -45,7 +45,8 @@ class Tool : MonitorWorkspace
     int filter;
     long filterStart;
     volatile int version;
-    DateTime last = DateTime.UtcNow, nextTrim;
+    DateTime last = DateTime.UtcNow, nextTrim, nextMaintenance;
+    long availableLogBytes;
     double peak;
     Task<Dictionary<int,double>> gpuTask;
     DateTime gpuStarted, gpuRetry;
@@ -56,6 +57,8 @@ class Tool : MonitorWorkspace
         public string name;
         public long start, ram;
         public double elapsed;
+        public ProcessTotals counters;
+        public double cpu=-1,gpu=-1,io=-1;
     }
     class Item
     {
@@ -69,6 +72,7 @@ class Tool : MonitorWorkspace
         {
             get
             {
+                if(load<0)return "—";
                 return kind=="Пик" || kind=="Срез" ? "CPU "+load.ToString("F1")+"%" :
                     kind=="GPU" ? "GPU "+load.ToString("F1")+"%" : "—";
             }
@@ -260,7 +264,6 @@ class Tool : MonitorWorkspace
         else micState=state;
         DisplayDevices();
     }
-    readonly MediaCheck launches=new MediaCheck("Оповещения о запуске",218);
     readonly Chart timeline=new Chart { Dock=DockStyle.Top,Height=74,Cursor=Cursors.Cross };
     readonly Label caption = new Label { Dock = DockStyle.Top, Height = 24, AutoEllipsis = true };
     readonly MediaChoice kind=new MediaChoice("События",171,"Все события","Запуски","Завершения","Пики ЦП","Пики GPU",
@@ -322,8 +325,8 @@ class Tool : MonitorWorkspace
     }
     void NotifyProcesses(List<string> records)
     {
-        if(!launches.Checked || !recording)return;
-        var messages=records.Select(Parse).Where(x=>x!=null && (x.kind=="Запуск" || x.kind=="Выход"))
+        if(!launchAlerts || !recording)return;
+        var messages=records.Select(Parse).Where(x=>x!=null && noticeRules.Accept(x.kind,x.name))
             .Select(x=>x.kind+"   ·   "+x.name+"   ·   PID "+x.pid).ToArray();
         if(messages.Length!=0)activity.Offer(messages);
     }
@@ -353,7 +356,7 @@ class Tool : MonitorWorkspace
             string temp=options+"."+Guid.NewGuid().ToString("N")+".part";
             try
             {
-                File.WriteAllText(temp,(alerts.Checked?"1":"0")+(launches.Checked?"1":"0")+period.SelectedIndex);
+                File.WriteAllText(temp,(alerts.Checked?"1":"0")+(launchAlerts?"1":"0")+period.SelectedIndex);
                 if(File.Exists(options)) File.Replace(temp,options,null); else File.Move(temp,options);
             }
             finally { if(File.Exists(temp))File.Delete(temp); }
@@ -375,7 +378,7 @@ class Tool : MonitorWorkspace
     {
         StopWatching();
         if(activity!=null)activity.Dismiss();
-        if(!launches.Checked || !recording || closing)return;
+        if(!recording || closing)return;
         try
         {
             // Callbacks enqueue bounded metadata only. The UI drains it once per
@@ -420,8 +423,14 @@ class Tool : MonitorWorkspace
             {
                 period.SelectedIndex=preferences[2]-'0';
                 alerts.Checked=preferences[0]=='1';
-                launches.Checked=preferences[1]=='1';
+                launchAlerts=preferences[1]=='1';
             }
+        }
+        try { noticeRules=LaunchFilter.Read(filterFile); }
+        catch(Exception e)
+        {
+            launchAlerts=false;
+            Shown+=delegate { Warn(e.Message+" Оповещения выключены."); };
         }
         var buttons=MediaStyle.Row();
         period.SelectedIndexChanged+=delegate { SaveOptions(); Unselect(); LoadHistory(); };
@@ -432,13 +441,13 @@ class Tool : MonitorWorkspace
             Unselect(); filter=0; filterStart=0; search.Edit.Clear(); debounce.Stop(); log.ToStart(); order=0; ascending=false;
             if(kind.SelectedIndex==0)LoadHistory(); else kind.SelectedIndex=0;
         });
-        var only=Command("Этот PID",114,delegate {
+        var only=Command("Этот PID",105,delegate {
             var item=log.SelectedItem;
             if(item==null)return;
             FocusRun(item);
         });
-        var jump=Command("К процессу",142,GoToProcess);
-        var info=Command("Сведения",119,Details);
+        var jump=Command("К процессу",118,GoToProcess);
+        var info=Command("Сведения",110,Details);
         jump.Enabled=only.Enabled=info.Enabled=false;
         log.Changed=delegate {
             info.Enabled=log.SelectedItem!=null;
@@ -451,14 +460,17 @@ class Tool : MonitorWorkspace
                 (MediaStyle.Dark?Color.Turquoise:Color.Teal):MediaStyle.Sub;
         log.DoubleClick+=delegate { if(info.Enabled)info.PerformClick(); };
         toggle=Command("Запись",176,Toggle);
+        var resources=Command("Нагрузка",102,Resources);
+        notices=Command("Оповещения",135,ConfigureLaunches);
         buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,Connect("history"),
             info,only,Command("CSV",73,delegate { log.Export(this,"history"); }),
-            jump,Command("Очистить",109,ClearHistory),launches,alerts});
-        explanations.SetToolTip(launches,"Показывать всплывающие сообщения о запусках и завершениях. Если доступен WMI, учитываются и короткие запуски.");
+            jump,resources,Command("Очистить",99,ClearHistory),notices,alerts});
+        explanations.SetToolTip(notices,"Выбрать события для уведомлений и исключить отдельные приложения.");
         explanations.SetToolTip(alerts,"Показывать доступ к устройствам. При включённой записи события сохраняются в журнале. Видео и звук не считываются.");
         explanations.SetToolTip(only,"Показать этот запуск. Если программа работает, в журнал добавляются замеры ЦП и памяти, пока открыто окно.");
-        explanations.SetToolTip(graph,"Оранжевая линия — загрузка ЦП доступных программ, синяя — использование оперативной памяти.");
-        launches.CheckedChanged+=delegate { SaveOptions(); WatchProcesses(); };
+        explanations.SetToolTip(resources,"Показатели и самые активные программы в любой сохранённый момент.");
+        graph.Cursor=Cursors.Hand;
+        graph.Click+=delegate { resources.PerformClick(); };
         alerts.CheckedChanged+=delegate { SaveOptions(); ChangeAlerts(); };
 
         timeline.Paint+=PaintTimeline;
@@ -580,12 +592,13 @@ class Tool : MonitorWorkspace
         gpuRetry = DateTime.MinValue;
         gpuText = "—";
         previous.Clear();
+        nextFrame=DateTime.MinValue;
         deviceEvents.Clear();
         chart.Clear();
         bytes.Clear();
         initialized = false;
         graph.Invalidate();
-        launches.Enabled = recording;
+        NoticeCaption();
         sampleVersion++;
         WatchProcesses();
         toggle.Text = recording ? "Отключить запись" : "Включить запись";
@@ -607,7 +620,9 @@ class Tool : MonitorWorkspace
         loading = false;
         deviceEvents.Clear();
         WatchProcesses();
-        foreach (var file in Files()) file.Delete();
+        foreach (var file in Files().Concat(Files("perf"))) file.Delete();
+        nextMaintenance=DateTime.MinValue;
+        nextFrame=DateTime.MinValue;
         File.Delete(Path.Combine(Root, "activity.log"));
         log.Replace(new Item[0],"История очищена");
         chart.Clear();
@@ -627,7 +642,7 @@ class Tool : MonitorWorkspace
     {
         var item=log.SelectedItem;
         if(item==null)return;
-        using(var dialog=new StoryWindow(item,Files().ToArray(),DateTime.UtcNow.AddMinutes(-minutes[period.SelectedIndex])))
+        using(var dialog=new StoryWindow(item,Files().Concat(Files("perf")).ToArray(),DateTime.UtcNow.AddMinutes(-minutes[period.SelectedIndex])))
         {
             var action=dialog.ShowDialog(this);
             if(action==DialogResult.OK)FocusRun(item);
@@ -687,36 +702,22 @@ class Tool : MonitorWorkspace
             {
                 var history=await Task.Run(delegate {
                     var recent=new Queue<Item>();
-                    string key="\t"+selected.pid+"\t"+selected.start+"\t";
                     DateTime? finished=null;
                     int count=0;
                     double cpu=-1,gpu=-1;
                     long ram=0;
                     if(selected.start>0)
-                    foreach(var file in files)
+                    foreach(var item in Entries(files,from,selected.pid,selected.start,()=>cancelled))
                     {
                         if(cancelled)return null;
-                        if(!file.Exists || file.LastWriteTimeUtc<from)continue;
-                        using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                        using(var reader=new StreamReader(stream))
-                        {
-                            string line;
-                            while((line=reader.ReadLine())!=null)
-                            {
-                                if(cancelled)return null;
-                                if(!line.Contains(key))continue;
-                                var item=Parse(line);
-                                if(item==null || item.time<from || item.start!=selected.start || item.pid!=selected.pid ||
-                                    item.estimated!=selected.estimated || !String.Equals(item.name,selected.name,StringComparison.OrdinalIgnoreCase))continue;
-                                count++;
-                                if(item.kind=="Пик" || item.kind=="Срез")cpu=Math.Max(cpu,item.load);
-                                if(item.kind=="GPU")gpu=Math.Max(gpu,item.load);
-                                ram=Math.Max(ram,item.ram);
-                                if(item.kind=="Выход")finished=item.time;
-                                recent.Enqueue(item);
-                                if(recent.Count>1500)recent.Dequeue();
-                            }
-                        }
+                        if(item.estimated!=selected.estimated || !String.Equals(item.name,selected.name,StringComparison.OrdinalIgnoreCase))continue;
+                        count++;
+                        if(item.kind=="Пик" || item.kind=="Срез")cpu=Math.Max(cpu,item.load);
+                        if(item.kind=="GPU")gpu=Math.Max(gpu,item.load);
+                        ram=Math.Max(ram,item.ram);
+                        if(item.kind=="Выход")finished=item.time;
+                        recent.Enqueue(item);
+                        if(recent.Count>1500)recent.Dequeue();
                     }
                     if(recent.Count==0) { count=1; recent.Enqueue(selected); }
                     bool live=false;
@@ -759,14 +760,17 @@ class Tool : MonitorWorkspace
         }
         catch(ArgumentException) { Warn("Программа уже завершена. Нажмите «Сведения» для просмотра её истории."); }
     }
-    IEnumerable<FileInfo> Files()
+    IEnumerable<FileInfo> Files(string extension="tsv")
     {
-        return new DirectoryInfo(folder).EnumerateFiles("??????????.tsv").Where(f =>
-            f.Name.Length==14 && f.Name.Take(10).All(Char.IsDigit) && (f.Attributes&FileAttributes.ReparsePoint)==0).OrderBy(f => f.Name);
+        return new DirectoryInfo(folder).EnumerateFiles("??????????."+extension).Where(f =>
+            f.Name.Length==11+extension.Length && f.Name.Take(10).All(Char.IsDigit) &&
+            (f.Attributes&FileAttributes.ReparsePoint)==0).OrderBy(f => f.Name);
     }
     void Trim(DateTime now, int added)
     {
-        var files = Files().ToArray();
+        // Avoid enumerating up to 336 hourly files on every sample.
+        if(now<nextMaintenance && availableLogBytes>=added) { availableLogBytes-=added;return; }
+        var files = Files().Concat(Files("perf")).OrderBy(f=>f.Name).ToArray();
         long total = files.Sum(f => f.Length) + added;
         foreach (var file in files)
         {
@@ -774,7 +778,59 @@ class Tool : MonitorWorkspace
             total -= file.Length;
             file.Delete();
         }
+        availableLogBytes=250L*1024*1024-total;
+        nextMaintenance=now.AddMinutes(1);
     }
+    // In a focused run view, merge recorded leaders and regular process
+    // events one hour at a time. A peak in the event file supersedes the
+    // matching sample. Do not mix another use of this PID into the run.
+    static IEnumerable<Item> Entries(IEnumerable<FileInfo> files,DateTime from,int pid,long started,Func<bool> cancel)
+    {
+        bool focused=pid>0 && started>0;
+        string key="\t"+pid+"\t"+started+"\t",member="\t"+pid+","+started+",";
+        foreach(var hour in files.Where(f=>f.Exists && f.LastWriteTimeUtc>=from)
+            .GroupBy(f=>Path.GetFileNameWithoutExtension(f.Name)).OrderBy(g=>g.Key))
+        {
+            var samples=new Dictionary<DateTime,Item>();
+            var events=new List<Item>();
+            foreach(var file in hour)
+            {
+                bool performance=file.Extension.Equals(".perf",StringComparison.OrdinalIgnoreCase);
+                if(performance && !focused)continue;
+                using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var reader=new StreamReader(stream))
+                {
+                    string line;
+                    while((line=reader.ReadLine())!=null)
+                    {
+                        if(cancel())yield break;
+                        if(performance)
+                        {
+                            if(!line.Contains(member))continue;
+                            var snapshot=ResourcePoint.Parse(line);
+                            if(snapshot==null || snapshot.Time<from)continue;
+                            var found=snapshot.Processes().FirstOrDefault(p=>p.Id==pid && p.Start==started);
+                            if(found==null)continue;
+                            var sample=new Item { name=found.Name,pid=pid,start=started,ram=found.Memory,
+                                kind="Срез",time=snapshot.Time,cpu=Math.Max(0,found.Cpu),load=found.Cpu };
+                            Describe(sample);
+                            samples[sample.time]=sample;
+                            continue;
+                        }
+                        if(focused && !line.Contains(key))continue;
+                        var item=Parse(line);
+                        if(item==null || item.time<from || pid!=0 && (item.pid!=pid || started!=0 && started!=item.start))continue;
+                        if(focused)events.Add(item);else yield return item;
+                    }
+                }
+            }
+            if(!focused)continue;
+            foreach(var item in events)
+                if(item.kind=="Пик" || item.kind=="Срез")samples.Remove(item.time);
+            foreach(var item in events.Concat(samples.Values).OrderBy(row=>row.time))yield return item;
+        }
+    }
+
     static Item Parse(string record)
     {
         string[] fields = record.Split('\t');
@@ -784,15 +840,19 @@ class Tool : MonitorWorkspace
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time) ||
             !Int32.TryParse(fields[2], out pid) || !Int64.TryParse(fields[3], out start) ||
             !Double.TryParse(fields[5], NumberStyles.Float, inv, out cpu) || Double.IsNaN(cpu) || Double.IsInfinity(cpu) ||
-            !long.TryParse(fields[6],out ram) || pid<=0 || start<0 || ram<0 || cpu<0 ||
+            !long.TryParse(fields[6],out ram) || pid<=0 || start<0 || ram<0 || cpu<0 || cpu>100 ||
             fields[4].Length>512 || String.IsNullOrWhiteSpace(fields[4]) || fields[4].Any(Char.IsControl) ||
             fields[1]!="Запуск" && fields[1]!="Выход" && fields[1]!="Пик" && fields[1]!="GPU" && fields[1]!="Срез" &&
             fields[1]!="Камера +" && fields[1]!="Камера −" && fields[1]!="Микрофон +" && fields[1]!="Микрофон −")return null;
         var item=new Item { ram=ram,pid=pid,start=start,time=time,kind=fields[1],name=fields[4],load=cpu,
             cpu=fields[1]=="Пик" || fields[1]=="Срез"?cpu:0,estimated=estimated };
-        item.line=time.ToLocalTime().ToString("dd.MM HH:mm:ss")+"    "+item.kind+"    "+item.name+
-            "    PID "+pid+(item.Load=="—"?"":"    "+item.Load)+(ram>0?"    "+ram+" МБ":"");
+        Describe(item);
         return item;
+    }
+    static void Describe(Item item)
+    {
+        item.line=item.time.ToLocalTime().ToString("dd.MM HH:mm:ss")+"    "+item.kind+"    "+item.name+
+            "    PID "+item.pid+(item.Load=="—"?"":"    "+item.Load)+(item.ram>0?"    "+item.ram+" МБ":"");
     }
     void Render(IEnumerable<Item> items)
     {
@@ -816,26 +876,19 @@ class Tool : MonitorWorkspace
                 var recent = new Queue<Item>();
                 Item leader = null;
                 var bins = new Item[Buckets];
-                foreach (var file in Files().Where(f => f.LastWriteTimeUtc >= from))
-                using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var reader = new StreamReader(stream))
+                var files=Files();
+                if(pid>0 && processStart>0)files=files.Concat(Files("perf"));
+                foreach(var item in Entries(files,from,pid,processStart,()=>token!=version))
                 {
-                    string line;
-                    while ((line = reader.ReadLine()) != null)
-                    {
-                        if (token != version) return null;
-                        var item = Parse(line);
-                        if (item == null || item.time < from || (pid != 0 && (item.pid != pid || processStart != 0 && processStart != item.start))) continue;
-                        if(!OfKind(item,eventType))continue;
-                        if(!Matches(item,searchText))continue;
-                        int index = Bin(item.time,from,until);
-                        if (index < 0) continue;
-                        if (bins[index] == null || item.load >= bins[index].load) bins[index] = item;
-                        if(bin>=0 && (index<bin || index>endBin))continue;
-                        if (item.cpu > 0 && (leader == null || leader.cpu < item.cpu)) leader = item;
-                        recent.Enqueue(item);
-                        if (recent.Count > 1500) recent.Dequeue();
-                    }
+                    if(token!=version)return null;
+                    if(!OfKind(item,eventType) || !Matches(item,searchText))continue;
+                    int index=Bin(item.time,from,until);
+                    if(index<0)continue;
+                    if(bins[index]==null || item.load>=bins[index].load)bins[index]=item;
+                    if(bin>=0 && (index<bin || index>endBin))continue;
+                    if(item.cpu>0 && (leader==null || leader.cpu<item.cpu))leader=item;
+                    recent.Enqueue(item);
+                    if(recent.Count>1500)recent.Dequeue();
                 }
                 return new { recent, leader, bins };
             });
@@ -880,15 +933,19 @@ class Tool : MonitorWorkspace
     [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr query);
     [DllImport("pdh.dll")] static extern int PdhGetFormattedCounterValue(IntPtr counter, int flags, IntPtr type, out Counter value);
     [DllImport("pdh.dll")] static extern int PdhCloseQuery(IntPtr query);
-    void Metrics(double cpu, double seconds)
+    double[] Metrics(double cpu, double seconds,double gpu)
     {
         var memory = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
         bool known = GlobalMemoryStatusEx(ref memory);
         Counter value;
         string io = "—", network = "—";
+        double ioRate=-1,netRate=-1;
         if (disk != IntPtr.Zero && PdhCollectQueryData(query) == 0 &&
             PdhGetFormattedCounterValue(disk, 512, IntPtr.Zero, out value) == 0 && value.status <= 1)
-            io = (value.value / 1048576).ToString("F1")+" МБ/с";
+        {
+            ioRate=value.value / 1048576;
+            io=ioRate.ToString("F1")+" МБ/с";
+        }
         try
         {
             long delta = 0;
@@ -900,7 +957,11 @@ class Tool : MonitorWorkspace
                 if (bytes.TryGetValue(adapter.Id, out old)) delta += Math.Max(0, total - old);
                 bytes[adapter.Id] = total;
             }
-            if (initialized) network = (delta / seconds / 1048576).ToString("F1")+" МБ/с";
+            if (initialized && seconds<=12)
+            {
+                netRate=delta/seconds/1048576;
+                network=netRate.ToString("F1")+" МБ/с";
+            }
         }
         catch (NetworkInformationException) { network = "нет данных"; }
         catch (NotImplementedException) { network = "—"; }
@@ -910,6 +971,7 @@ class Tool : MonitorWorkspace
         chart.Enqueue(new PointF((float)cpu, memory.load));
         if (chart.Count > 120) chart.Dequeue();
         graph.Invalidate();
+        return new[]{initialized && seconds<=12?cpu:-1,known?(double)memory.load:-1,gpu,ioRate,netRate};
     }
     void Sample()
     {
@@ -947,14 +1009,24 @@ class Tool : MonitorWorkspace
                     try
                     {
                         if (p.Id == 0) continue;
-                        var item = new Entry { start = p.StartTime.ToFileTimeUtc(), name = ProcessTransitions.Clean(p.ProcessName),
-                            elapsed = p.TotalProcessorTime.TotalSeconds, ram = p.WorkingSet64 >> 20 };
+                        ProcessTotals counters;
+                        if(!ProcessTotals.Query(p.Id,out counters))continue;
+                        var item = new Entry { start=counters.Started, name=ProcessTransitions.Clean(p.ProcessName),
+                            elapsed=counters.Milliseconds/1000, ram=p.WorkingSet64 >> 20, counters=counters };
                         current[p.Id] = item;
                         Entry before;
                         if (beforeSample.TryGetValue(p.Id, out before) && before.start == item.start)
                         {
+                            if(seconds>12)continue;
+                            if(before.counters.HasIo && counters.HasIo)
+                            {
+                                double read=ProcessTotals.Rate(before.counters.Read,counters.Read,seconds);
+                                double write=ProcessTotals.Rate(before.counters.Write,counters.Write,seconds);
+                                if(read>=0 && write>=0)item.io=read+write;
+                            }
                             double usage = Math.Max(0, item.elapsed - before.elapsed) * 100 / seconds / Environment.ProcessorCount;
                             usage=Math.Min(100,usage);
+                            item.cpu=usage;
                             cpu += usage;
                             if(p.Id==detail && item.start==detailStart)detailUsage=usage;
                             if (usage > max) { winner = p.Id; max = usage; }
@@ -962,9 +1034,10 @@ class Tool : MonitorWorkspace
                         else if (ready)
                         {
                             add("Запуск", p.Id, item, 0);
-                            if (item.start >= last.ToFileTimeUtc())
+                            if (seconds<=12 && item.start >= last.ToFileTimeUtc())
                             {
                                 double usage = Math.Min(100,item.elapsed * 100 / seconds / Environment.ProcessorCount);
+                                item.cpu=usage;
                                 cpu += usage;
                                 if (usage > max) { winner = p.Id; max = usage; }
                             }
@@ -980,6 +1053,7 @@ class Tool : MonitorWorkspace
             if(detailUsage>=0 && detail!=winner)add("Срез",detail,current[detail],detailUsage);
         });
         if(epoch!=sampleVersion || closing || !recording || IsDisposed)return;
+        double gpuPeak=-1;
         if (gpuTask != null && (now - gpuStarted).TotalSeconds > 7)
             gpuText = "нет свежих данных";
         if (gpuTask != null && gpuTask.IsCompleted)
@@ -995,10 +1069,17 @@ class Tool : MonitorWorkspace
             }
             else if ((now - gpuStarted).TotalSeconds <= 7)
             {
+                foreach(var engine in engines)
+                {
+                    Entry running;
+                    if(current.TryGetValue(engine.Key,out running) && running.start<=gpuStarted.ToFileTimeUtc())
+                        running.gpu=engine.Value;
+                }
                 var leader = engines.Where(x => current.ContainsKey(x.Key) &&
                     current[x.Key].start <= gpuStarted.ToFileTimeUtc()).OrderByDescending(x => x.Value).FirstOrDefault();
                 if (leader.Key != 0)
                 {
+                    gpuPeak=leader.Value;
                     gpuText = leader.Value.ToString("F1") + "% · PID " + leader.Key;
                     if (leader.Value > 0)
                     {
@@ -1023,18 +1104,26 @@ class Tool : MonitorWorkspace
             }));
         records.AddRange(deviceEvents);
         deviceEvents.Clear();
-        Metrics(Math.Min(100, cpu), seconds);
+        double[] readings=Metrics(Math.Min(100, cpu),seconds,gpuPeak);
+        string frame=null;
+        if(now>=nextFrame)
+        {
+            frame=EncodeFrame(now,readings,current)+Environment.NewLine;
+            nextFrame=now.AddSeconds(5);
+        }
         previous = current;
         last = now;
         initialized = true;
-        if (records.Count == 0)
+        if (records.Count == 0 && frame==null)
         {
             if (selectedBin < 0 && Visible && !loading && now >= nextTrim) LoadHistory();
             return;
         }
-        string payload = String.Join(Environment.NewLine, records) + Environment.NewLine;
-        Trim(now, System.Text.Encoding.UTF8.GetByteCount(payload));
-        File.AppendAllText(Path.Combine(folder, now.ToString("yyyyMMddHH", inv) + ".tsv"), payload);
+        string payload=records.Count==0?"":String.Join(Environment.NewLine,records)+Environment.NewLine;
+        Trim(now, System.Text.Encoding.UTF8.GetByteCount(payload)+System.Text.Encoding.UTF8.GetByteCount(frame??""));
+        string prefix=Path.Combine(folder,now.ToString("yyyyMMddHH",inv));
+        if(payload.Length>0)AppendLog(prefix+".tsv",payload);
+        if(frame!=null)AppendLog(prefix+".perf",frame);
         NotifyProcesses(records);
         if (selectedBin >= 0) return;
         if (!Visible || loading) return;
@@ -1069,6 +1158,12 @@ class Tool : MonitorWorkspace
             foreach(var item in added.OrderBy(row=>row.time))log.Insert(item,1500);
         else Render(added.Concat(log.Snapshot()).OrderByDescending(row=>row.time).Take(1500));
         if(peak<=0)ShowPeak(null);
+    }
+    static void AppendLog(string path,string data)
+    {
+        if(File.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidDataException("Проверьте расположение журнала.");
+        File.AppendAllText(path,data);
     }
 }
 

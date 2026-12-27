@@ -41,6 +41,7 @@ enum Event {
     Stream(u64, Option<String>),
     Read(String, Arc<AtomicBool>, bool, Output),
     Install(String),
+    Installed(String),
     Progress(usize, usize, String),
 }
 struct State {
@@ -52,6 +53,8 @@ struct State {
     charge: Option<charge::Widget>,
     db: Store,
     workers: HashMap<String, Child>,
+    stopping: HashMap<String, std::thread::JoinHandle<()>>,
+    installing: HashSet<String>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     busy: HashMap<String, VecDeque<Request>>,
@@ -175,6 +178,29 @@ impl State {
     fn active(&self, id: &str) -> bool {
         installed(id) && self.db.enabled(id).unwrap_or(false)
     }
+    // Keep ownership until the module has saved its settings, released
+    // devices and unregistered hotkeys. Never wait for it in the UI thread.
+    fn reap_stops(&mut self, ui: &Hub) {
+        let finished: Vec<_> = self
+            .stopping
+            .iter()
+            .filter(|(_, job)| job.is_finished())
+            .map(|(key, _)| key.clone())
+            .collect();
+        if finished.is_empty() {
+            return;
+        }
+        for key in finished {
+            if self
+                .stopping
+                .remove(&key)
+                .is_some_and(|job| job.join().is_err())
+            {
+                ui.set_status(format!("Ошибка при выключении · {key}").into());
+            }
+        }
+        self.catalog(ui);
+    }
     fn catalog(&self, ui: &Hub) {
         let q = ui.get_query().to_lowercase();
         let mut n = 0;
@@ -196,6 +222,8 @@ impl State {
                 size: packages::size(m.0).into(),
                 active: on,
                 installed: installed(m.0),
+                stopping: self.stopping.contains_key(m.0),
+                installing: self.installing.contains(m.0),
                 ready: packages::expected(m.0).is_some(),
             })
         }
@@ -251,7 +279,8 @@ impl State {
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
-        self.save("auto", on as i32)
+        self.save("auto", on as i32)?;
+        self.refresh_routes()
     }
     fn request(&mut self, ui: &Hub, id: &str, mut r: Request) {
         if !self.active(id) {
@@ -278,8 +307,12 @@ impl State {
             ui.set_status(format!("Не удалось опросить устройства · {e}").into());
         }
     }
-    fn install(&self, ui: &Hub, key: &str) {
+    fn install(&mut self, ui: &Hub, key: &str) {
         if ui.get_downloading() {
+            return;
+        }
+        if self.stopping.contains_key(key) || (key == "all" && !self.stopping.is_empty()) {
+            ui.set_status("Дождитесь выключения модулей.".into());
             return;
         }
         let ids: Vec<_> = CATALOG
@@ -291,7 +324,13 @@ impl State {
             })
             .map(|m| (m.0, m.1))
             .collect();
+        if ids.is_empty() {
+            ui.set_status("Все модули установлены.".into());
+            return;
+        }
+        self.installing = ids.iter().map(|(id, _)| id.to_string()).collect();
         ui.set_downloading(true);
+        self.catalog(ui);
         ui.set_status("Установка отдельных пакетов с проверкой SHA-256…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -306,6 +345,9 @@ impl State {
                 }
                 if let Err(e) = packages::install_from_catalog(id) {
                     failed.push(format!("{id} · {e}"))
+                }
+                if tx.send(Event::Installed(id.into())).is_err() {
+                    return;
                 }
             }
             let msg = if failed.is_empty() {
@@ -429,6 +471,9 @@ impl State {
             }
             "backup-folder" => maintenance::folder(&backup::directory())?,
             "restore" => {
+                if ui.get_downloading() || !self.stopping.is_empty() {
+                    return Err("Дождитесь завершения работы с модулями.".into());
+                }
                 if !ui.get_confirm() {
                     ui.set_confirm(true);
                     ui.set_status("Текущие настройки будут заменены. После восстановления откройте sTools снова.".into());
@@ -537,6 +582,9 @@ impl State {
             }
             "install" => self.install(ui, key),
             "toggle" => {
+                if self.stopping.contains_key(key) || self.installing.contains(key) {
+                    return Err("Дождитесь завершения операции.".into());
+                }
                 if !installed(key) {
                     return Err("Пакет не установлен".into());
                 }
@@ -554,7 +602,10 @@ impl State {
                     }
                 } else {
                     if let Some(c) = self.workers.remove(key) {
-                        packages::stop(c)
+                        self.stopping.insert(
+                            key.to_owned(),
+                            std::thread::spawn(move || packages::stop(c)),
+                        );
                     }
                     if key == "audio" {
                         self.manual.clear();
@@ -617,7 +668,10 @@ impl State {
                 );
             }
             "remove" if !self.active(key) && available(key) => {
-                if self.busy.contains_key(key) || ui.get_downloading() {
+                if self.busy.contains_key(key)
+                    || self.stopping.contains_key(key)
+                    || ui.get_downloading()
+                {
                     return Err("Дождитесь окончания операции".into());
                 }
                 if key == "tasks" && packages::root().join("tasks-blocks.json").exists() {
@@ -658,6 +712,7 @@ impl State {
                 rows(ui, items, &self.db, &self.manual);
             }
             "limit" => {
+                let value = value.clamp(5, 100);
                 ui.set_ceiling(value);
                 self.save("limit", value)?;
                 if ui.get_guarded() {
@@ -668,6 +723,7 @@ impl State {
                         .and_then(|c| c.stdin.as_mut())
                         .ok_or("Автогромкость остановлена")?;
                     writeln!(stdin, "{value}").map_err(err)?;
+                    self.router.limit_changed = self.router.plan.virtual_devices;
                 }
             }
             "panel" => self.panel(ui)?,
@@ -802,6 +858,14 @@ impl State {
         Ok(())
     }
     fn tick(&mut self, ui: &Hub) {
+        self.reap_stops(ui);
+        // A drag can generate dozens of requests in a single frame. Send
+        // the latest shared ceiling once per UI tick without opening devices.
+        if std::mem::take(&mut self.router.limit_changed) {
+            if let Err(e) = self.refresh_routes() {
+                ui.set_status(e.into());
+            }
+        }
         if self.tick.is_multiple_of(10)
             && ui.get_page() == "settings"
             && ui.get_tab() == 0
@@ -877,7 +941,12 @@ impl State {
                         );
                     }
                 }
+                Event::Installed(id) => {
+                    self.installing.remove(&id);
+                    self.catalog(ui);
+                }
                 Event::Install(msg) => {
+                    self.installing.clear();
                     ui.set_downloading(false);
                     self.catalog(ui);
                     ui.set_status(msg.into());
@@ -1084,6 +1153,7 @@ impl State {
                 if id == "audio" {
                     ui.set_guarded(false);
                     let _ = self.save("auto", 0);
+                    self.router.limit_changed = true;
                 } else {
                     let _ = self.db.set(&id, false);
                 }
@@ -1199,6 +1269,8 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
         charge: None,
         db,
         workers: HashMap::new(),
+        stopping: HashMap::new(),
+        installing: HashSet::new(),
         tx,
         rx,
         busy: HashMap::new(),
@@ -1213,6 +1285,7 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
         serial: 0,
         last_profile: None,
     };
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_top_tabs(s.pref("top-tabs", 0) != 0);
     let previous_mode = std::fs::read_to_string(packages::root().join("Smooth/mode.txt"))
         .is_ok_and(|s| s.trim() == "full");
@@ -1222,19 +1295,17 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_sync(s.pref("sync", 0) != 0);
     ui.set_step(s.pref("step", 5));
     ui.set_dark(s.pref("dark", 0) != 0);
-    ui.set_ceiling(s.pref("limit", 50));
+    ui.set_ceiling(s.pref("limit", 50).clamp(5, 100));
     // Carry installed modules across the first full-bundle launch. Never run or
     // copy binaries from the older version. The original settings DB stays in place.
     let migration = concat!("migrated/", env!("CARGO_PKG_VERSION"));
     if cfg!(feature = "offline") && s.pref(migration, 0) == 0 && !platform::old_version() {
-        if let Some(previous) = ["v0.5.0", "v0.4.2", "v0.4.1", "v0.4.0", "v0.3.1", "v0.3.0"]
-            .map(|v| packages::root().join(v))
-            .into_iter()
-            .find(|p| p.is_dir())
+        if let Some((previous, version)) =
+            maintenance::previous_install(&packages::root(), env!("CARGO_PKG_VERSION"))?
         {
             // Earlier pets modules were a local sprite viewer. The original app
             // reads Codex events and requires a fresh, explicit activation.
-            if !previous.ends_with("v0.5.0") && previous.join("pets.exe").is_file() {
+            if version < [0, 5, 0] && previous.join("pets.exe").is_file() {
                 s.db.set("pets", false).map_err(err)?;
             }
             for m in CATALOG {
@@ -1310,6 +1381,11 @@ fn run_ui(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::scope(|scope| {
         for (_, c) in state.borrow_mut().workers.drain() {
             scope.spawn(move || packages::stop(c));
+        }
+        for (key, job) in state.borrow_mut().stopping.drain() {
+            if job.join().is_err() {
+                eprintln!("Ошибка при выключении {key}");
+            }
         }
     });
     saved?;

@@ -89,8 +89,12 @@ impl Equalizer {
                 *v *= self.attenuation;
             }
         }
+        // Retain floating-point headroom across cascaded playback EQs. A
+        // separate linked stereo limiter handles their sum at the sink.
         for v in &mut x {
-            *v = v.clamp(-1., 1.);
+            if !v.is_finite() {
+                *v = 0.;
+            }
         }
         x
     }
@@ -139,6 +143,12 @@ impl Processor {
         self.wet = wet;
     }
     pub fn process(&mut self, frames: &mut [[f32; 2]; BLOCK]) {
+        self.process_float(frames);
+        for sample in frames.iter_mut().flatten() {
+            *sample = sample.clamp(-1., 1.);
+        }
+    }
+    pub fn process_float(&mut self, frames: &mut [[f32; 2]; BLOCK]) {
         if self.noise.is_some() && self.wet == 0. {
             // Keep the dry channel time aligned without running the speech network.
             for (s, prev) in frames.iter_mut().zip(self.delayed.iter_mut()) {

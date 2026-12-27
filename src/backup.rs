@@ -1,5 +1,6 @@
 //! Versioned, authenticated settings snapshots. The archive never supplies SQL,
 //! filesystem paths, executables, model data, logs, or permissions.
+mod presets;
 use super::packages;
 use aes_gcm::{
     aead::{Aead, Payload},
@@ -23,13 +24,16 @@ const MAGIC: &[u8] = b"sTools-settings-1\0";
 const LIMIT: usize = 2 * 1024 * 1024;
 fn file_limit(file: &str) -> usize {
     // The local background library may contain up to 100 long paths.
-    if file == "camera.json" {
-        262144
-    } else {
-        65536
+    match file {
+        presets::CAMERA => 2 * 1024 * 1024,
+        presets::COOLING => 1024 * 1024,
+        "camera.json" => 262144,
+        _ => 65536,
     }
 }
-const FILES: [&str; 8] = [
+const FILES: [&str; 10] = [
+    presets::CAMERA,
+    presets::COOLING,
     "camera.json",
     "studio.json",
     "clicker-settings.json",
@@ -410,6 +414,15 @@ fn screen_key(key: &str) -> bool {
     key.strip_prefix(r"\\.\DISPLAY")
         .is_some_and(|x| (1..=5).contains(&x.len()) && x.bytes().all(|c| c.is_ascii_digit()))
 }
+fn check_cooling(values: &Fields) -> Res<()> {
+    require(
+        ["Low", "Middle", "High", "Delay", "Hysteresis"]
+            .iter()
+            .all(|k| values.contains_key(*k))
+            && values["Low"].as_i64() <= values["Middle"].as_i64()
+            && values["Middle"].as_i64() <= values["High"].as_i64(),
+    )
+}
 fn fields(file: &str, data: &[u8]) -> Res<Fields> {
     if data.is_empty() {
         return Ok(Fields::new());
@@ -428,6 +441,9 @@ fn fields(file: &str, data: &[u8]) -> Res<Fields> {
     Ok(serde_json::from_str(text)?)
 }
 fn combine(file: &str, old: &[u8], updates: &Fields) -> Res<Vec<u8>> {
+    if matches!(file, presets::CAMERA | presets::COOLING) {
+        return presets::merge(file, old, updates);
+    }
     if file == "desktop.txt" {
         let mut lines: Vec<_> = std::str::from_utf8(old)?.lines().collect();
         if lines.len() < 3 {
@@ -510,7 +526,15 @@ impl Snapshot {
             if !path.try_exists()? {
                 continue;
             }
-            let mut map = fields(file, &read(&path, file_limit(file))?)?;
+            let data = read(&path, file_limit(file))?;
+            if matches!(file, presets::CAMERA | presets::COOLING) {
+                let map = presets::capture(file, &data)?;
+                if !map.is_empty() {
+                    s.files.insert(file.into(), map);
+                }
+                continue;
+            }
+            let mut map = fields(file, &data)?;
             if file == "cooling-settings.json" && map.get("Curve").is_some_and(Value::is_null) {
                 map.remove("Curve");
             }
@@ -585,6 +609,10 @@ impl Snapshot {
             )?;
         }
         for (file, values) in &self.files {
+            if matches!(file.as_str(), presets::CAMERA | presets::COOLING) {
+                presets::validate(file, values)?;
+                continue;
+            }
             require(
                 FILES.contains(&file.as_str())
                     && !values.is_empty()
@@ -601,13 +629,7 @@ impl Snapshot {
                     }),
             )?;
             if file == "cooling-settings.json" {
-                require(
-                    ["Low", "Middle", "High", "Delay", "Hysteresis"]
-                        .iter()
-                        .all(|k| values.contains_key(*k))
-                        && values["Low"].as_i64() <= values["Middle"].as_i64()
-                        && values["Middle"].as_i64() <= values["High"].as_i64(),
-                )?;
+                check_cooling(values)?;
             }
             if file == "desktop.txt" {
                 require(values.len() == 2)?
@@ -907,6 +929,55 @@ mod tests {
         ] {
             assert!(!valid_field("camera.json", k, &Value::from(v)));
         }
+        Ok(())
+    }
+    #[test]
+    fn portable_presets_merge_without_capture_grants_or_device_paths() -> Res<()> {
+        let dir = setup()?;
+        let root = &dir.0;
+        let camera = root.join(presets::CAMERA);
+        let cooling = root.join(presets::COOLING);
+        fs::write(&camera,br#"[{"Name":"Studio","Values":{"NvidiaSharp":77,"Mode":3,"Photos":["private.jpg"],"Controls":{"private":{"Value":1}},"Clap":true,"KeepTray":true,"ShareStudio":true}},{"Name":"4K","Values":{"TargetHeight":2160,"PortraitControls":null,"CameraEffects":8589934592}}]"#)?;
+        fs::write(&cooling,br#"{"Quiet":{"Low":25,"Middle":50,"High":100,"Delay":3,"Hysteresis":4,"Sensors":["private"],"Curve":[40,25,80,100]}}"#)?;
+        let snapshot = Snapshot::capture(root, &open(root)?)?;
+        let raw = serde_json::to_string(&snapshot)?;
+        for secret in [
+            "private",
+            "Photos",
+            "Clap",
+            "KeepTray",
+            "ShareStudio",
+            "Sensors",
+        ] {
+            assert!(!raw.contains(secret));
+        }
+        let key = save(root)?;
+        fs::write(&camera,br#"[{"Name":"studio","Values":{"NvidiaSharp":10,"Device":"this-pc"}},{"Name":"local","Values":{"Blur":45}}]"#)?;
+        fs::write(&cooling, br#"{"QUIET":{"Sensors":["local"]}}"#)?;
+        load(root, &key)?;
+        let views: Value = serde_json::from_slice(&fs::read(camera)?)?;
+        let curves: Value = serde_json::from_slice(&fs::read(cooling)?)?;
+        assert_eq!(views[0]["Values"]["Mode"], 2);
+        assert_eq!(views[0]["Values"]["NvidiaSharp"], 77);
+        assert_eq!(views[0]["Values"]["Device"], "this-pc");
+        assert_eq!(views[1]["Name"], "local");
+        assert_eq!(views[2]["Values"]["CameraEffects"], 8589934592_i64);
+        assert_eq!(curves["QUIET"]["Curve"][3], 100);
+        assert_eq!(curves["QUIET"]["Sensors"][0], "local");
+        for (file, entry) in [
+            (presets::CAMERA, serde_json::json!({"KeepTray":true})),
+            (presets::CAMERA, serde_json::json!({"Mode":3})),
+            (presets::CAMERA, serde_json::json!({"Photos":["path"]})),
+            (presets::CAMERA, serde_json::json!({"NvidiaSharp":101})),
+            (
+                presets::COOLING,
+                serde_json::json!({"Low":80,"Middle":35,"High":90,"Delay":0,"Hysteresis":0}),
+            ),
+        ] {
+            assert!(presets::validate(file, &Fields::from([("A".into(), entry)])).is_err());
+        }
+        let duplicate = serde_json::json!({"A":{"Blur":40},"a":{"Blur":60}});
+        assert!(presets::validate(presets::CAMERA, &serde_json::from_value(duplicate)?).is_err());
         Ok(())
     }
     #[test]

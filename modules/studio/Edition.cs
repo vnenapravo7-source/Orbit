@@ -24,7 +24,7 @@ sealed class Edition
     {
         public int X=0,Y=0,Zoom=100;
     }
-    public enum Tool { Zoom, Text, Arrow, Box, Mask, Pixelate }
+    public enum Tool { Zoom, Text, Arrow, Box, Mask, Pixelate, Caption }
     public sealed class Annotation : Span
     {
         public Tool Kind=Tool.Text;
@@ -34,12 +34,16 @@ sealed class Edition
     public int First,Last,Zoom=130,Cursor=1,Background=0,Padding,Radius=0,Gain=100;
     public bool Fade=false;
     public int Aspect=0,Resolution=0,CropX=50,CropY=50,Quality=1;
+    public int Shadow=20,Opacity=100,CaptionSize=100,GifSize=1,GifRate=1;
+    public bool Loop=true;
+    public string Picture=null;
     public bool Crop=false;
     public int PointerSize=100,Smoothing=0,Bounce=0,ClickStyle=0,PointerColour=0,ClickTime=420;
     public bool KeepSize=true;
     public bool Camera=true,MirrorCamera=false,FollowZoom=false;
     public int CameraX=100,CameraY=100,CameraSize=20,CameraShape=1,CameraMargin=2;
     public int SystemGain=100;
+    public List<Span> Parts=new List<Span>();
     public List<Rate> Speeds=new List<Rate>();
     public List<Span> Cuts=new List<Span>();
     public List<Focus> Points=new List<Focus>();
@@ -60,6 +64,10 @@ sealed class Edition
     }
     public void Validate(Project doc)
     {
+        Guid picture;
+        Check(String.IsNullOrEmpty(Picture) || Guid.TryParseExact(Picture,"N",out picture));
+        Check(Shadow>=0 && Shadow<=100 && Opacity>=0 && Opacity<=100 && CaptionSize>=60 && CaptionSize<=180 &&
+              GifSize>=0 && GifSize<=4 && GifRate>=0 && GifRate<=4);
         Check(First>=0 && Last<=doc.Duration && First<Last && Zoom>=100 && Zoom<=400 && Cursor>=0 && Cursor<=3 &&
             Background>=0 && Background<Start.Length && Padding>=0 && Padding<=20 && Radius>=0 && Radius<=20 &&
             Aspect>=0 && Aspect<=4 && Resolution>=0 && Resolution<=4 && CropX>=0 && CropX<=100 &&
@@ -70,10 +78,19 @@ sealed class Edition
             CameraSize>=8 && CameraSize<=60 && CameraShape>=0 && CameraShape<=2 &&
             CameraMargin>=0 && CameraMargin<=12 &&
             Gain>=0 && Gain<=200 && SystemGain>=0 && SystemGain<=200 &&
-            Speeds!=null && Speeds.Count<=300 && Cuts!=null && Points!=null && Layers!=null &&
-            Cuts.Count<=300 && Points.Count<=300 && Layers.Count<=300);
-        foreach(var item in Cuts.Cast<Span>().Concat(Points).Concat(Layers).Concat(Speeds))
+            Parts!=null && Parts.Count<=300 && Speeds!=null && Speeds.Count<=300 && Cuts!=null && Points!=null && Layers!=null &&
+            Cuts.Count<=300 && Points.Count<=300 && Layers.Count<=1200);
+        foreach(var item in Cuts.Cast<Span>().Concat(Points).Concat(Layers).Concat(Speeds).Concat(Parts))
             Check(item!=null && item.First>=0 && item.Last<=doc.Duration && item.First<item.Last);
+        // A reordering is a partition of the source. It cannot duplicate a
+        // span, invent missing source time or unhide a cut.
+        int stop=0;
+        foreach(var part in Parts.OrderBy(p=>p.First))
+        {
+            Check(part.First==stop);
+            stop=part.Last;
+        }
+        Check(Parts.Count==0 || stop==doc.Duration);
         int end=0;
         foreach(var rate in Speeds.OrderBy(v=>v.First))
         {
@@ -84,7 +101,7 @@ sealed class Edition
             Check(point.Zoom>=100 && point.Zoom<=400 && point.X>=0 && point.X<doc.Width &&
                   point.Y>=0 && point.Y<doc.Height);
         foreach (var layer in Layers)
-            Check(layer.Kind>=Tool.Text && layer.Kind<=Tool.Pixelate && layer.Colour>=0 && layer.Colour<Colours.Length &&
+            Check(layer.Kind>=Tool.Text && layer.Kind<=Tool.Caption && layer.Colour>=0 && layer.Colour<Colours.Length &&
                   layer.X>=0 && layer.X<doc.Width && layer.X2>=0 && layer.X2<doc.Width &&
                   layer.Y>=0 && layer.Y<doc.Height && layer.Y2>=0 && layer.Y2<doc.Height &&
                   (layer.Text==null || layer.Text.Length<=250));
@@ -101,7 +118,7 @@ sealed class Edition
     {
         string path=doc.Name+".json";
         if (!File.Exists(path)) return Original(doc);
-        Check(new FileInfo(path).Length<=1048576);
+        Check(new FileInfo(path).Length<=4194304);
         return Restore(File.ReadAllText(path),doc);
     }
     public void Save(Project doc)
@@ -130,8 +147,16 @@ sealed class Edition
         var frames=new List<int>(Last-First);
         var cuts=Cuts.OrderBy(c=>c.First).ToArray();
         var speed=Speeds.OrderBy(s=>s.First).ToArray();
-        int at=First*100,cut=0,rate=0;
-        while(at<Last*100)
+        if(Parts.Count==0)AppendFrames(First,Last,cuts,speed,frames);
+        else foreach(var part in Parts)
+            AppendFrames(Math.Max(First,part.First),Math.Min(Last,part.Last),cuts,speed,frames);
+        if(frames.Count==0)throw new InvalidDataException("За пределами вырезанных участков нет кадров.");
+        return frames.ToArray();
+    }
+    static void AppendFrames(int start,int end,Span[] cuts,Rate[] speed,List<int> frames)
+    {
+        int at=start*100,cut=0,rate=0;
+        while(at<end*100)
         {
             while(cut<cuts.Length && cuts[cut].Last*100<=at)cut++;
             if(cut<cuts.Length && cuts[cut].First*100<=at)
@@ -149,8 +174,26 @@ sealed class Edition
             }
             at=cut<cuts.Length?Math.Min(next,cuts[cut].First*100):next;
         }
-        if(frames.Count==0)throw new InvalidDataException("За пределами вырезанных участков нет кадров.");
-        return frames.ToArray();
+    }
+    internal int Split(int index,int length)
+    {
+        if(index<=0 || index>=length || Parts.Exists(x=>x.First==index))
+            throw new InvalidOperationException("Поставьте курсор внутри фрагмента.");
+        if(Parts.Count>=300)throw new InvalidOperationException("В проекте уже 300 фрагментов.");
+        if(Parts.Count==0)Parts.Add(new Span{First=0,Last=length});
+        int i=Parts.FindIndex(x=>x.Includes(index));
+        if(i<0)throw new InvalidDataException("Кадр отсутствует.");
+        var old=Parts[i];
+        Parts.Insert(i+1,new Span{First=index,Last=old.Last});
+        old.Last=index;
+        return i+1;
+    }
+    internal void MovePart(int current,int next)
+    {
+        if(current<0 || next<0 || current>=Parts.Count || next>=Parts.Count)throw new ArgumentOutOfRangeException();
+        var part=Parts[current];
+        Parts.RemoveAt(current);
+        Parts.Insert(next,part);
     }
     internal void Retime(int start,int end,int percent)
     {
@@ -317,7 +360,7 @@ sealed class Edition
                 var at=ProjectPoint(point,crop,dest);
                 double progress=delta*1000/ClickTime;
                 int pulse=(int)(radius*(1+1.6*Ease(progress)));
-                int opacity=(int)(225*(1-progress));
+                int opacity=(int)(225*(1-progress)*Opacity*.01);
                 using(var pen=new Pen(Color.FromArgb(opacity,color),Math.Max(2,radius/7)))
                 {
                     if(style==4)
@@ -352,7 +395,7 @@ sealed class Edition
         var target=ProjectPoint(local,crop,dest);
         int x=target.X,y=target.Y,r=radius;
         if (Cursor==1 || Cursor==3)
-            using(var fill=new SolidBrush(Color.FromArgb(122,color)))g.FillEllipse(fill,x-r,y-r,2*r,2*r);
+            using(var fill=new SolidBrush(Color.FromArgb(122*Opacity/100,color)))g.FillEllipse(fill,x-r,y-r,2*r,2*r);
         if(Cursor==1)
         {
             int dot=Math.Max(2,r/3);
@@ -422,21 +465,67 @@ sealed class Edition
             }
         }
     }
+    void DrawCaption(Graphics g,Size canvas,int index,int fps)
+    {
+        var cue=Layers.LastOrDefault(x=>x.Kind==Tool.Caption && x.Includes(index));
+        if(cue==null || String.IsNullOrWhiteSpace(cue.Text))return;
+        int edge=Math.Min(canvas.Width,canvas.Height);
+        int pad=Math.Max(2,edge/65);
+        int width=Math.Max(1,canvas.Width-6*pad);
+        int height=Math.Max(1,canvas.Height/2);
+        int fade=Math.Max(1,Math.Min(fps/7,(cue.Last-cue.First)/4));
+        float progress=(float)Ease(Math.Min(index-cue.First+1,cue.Last-index)/(double)fade);
+        int alpha=(int)(255*progress);
+        float size=Math.Max(8,edge*CaptionSize/2550f);
+        using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
+        {
+            for(;;)
+            using(var font=new Font("Segoe UI",size,FontStyle.Bold,GraphicsUnit.Pixel))
+            {
+                var span=g.MeasureString(cue.Text,font,width,format);
+                if(span.Height>height && size>8){size=Math.Max(8,size*.85f);continue;}
+                int w=Math.Min(width,(int)Math.Ceiling(span.Width))+2*pad,h=Math.Min(height,(int)Math.Ceiling(span.Height))+pad;
+                var area=new Rectangle((canvas.Width-w)/2,canvas.Height-3*pad-h,w,h);
+                using(var shape=Rounded(area,pad))
+                using(var fill=new SolidBrush(Color.FromArgb(alpha*3/4,cue.Colour==4?Color.White:Color.Black)))
+                using(var ink=new SolidBrush(Color.FromArgb(alpha,Colours[cue.Colour])))
+                {
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    g.FillPath(fill,shape);
+                    g.DrawString(cue.Text,font,ink,area,format);
+                }
+                break;
+            }
+        }
+    }
     public bool Direct { get { return Aspect==0 && Resolution==0 && Zoom==100 && Cursor==0 && Padding==0 && Radius==0 &&
                                       Points.Count==0 && Layers.Count==0; } }
-    public Bitmap Render(Project doc,Bitmap source,int index)
+    public Bitmap Render(Project doc,Bitmap source,int index,Size preview=default(Size))
     {
-        foreach(var layer in Layers)
-            if(layer.Includes(index) && layer.Kind==Tool.Pixelate) Pixelate(source,Bounds(layer));
-        using(var g=Graphics.FromImage(source))
+        if(Layers.Exists(layer=>layer.Kind!=Tool.Caption && layer.Includes(index)))
         {
-            g.SmoothingMode=SmoothingMode.AntiAlias;
             foreach(var layer in Layers)
-                if(layer.Includes(index)) Draw(g,layer,doc.Width);
+                if(layer.Includes(index) && layer.Kind==Tool.Pixelate)Pixelate(source,Bounds(layer));
+            using(var g=Graphics.FromImage(source))
+            {
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                foreach(var layer in Layers)
+                    if(layer.Includes(index) && layer.Kind!=Tool.Caption)Draw(g,layer,doc.Width);
+            }
         }
         Rectangle crop,dest;
         View(doc,index,out crop,out dest);
         var output=Canvas(doc);
+        // The source crop is determined at export resolution. Reduce only
+        // the display canvas to avoid allocating and scaling a 4K bitmap on
+        // every preview tick. Small panes must not change annotation anchors.
+        if(preview.Width>0 && preview.Height>0 && preview.Width<=output.Width && preview.Height<=output.Height)
+        {
+            double x=preview.Width/(double)output.Width,y=preview.Height/(double)output.Height;
+            dest=new Rectangle((int)Math.Round(dest.X*x),(int)Math.Round(dest.Y*y),
+                Math.Max(1,(int)Math.Round(dest.Width*x)),Math.Max(1,(int)Math.Round(dest.Height*y)));
+            output=preview;
+        }
         var result=new Bitmap(output.Width,output.Height,PixelFormat.Format32bppArgb);
         try
         {
@@ -447,12 +536,13 @@ sealed class Edition
                     using(var fill=new LinearGradientBrush(new Rectangle(Point.Empty,result.Size),Start[Background],
                                                            End[Background],42f))
                         g.FillRectangle(fill,0,0,result.Width,result.Height);
+                    if(!String.IsNullOrEmpty(Picture))doc.DrawBackdrop(g,output,Picture);
                     using(var clip=Rounded(dest,Math.Min(dest.Width,dest.Height)*Radius/100))
                     {
-                        if (Padding>0)
+                        if (Padding>0 && Shadow>0)
                         {
                             g.TranslateTransform(0,Math.Max(2,Math.Min(dest.Width,dest.Height)/100));
-                            using(var shadow=new SolidBrush(Color.FromArgb(51,0,0,0))) g.FillPath(shadow,clip);
+                            using(var shadow=new SolidBrush(Color.FromArgb(255*Shadow/100,0,0,0))) g.FillPath(shadow,clip);
                             g.ResetTransform();
                         }
                         g.SetClip(clip);
@@ -485,6 +575,7 @@ sealed class Edition
                 }
                 g.ResetClip();
                 DrawCamera(g,doc,index,result.Size,doc.Width/(double)Math.Max(1,crop.Width));
+                DrawCaption(g,result.Size,index,doc.Fps);
             }
             return result;
         }
@@ -553,7 +644,9 @@ sealed class EditedPcm : IDisposable
     public EditedPcm(Stream input,int frameRate,int outputFrames,int level,bool ramp)
         :this(frameRate,outputFrames,ramp)
     {
-        tracks.Add(new Track(input,fps,level));
+        if(input==null)throw new ArgumentNullException("input");
+        try{tracks.Add(new Track(input,fps,level));}
+        catch{input.Dispose();throw;}
     }
     internal static string SystemPath(string path) {return Path.ChangeExtension(path,".system.wav");}
     internal static bool Available(Project doc,Edition plan)
@@ -578,7 +671,8 @@ sealed class EditedPcm : IDisposable
             if(plan.Speeds.Count>0)
             {
                 pcm.units=plan.Units(doc);
-                pcm.boundaries=plan.Cuts.Select(s=>s.First*100).Concat(new[]{plan.Last*100}).OrderBy(v=>v).ToArray();
+                pcm.boundaries=plan.Cuts.Select(s=>s.First*100).Concat(plan.Parts.Select(p=>p.Last*100))
+                    .Concat(new[]{plan.Last*100}).OrderBy(v=>v).ToArray();
             }
             return pcm;
         }
@@ -595,7 +689,8 @@ sealed class EditedPcm : IDisposable
             int i=Array.BinarySearch(boundaries,(int)from+1);
             if(i<0)i=~i;
             to=boundaries[i];
-            if(outputFrame+1<units.Length)to=Math.Min(to,units[outputFrame+1]);
+            if(outputFrame+1<units.Length && units[outputFrame+1]>from)
+                to=Math.Min(to,units[outputFrame+1]);
         }
         long first=from*Movie.AudioRate/(100*fps);
         int requested=(int)(to*Movie.AudioRate/(100*fps)-first);

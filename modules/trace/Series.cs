@@ -7,18 +7,33 @@ using System.Text;
 using System.Web.Script.Serialization;
 using ObjectMap=System.Collections.Generic.Dictionary<string,object>;
 
-sealed class TraceSeries
+sealed partial class TraceSeries
 {
     internal sealed class Event
     {
         internal long Row;
         internal double Ms,Confidence;
         internal string Category,Title,Details;
+        internal Recording.Frame Sample;
         internal Recording.Frame[] Frames;
         public override string ToString() { return (Category??"")+"   "+Title+"   "+Ms.ToString("F2")+" мс"; }
     }
+    internal sealed class Reason
+    {
+        internal string Hypothesis,Module;
+        internal double TimeMs,Share,Confidence;
+        internal long Count;
+    }
     internal string Name;
-    internal bool IsBundle;
+    internal bool IsBundle,HasSummary;
+    internal PacingProfile Profile;
+    internal double AppliedThreshold;
+    internal HashSet<long> Marked=new HashSet<long>();
+    internal bool NativeCsv { get { return !IsBundle && Frames.Length>0 && Frames[0].Pacing; } }
+    internal string Source { get { return IsBundle?"Stuttometer":NativeCsv?"Stuttometer CSV":"PresentMon"; } }
+    internal double TotalStall,TrendSeconds;
+    internal long AudioGlitches,Judder,Pauses,Excluded,Stutters;
+    internal Reason[] Reasons=new Reason[0];
     internal double Average,Low,Low01,Median,P99,Worst,Limit;
     internal long Count,SpikeCount;
     internal Recording.Frame[] Frames=new Recording.Frame[0];
@@ -31,6 +46,7 @@ sealed class TraceSeries
     internal static TraceSeries Csv(string name,Recording.Frame[] frames,double threshold)
     {
         var series=new TraceSeries{Name=name,Frames=frames,Count=frames.Length};
+        series.Profile=new PacingProfile { Mode=series.NativeCsv?PacingProfile.Rule.Original:PacingProfile.Rule.Median };
         if(frames.Length==0)return series;
         var sorted=frames.Select(f=>f.Ms).ToArray();
         Array.Sort(sorted);
@@ -51,32 +67,34 @@ sealed class TraceSeries
     internal void Apply(double threshold)
     {
         if(IsBundle)return;
-        Limit=Math.Max(threshold,Median*2);
-        var spikes=Frames.Where(f=>f.Ms>Limit).OrderByDescending(f=>f.Ms).ToArray();
-        SpikeCount=spikes.Length;
-        Incidents=spikes.Take(1500).Select(f=>new Event {
-            Row=f.Row, Ms=f.Ms, Category="Строка "+f.Row,
-            Title="Медиана × "+(f.Ms/Median).ToString("F1")
-        }).ToArray();
+        Profile.Analyze(this,threshold);
     }
     internal string Description(Event item)
     {
         if(IsBundle)return item.Details;
-        return Name+"\r\nСтрока "+item.Row+"    ·    "+item.Ms.ToString("F2")+" мс    ·    "+(1000/item.Ms).ToString("F1")+" FPS\r\n"+
-            "Медиана "+Median.ToString("F2")+" мс    ·    порог "+Limit.ToString("F2")+" мс\r\n\r\n"+
-            "В CSV есть время кадра. Для поиска причины запишите сеанс в Stuttometer с трассировкой ETW.";
+        var sample=item.Sample;
+        string position=sample!=null && sample.Pacing ? "Относительно триггера  "+sample.Offset.ToString("+0.00;-0.00;0")+" мс   "+sample.Marks+"\r\n" : "";
+        return Name+"\r\n"+item.Category+"    ·    "+item.Ms.ToString("F2")+" мс    ·    "+(1000/item.Ms).ToString("F1")+" FPS\r\n"+
+            position+"Медиана "+Median.ToString("F2")+" мс    ·    "+Profile.Title+
+            (Limit>0?"   "+Limit.ToString("F2")+" мс":"")+"\r\n\r\n"+
+            "В CSV есть время кадра. Для проверки причин откройте отчёт ETW из Stuttometer.";
     }
     internal string Report(bool anonymous)
     {
         var serializer=new JavaScriptSerializer {MaxJsonLength=16*1024*1024};
         return serializer.Serialize(new {
-            source=IsBundle?"Stuttometer":"PresentMon", application=anonymous?"process":Name,
+            source=Source, application=anonymous?"process":Name,
             frameCount=Count, averageFps=Available(Average), low1Percent=Available(Low), low01Percent=Available(Low01),
             medianMs=Available(Median), p99Ms=Available(P99), maxFrameMs=Available(Worst),
             thresholdMs=Available(Limit), eventCount=SpikeCount,
+            netStallMs=HasSummary?(double?)TotalStall:null,judderEpisodes=Judder,
+            droppedPauseFrames=Pauses,unfocusedFrames=Excluded,audioGlitches=AudioGlitches,
+            periodSeconds=Available(TrendSeconds),detection=Profile==null?"ETW":Profile.Mode.ToString(),
+            causes=Reasons.Select(r=>new { hypothesis=anonymous?null:r.Hypothesis,driver=anonymous?null:r.Module,
+                count=r.Count,totalStallMs=r.TimeMs,sharePercent=r.Share,confidencePercent=r.Confidence }).ToArray(),
             events=Incidents.Select(e=>new { row=e.Row,ms=e.Ms,kind=anonymous?null:e.Category,
                 hypothesis=anonymous?null:e.Title,confidence=Available(e.Confidence) }).ToArray(),
-            frames=Frames.Select(f=>new {row=f.Row,ms=f.Ms,spike=IsBundle || f.Ms>Limit}).ToArray()
+            frames=Frames.Select(f=>new {row=f.Row,ms=f.Ms,spike=IsBundle || Marked.Contains(f.Row)}).ToArray()
         });
     }
     static double? Available(double value) { return value>0?(double?)value:null; }
@@ -135,12 +153,26 @@ static class StutterBundle
         state.HasSummary=true;
         Name(state,summary);
         var data=state.Series;
+        data.HasSummary=true;
         data.Count=(long)Number(summary,"total_frames");
         data.Average=Number(frames,"avg_fps");
         data.Low=Number(frames,"low_1pct_fps");
         data.Low01=Number(frames,"low_01pct_fps");
         data.P99=Number(frames,"p99_frametime_ms");
         data.Worst=Number(frames,"max_frametime_ms");
+        data.TotalStall=Number(summary,"net_stall_ms");
+        data.Judder=(long)Number(summary,"judder_episodes");
+        data.Stutters=(long)Number(summary,"stutters_detected");
+        data.AudioGlitches=(long)Number(summary,"audio_glitches_detected");
+        data.Pauses=(long)Number(summary,"dropped_pause_frames");
+        data.Excluded=(long)Number(summary,"unfocused_frames_excluded");
+        var trend=Child(summary,"periodic_trend");
+        if(Object.Equals(Value(trend,"detected"),true))data.TrendSeconds=Number(trend,"interval_sec");
+        data.Reasons=List(summary,"culprits").Take(32).Select(item=>new TraceSeries.Reason {
+            Hypothesis=Text(item,"hypothesis","Без названия"),Module=Text(item,"top_driver"),
+            TimeMs=Number(item,"total_stall_ms"),Count=(long)Number(item,"count"),
+            Share=Math.Min(100,Number(item,"stall_pct")),Confidence=Math.Min(100,Number(item,"avg_confidence_pct"))
+        }).OrderByDescending(r=>r.TimeMs).ToArray();
     }
     static void Report(State state,ObjectMap report)
     {
@@ -170,7 +202,9 @@ static class StutterBundle
         entry.Details=detail.ToString();
         int remaining=MaxFrames-state.Frames;
         entry.Frames=List(report,"frame_timeline").Take(Math.Min(remaining,2048)).Select(f=>new Recording.Frame {
-            Row=(long)Number(f,"frame_index"), Ms=Number(f,"duration_ms"), Name=state.Series.Name
+            Row=(long)Number(f,"frame_index"), Index=(long)Number(f,"frame_index"), Ms=Number(f,"duration_ms"),
+            Name=state.Series.Name,Pacing=true,Trigger=Object.Equals(Value(f,"is_trigger_frame"),true),
+            Stall=Object.Equals(Value(f,"is_pacing_stall"),true),Spike=Object.Equals(Value(f,"is_relative_spike"),true)
         }).Where(f=>f.Ms>0 && f.Ms<60000).ToArray();
         state.Frames+=entry.Frames.Length;
         state.Entries.Add(entry);

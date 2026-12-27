@@ -9,15 +9,20 @@ using System.Runtime.InteropServices;
 sealed class StudioTimeline : Control
 {
     readonly Bitmap[] pictures=new Bitmap[14];
-    int first,last,position,total,drag=-1;
+    int first,last,position,total,drag=-1,selected;
+    int origin,a,b;
+    int[] clicks=new int[0];
+    byte[] mic,system;
     Edition plan;
-    public Action<int> Seek;
+    Edition.Span moving;
+    public Action<int> Seek,FocusAt;
     public Action<int,int> Trim;
+    public Action<Edition.Span,int,int> Edit;
 
     internal StudioTimeline()
     {
         Dock=DockStyle.Bottom;
-        Height=105;
+        Height=148;
         TabStop=true;
         DoubleBuffered=true;
         ResizeRedraw=true;
@@ -26,67 +31,172 @@ sealed class StudioTimeline : Control
         Cursor=Cursors.Hand;
     }
     public int Tiles { get {return pictures.Length;} }
+    internal void Initialise(Project doc)
+    {
+        clicks=doc.Clicks();
+    }
+    // A compact overview. Read at most 2 MiB per track, even for long
+    // sessions, using the same sample rate and time origin as the mixer.
+    internal static byte[] Wave(string path,Project doc,Func<bool> cancel)
+    {
+        using(var file=File.OpenRead(path))
+        {
+            long length=Movie.SeekPcm(file,0),offset=file.Position;
+            long total=doc.Duration*(long)Movie.AudioRate/doc.Fps;
+            var peaks=new byte[1024];
+            var data=new byte[2048];
+            for(int i=0;i<peaks.Length && !cancel();i++)
+            {
+                long start=total*i/peaks.Length;
+                long end=total*(i+1)/peaks.Length;
+                file.Position=offset+2*start;
+                if(file.Position>=length)break;
+                int n=(int)Math.Min(Math.Min(length-file.Position,data.Length),2*(end-start));
+                int count=file.Read(data,0,n),peak=0;
+                for(int k=0;k<count-1;k+=2)
+                    peak=Math.Max(peak,Math.Abs((int)(short)(data[k]+(data[k+1]<<8))));
+                peaks[i]=(byte)Math.Min(255,(int)Math.Sqrt(peak*2));
+            }
+            return peaks;
+        }
+    }
+    internal void SetAudio(byte[] speech,byte[] desktop)
+    {
+        mic=speech;system=desktop;Invalidate();
+    }
     public void SetThumbnail(int i,Bitmap value)
     {
-        if(pictures[i]!=null) pictures[i].Dispose();
+        if(pictures[i]!=null)pictures[i].Dispose();
         pictures[i]=value;Invalidate();
     }
-    public void SetPlan(Edition edit,int frames)
+    public void SetPlan(Edition edit,int frames,int begin,int end,int highlight)
     {
         plan=edit;total=frames;
-        first=plan.First;last=plan.Last;
+        first=begin;last=end;selected=highlight;
         Invalidate();
     }
     public void SetPosition(int index)
     {
+        int before=At(position);
         position=index;
         AccessibleDescription="Кадр "+(index+1)+" из "+total;
-        Invalidate();
+        int now=At(position);
+        if(drag>0)Invalidate();
+        else Invalidate(new Rectangle(Math.Min(before,now)-Edge,0,Math.Abs(before-now)+Edge*2+2,Height));
     }
-    int Edge { get { return Math.Max(12,Height/8); } }
+    int Edge {get{return Math.Max(10,Height/13);}}
+    int LabelWidth {get{return Math.Max(55,Math.Min(Width/5,Height*3/5));}}
+    int Row {get{return Math.Max(12,Height/7);}}
+    int Start {get{return Row*3+2;}}
+    int StripBottom {get{return Height-4-(mic!=null || system!=null?(mic!=null && system!=null?2:1)*Row:0);}}
+    int Pixels {get{return Math.Max(1,Width-LabelWidth-Edge);}}
     int At(int frame)
     {
-        return Edge+(int)((long)(Width-2*Edge)*frame/Math.Max(1,total));
+        return LabelWidth+(int)((long)Pixels*frame/Math.Max(1,total));
     }
     int Frame(int x)
     {
-        return Math.Max(0,Math.Min(total,(int)Math.Round((x-Edge)*(double)total/Math.Max(1,Width-2*Edge))));
+        return Math.Max(0,Math.Min(total,(int)Math.Round((x-LabelWidth)*(double)total/Pixels)));
+    }
+    Rectangle Block(Edition.Span item,int row)
+    {
+        int x=At(item==moving?a:item.First);
+        int right=At(item==moving?b:item.Last);
+        return new Rectangle(x,row*Row+2,Math.Max(4,right-x),Row-4);
+    }
+    void Item(Graphics g,Edition.Span entry,int row,Color colour,string label,bool active)
+    {
+        var box=Block(entry,row);
+        MediaStyle.Pill(g,box,Math.Max(2,Row/4),colour,active || entry==moving?MediaStyle.Text:colour);
+        if(box.Width>Row*3)
+            MediaStyle.Draw(g,label,Font,Rectangle.Inflate(box,-3,3),Color.White,TextFormatFlags.HorizontalCenter);
+    }
+    void Label(Graphics g,string value,int y)
+    {
+        MediaStyle.Draw(g,value,Font,new Rectangle(3,y,LabelWidth-9,Row),MediaStyle.Sub);
+    }
+    void Audio(Graphics g,string label,byte[] data,int at,Color colour,int gain)
+    {
+        Label(g,label,at);
+        int mid=at+Row/2;
+        using(var pen=new Pen(gain==0?MediaStyle.Edge:colour))
+        for(int x=0;x<Pixels;x+=2)
+        {
+            int k=x*data.Length/Pixels;
+            int h=Math.Max(1,Math.Min(Row/2-2,data[k]*(Row/2-2)*gain/25500));
+            g.DrawLine(pen,LabelWidth+x,mid-h,LabelWidth+x,mid+h);
+        }
     }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g=e.Graphics;
         g.Clear(BackColor);
-        if (Width<60 || Height<36 || total==0 || plan==null) return;
+        if(Width<100 || Height<92 || total==0 || plan==null)return;
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        int pad=Edge,left=At(first),right=At(last),y=Height/4,bottom=Height-Edge;
-        var strip=new Rectangle(pad,y,Width-2*pad,bottom-y);
+        int pad=LabelWidth,left=At(first),right=At(last),y=Start,bottom=StripBottom;
+        var strip=new Rectangle(pad,y,Pixels,bottom-y);
+        Label(g,"Зум",0);Label(g,"Метки",Row);Label(g,"Темп",2*Row);Label(g,"Экран",y+(strip.Height-Row)/2);
+        for(int i=0;i<3;i++)
+            MediaStyle.Pill(g,new Rectangle(pad,i*Row+2,Pixels,Row-4),4,MediaStyle.Field,MediaStyle.Edge);
         MediaStyle.Pill(g,strip,7,MediaStyle.Field,MediaStyle.Edge);
         var state=g.Save();
-        using(var path=MediaStyle.Round(strip,7)) g.SetClip(path);
-        for (int i=0;i<Tiles;i++)
+        using(var path=MediaStyle.Round(strip,7))g.SetClip(path);
+        for(int i=0;i<Tiles;i++)
         {
-            if(pictures[i]==null) continue;
+            if(pictures[i]==null)continue;
             int x=pad+strip.Width*i/Tiles;
             int next=pad+strip.Width*(i+1)/Tiles;
             var target=new Rectangle(x,y,next-x,bottom-y);
+            if(!target.IntersectsWith(e.ClipRectangle))continue;
             g.DrawImage(pictures[i],target);
         }
-        using(var shade=new SolidBrush(Color.FromArgb(172,0,0,0)))
+        using(var shade=new SolidBrush(Color.FromArgb(188,0,0,0)))
         {
             g.FillRectangle(shade,pad,y,left-pad,strip.Height);
-            g.FillRectangle(shade,right,y,Width-pad-right,strip.Height);
+            g.FillRectangle(shade,right,y,pad+Pixels-right,strip.Height);
         }
         using(var cut=new HatchBrush(HatchStyle.ForwardDiagonal,Color.FromArgb(180,226,79,64),
                                      Color.FromArgb(204,40,26,27)))
+        {
+            if(plan.First>0)g.FillRectangle(cut,pad,y,At(plan.First)-pad,strip.Height);
+            if(plan.Last<total)g.FillRectangle(cut,At(plan.Last),y,At(total)-At(plan.Last),strip.Height);
             foreach(var part in plan.Cuts)
                 g.FillRectangle(cut,At(part.First),y,Math.Max(1,At(part.Last)-At(part.First)),strip.Height);
+        }
         g.Restore(state);
-        foreach (var part in plan.Points)
-            MediaStyle.Pill(g,new Rectangle(At(part.First),2,Math.Max(3,At(part.Last)-At(part.First)),7),
-                4,Color.MediumSlateBlue,Color.MediumSlateBlue);
-        foreach (var part in plan.Layers)
-            MediaStyle.Pill(g,new Rectangle(At(part.First),13,Math.Max(3,At(part.Last)-At(part.First)),7),
-                4,Color.Teal,Color.Teal);
+        for(int i=0;i<plan.Parts.Count;i++)
+        {
+            var part=plan.Parts[i];
+            int x=At(part.First);
+            g.DrawLine(Pens.White,x,y,x,bottom);
+            int width=Math.Min(2*Row,At(part.Last)-x-2);
+            if(width<Row)continue;
+            var rect=new Rectangle(x+2,y+2,width,Row);
+            MediaStyle.Pill(g,rect,5,MediaStyle.Surface,MediaStyle.Edge);
+            MediaStyle.Draw(g,(i+1).ToString(),Font,rect,MediaStyle.Text,TextFormatFlags.HorizontalCenter);
+        }
+        var purple=Color.FromArgb(102,79,191);
+        var teal=Color.FromArgb(12,120,112);
+        var blue=Color.FromArgb(45,99,167);
+        if(plan.Zoom>100)
+            using(var dot=new SolidBrush(MediaStyle.Sub))
+            {
+                int previous=-100;
+                foreach(int click in clicks)
+                {
+                    int x=At(click);
+                    if(x-previous<Row/3)continue;
+                    g.FillEllipse(dot,x-2,Row/2-2,5,5);
+                    previous=x;
+                }
+            }
+        int index=0;
+        foreach(var part in plan.Points)Item(g,part,0,purple,part.Zoom+"%",selected==index++);
+        foreach(var part in plan.Layers)
+            Item(g,part,1,teal,part.Text??(part.Kind==Edition.Tool.Mask?"Маска":"Метка"),selected==index++);
+        foreach(var part in plan.Speeds)Item(g,part,2,blue,part.Percent+"%",false);
+        if(mic!=null)Audio(g,"Микрофон",mic,bottom,MediaStyle.Accent,plan.Gain);
+        if(system!=null)Audio(g,"Windows",system,bottom+(mic!=null?Row:0),MediaStyle.Dark?Color.Turquoise:teal,plan.SystemGain);
         using(var pen=new Pen(MediaStyle.Accent,2))
         {
             g.DrawLine(pen,left,y,right,y);
@@ -94,46 +204,108 @@ sealed class StudioTimeline : Control
         }
         foreach(int x in new[]{left,right})
         {
-            var box=new Rectangle(x-pad/2,y-2,pad,strip.Height+4);
-            MediaStyle.Pill(g,box,pad/3,MediaStyle.Primary,MediaStyle.Primary);
+            var box=new Rectangle(x-Edge/2,y-2,Edge,strip.Height+4);
+            MediaStyle.Pill(g,box,Edge/3,MediaStyle.Primary,MediaStyle.Primary);
             g.DrawLine(Pens.White,x,y+strip.Height/3,x,bottom-strip.Height/3);
         }
         int head=At(position);
-        using(var pen=new Pen(MediaStyle.Text,3))
+        using(var outline=new Pen(Color.FromArgb(90,MediaStyle.Surface),4))
+        using(var pen=new Pen(MediaStyle.Text,2))
         {
-            g.DrawLine(pen,head,Edge,head,Height-4);
-            g.FillEllipse(pen.Brush,head-5,Edge-5,10,10);
+            g.DrawLine(outline,head,3,head,Height-4);
+            g.DrawLine(pen,head,3,head,Height-4);
+            g.FillEllipse(pen.Brush,head-4,0,8,8);
         }
-        if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,ClientRectangle);
+        if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,ClientRectangle);
+    }
+    Edition.Span Hit(Point p,out int mode)
+    {
+        mode=0;
+        if(p.Y>=Start || p.Y<0 || plan==null)return null;
+        int row=p.Y/Row;
+        if(row>=3)return null;
+        int count=row==0?plan.Points.Count:row==1?plan.Layers.Count:plan.Speeds.Count;
+        for(int i=count-1;i>=0;i--)
+        {
+            Edition.Span entry=row==0?(Edition.Span)plan.Points[i]:row==1?(Edition.Span)plan.Layers[i]:plan.Speeds[i];
+            var box=Block(entry,row);
+            if(!Rectangle.Inflate(box,3,2).Contains(p))continue;
+            int margin=Math.Max(1,Math.Min(Edge,box.Width/4));
+            mode=p.X<=box.Left+margin?4:p.X>=box.Right-margin?5:3;
+            return entry;
+        }
+        return null;
     }
     void MoveHead(int x)
     {
         int f=Frame(x);
-        if (drag==1) first=Math.Min(last-1,f);
-        if (drag==2) last=Math.Max(first+1,f);
-        if (Seek!=null) Seek(drag==1?first:drag==2?last-1:Math.Min(total-1,f));
+        if(moving!=null)
+        {
+            int delta=f-origin;
+            if(drag==3)
+            {
+                a=Math.Max(0,Math.Min(total-moving.Last+moving.First,moving.First+delta));
+                b=a+moving.Last-moving.First;
+            }
+            else if(drag==4)a=Math.Max(0,Math.Min(b-1,moving.First+delta));
+            else if(drag==5)b=Math.Max(a+1,Math.Min(total,moving.Last+delta));
+        }
+        else if(drag==1)first=Math.Min(last-1,f);
+        else if(drag==2)last=Math.Max(first+1,f);
+        else if(drag==6){first=Math.Min(origin,Math.Min(total-1,f));last=Math.Min(total,Math.Max(origin,f)+1);}
+        if(Seek!=null)Seek(drag==1?first:drag==2?last-1:drag==4?a:drag==5?b-1:Math.Min(total-1,f));
         Invalidate();
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if(total<1 || e.Button!=MouseButtons.Left) return;
+        if(total<1 || e.Button!=MouseButtons.Left || e.X<LabelWidth-Edge)return;
         Focus();Capture=true;
-        int a=Math.Abs(e.X-At(first)),b=Math.Abs(e.X-At(last));
-        drag=e.Y<Height/4?0:a<=Edge && a<b?1:b<=Edge?2:0;
+        origin=Math.Min(total-1,Frame(e.X));
+        moving=Hit(e.Location,out drag);
+        if((ModifierKeys&Keys.Shift)!=0){moving=null;drag=6;}
+        else if(moving!=null){a=moving.First;b=moving.Last;}
+        else if(e.Y>=Start && e.Y<=StripBottom)
+        {
+            int low=Math.Abs(e.X-At(first)),high=Math.Abs(e.X-At(last));
+            drag=low<=Edge && low<high?1:high<=Edge?2:0;
+        }
         MoveHead(e.X);
+    }
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if(e.Button!=MouseButtons.Left || e.Y<0 || e.Y>=Row || moving!=null || plan==null ||
+           plan.Zoom<=100 || FocusAt==null)return;
+        int best=-1,distance=Edge;
+        foreach(int click in clicks)
+        {
+            int delta=Math.Abs(At(click)-e.X);
+            if(delta<=distance){best=click;distance=delta;}
+        }
+        if(best>=0)FocusAt(best);
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if(Capture && drag>=0) MoveHead(e.X);
-        else Cursor=Math.Min(Math.Abs(e.X-At(first)),Math.Abs(e.X-At(last)))<Edge?Cursors.SizeWE:Cursors.Hand;
+        if(Capture && drag>=0)MoveHead(e.X);
+        else
+        {
+            int mode;
+            var span=Hit(e.Location,out mode);
+            bool trim=e.Y>=Start && e.Y<=StripBottom && Math.Min(Math.Abs(e.X-At(first)),Math.Abs(e.X-At(last)))<Edge;
+            Cursor=trim || mode>3?Cursors.SizeWE:span!=null?Cursors.SizeAll:Cursors.Hand;
+        }
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        int mode=drag;drag=-1;Capture=false;
-        if (mode>0 && Trim!=null) Trim(first,last);
+        if(e.Button!=MouseButtons.Left)return;
+        int mode=drag;var item=moving;
+        drag=-1;moving=null;Capture=false;
+        if(item!=null && Edit!=null)Edit(item,a,b);
+        else if((mode==1 || mode==2 || mode==6) && Trim!=null)Trim(first,last);
+        Invalidate();
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key)
     {
@@ -146,7 +318,7 @@ sealed class StudioTimeline : Control
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing) foreach(var b in pictures) if(b!=null)b.Dispose();
+        if(disposing)foreach(var b in pictures)if(b!=null)b.Dispose();
         base.Dispose(disposing);
     }
 }
@@ -157,6 +329,7 @@ sealed class EditorView : MediaView
     bool dragging;
     public Action<Point,Point> Place;
     public bool Drawing { get; set; }
+    public bool DragCamera { get; set; }
     Rectangle Area { get { return Frame==null?Rectangle.Empty:Fit(Frame.Size,ClientRectangle); } }
     Point Convert(Point location)
     {
@@ -188,6 +361,15 @@ sealed class EditorView : MediaView
     {
         base.OnPaint(e);
         if (!dragging) return;
+        if(DragCamera)
+        {
+            using(var pen=new Pen(MediaStyle.Accent,2){DashStyle=DashStyle.Dash})
+            {
+                e.Graphics.DrawLine(pen,first,last);
+                e.Graphics.DrawEllipse(pen,last.X-9,last.Y-9,18,18);
+            }
+            return;
+        }
         var r=Rectangle.FromLTRB(Math.Min(first.X,last.X),Math.Min(first.Y,last.Y),
             Math.Max(first.X,last.X),Math.Max(first.Y,last.Y));
         using(var line=new Pen(MediaStyle.Accent,2){DashStyle=DashStyle.Dash}) e.Graphics.DrawRectangle(line,r);

@@ -240,7 +240,7 @@ partial class Tool : Orbit
         {
             if(!closed)
             {
-                Report(cts.IsCancellationRequested?"Запись отменена.":e.GetBaseException().Message);
+                Report(cts.IsCancellationRequested?"Запись отменена.":VoiceError(e));
                 if(!cts.IsCancellationRequested)Reveal();
             }
         }
@@ -303,8 +303,76 @@ partial class Tool : Orbit
 #if VOICE_TEST
 static class VoiceTest
 {
+    static double Tone(int rate,int frequency)
+    {
+        var pcm=new byte[rate*2];
+        for(int i=0;i<rate;i++)
+        {
+            int sample=(int)(12000*Math.Sin(2*Math.PI*frequency*i/rate));
+            pcm[2*i]=unchecked((byte)sample);pcm[2*i+1]=unchecked((byte)(sample>>8));
+        }
+        var wav=VoiceRecorder.Prepare(pcm,pcm.Length,false,rate);
+        if(wav.Length!=32044 || BitConverter.ToInt32(wav,24)!=16000)
+            throw new Exception("Timebase "+rate);
+        double energy=0;
+        for(int i=0;i<15000;i++)
+        {
+            int value=BitConverter.ToInt16(wav,44+2*(500+i));
+            energy+=(double)value*value;
+        }
+        return Math.Sqrt(energy/15000);
+    }
+    static void CheckAssets()
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
+        var token=System.Threading.CancellationToken.None;
+        try
+        {
+            var sample=new LocalSpeech.Asset("test.bin",3,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+            string path=Path.Combine(folder,sample.Name),source=Path.Combine(folder,"source.bin");
+            File.WriteAllBytes(source,Encoding.ASCII.GetBytes("abc"));
+            sample.Install(folder,source,token,n=>{});
+            sample.Install(folder,null,token,n=>{throw new Exception("Missed verified cache");});
+            File.WriteAllBytes(source,Encoding.ASCII.GetBytes("bad"));
+            try{sample.Install(folder,source,token,n=>{});throw new Exception("Accepted damaged import");}
+            catch(InvalidDataException){}
+            sample.CheckInstalled(folder,token);
+            File.Copy(source,path,true);
+            try{sample.CheckInstalled(folder,token);throw new Exception("Accepted same-size corruption");}
+            catch(LocalSpeech.BadCache e){if(e.Item!=sample)throw;}
+            using(var cancel=new System.Threading.CancellationTokenSource())
+            {
+                try{sample.Install(folder,source,cancel.Token,n=>cancel.Cancel());throw new Exception("Ignored cancellation");}
+                catch(OperationCanceledException){}
+            }
+            if(Directory.GetFiles(folder).Length!=2)throw new Exception("Unfinished import");
+            if(Environment.GetEnvironmentVariable("VOICE_TEST_FETCH")=="1")
+            {
+                foreach(var asset in new[]{LocalSpeech.Engine,LocalSpeech.Models[0]})
+                {
+                    asset.Install(folder,null,token,n=>{});
+                    asset.Install(folder,null,token,n=>{throw new Exception("Missed download cache");});
+                    asset.CheckInstalled(folder,token);
+                    Console.WriteLine("Downloaded and rechecked "+asset.Name);
+                }
+            }
+        }
+        finally{Directory.Delete(folder,true);}
+    }
     static void Main()
     {
+        CheckAssets();
+        foreach(int rate in new[]{8000,11025,16000,22050,32000,44100,48000,96000})
+        {
+            var level=Tone(rate,1000);
+            if(level<7900 || level>8950)throw new Exception("Changed voice gain "+rate);
+        }
+        if(Tone(48000,12000)>100)throw new Exception("Aliasing");
+        var stereo=new byte[]{255,127,255,127,0,128,0,128,0,0,16,0};
+        if(VoiceRecorder.Downmix(stereo,stereo.Length)!=6 || BitConverter.ToInt16(stereo,0)!=32767 ||
+           BitConverter.ToInt16(stereo,2)!=-32768 || BitConverter.ToInt16(stereo,4)!=8)
+            throw new Exception("Stereo mix");
+        try{VoiceRecorder.Downmix(stereo,6);throw new Exception("Incomplete stereo accepted");}catch(InvalidDataException){}
         var devices = VoiceInput.Parse(@"{""Ok"":[[""in:device"",""Microphone"",10,true],[""out:device"",""Speaker"",10,false],[""in:a\""b"",""invalid"",0,false]]}");
         if (devices.Length != 1 || devices[0].Id != "in:device") throw new Exception("Invalid endpoint");
         bool rejected = false;

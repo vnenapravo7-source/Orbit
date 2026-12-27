@@ -1,0 +1,147 @@
+using System;
+using System.IO;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+
+sealed class LaunchFilter
+{
+    internal int Mode;
+    internal readonly SortedSet<string> Muted=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+    internal bool Accept(string kind,string name)
+    {
+        if(kind!="Запуск" && kind!="Выход")return false;
+        if(Mode==1 && kind!="Запуск" || Mode==2 && kind!="Выход")return false;
+        return !Muted.Contains(ProcessTransitions.Clean(name));
+    }
+    internal void Add(string name)
+    {
+        string clean=ProcessTransitions.Clean(name);
+        if(String.IsNullOrEmpty(clean) || name.Length>512 || name.Any(Char.IsControl) ||
+            clean.IndexOfAny(new[]{'*','?','/','\\',':','|','"','<','>'})>=0)
+            throw new InvalidDataException("Укажите имя приложения без папок и масок.");
+        if(!Muted.Contains(clean) && Muted.Count>=200)throw new InvalidDataException("Можно добавить до 200 исключений.");
+        Muted.Add(clean);
+    }
+    internal static LaunchFilter Read(string path)
+    {
+        if(!File.Exists(path))return new LaunchFilter();
+        if(new FileInfo(path).Length>512*1024 || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidDataException("Проверьте список исключений для оповещений.");
+        string[] lines=File.ReadAllLines(path);
+        int mode;
+        if(lines.Length==0 || !Int32.TryParse(lines[0],out mode) || mode<0 || mode>2)
+            throw new InvalidDataException("Не удалось прочитать режим оповещений.");
+        var result=new LaunchFilter { Mode=mode };
+        foreach(string name in lines.Skip(1))result.Add(name);
+        return result;
+    }
+    internal void Save(string path)
+    {
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".part";
+        try
+        {
+            File.WriteAllLines(temp,new[]{Mode.ToString()}.Concat(Muted));
+            if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        }
+        finally { if(File.Exists(temp))File.Delete(temp); }
+    }
+}
+
+partial class Tool
+{
+    readonly string filterFile=Path.Combine(Root,"history-alerts.txt");
+    LaunchFilter noticeRules=new LaunchFilter();
+    bool launchAlerts=true;
+    MediaButton notices;
+
+    void NoticeCaption()
+    {
+        notices.Enabled=recording;
+        notices.Highlighted=launchAlerts && recording;
+        notices.Text=launchAlerts ? "Оповещения" : "Запуски · выкл";
+    }
+    void ConfigureLaunches()
+    {
+        string name=log.SelectedItem==null ? "" : log.SelectedItem.name;
+        using(var form=new LaunchDialog(launchAlerts,noticeRules,name))
+        {
+            if(form.ShowDialog(this)!=DialogResult.OK)return;
+            form.Options.Save(filterFile);
+            noticeRules=form.Options;
+            launchAlerts=form.EnabledAlerts;
+            activity.Dismiss();
+            SaveOptions();
+            NoticeCaption();
+        }
+    }
+
+    sealed class LaunchDialog : Orbit
+    {
+        readonly MediaCheck show=new MediaCheck("Показывать оповещения",239);
+        readonly MediaChoice mode=new MediaChoice("Оповещения",276,"Запуски и завершения","Только запуски","Только завершения");
+        readonly MediaChoice muted=new MediaChoice("Нет исключений",380);
+        readonly TextBox edit=new TextBox { MaxLength=512,AccessibleName="Имя процесса" };
+        readonly MediaButton remove;
+        internal readonly LaunchFilter Options=new LaunchFilter();
+        internal bool EnabledAlerts { get { return show.Checked; } }
+        static Label Caption(string value,int height)
+        {
+            return new Label { Height=height,Dock=DockStyle.Top,TextAlign=ContentAlignment.MiddleLeft,
+                UseMnemonic=false,ForeColor=MediaStyle.Sub,Text=value };
+        }
+        internal LaunchDialog(bool enabled,LaunchFilter prior,string name)
+        {
+            Text="Оповещения о процессах";
+            Padding=new Padding(20,0,20,14);
+            FormBorderStyle=FormBorderStyle.FixedToolWindow;
+            ClientSize=new Size(597,309);
+            Options.Muted.UnionWith(prior.Muted);
+            show.Checked=enabled;
+            mode.SelectedIndex=prior.Mode;
+            mode.Enabled=show.Checked;
+            show.CheckedChanged+=delegate { mode.Enabled=show.Checked; };
+            var top=MediaStyle.Row();
+            top.Controls.AddRange(new Control[]{show,mode});
+            var info=Caption("Исключения скрывают всплывающие сообщения для всех программ с таким именем. События остаются в истории.",57);
+            var prompt=Caption("Имя файла, например browser.exe",32);
+            edit.Text=name;
+            var input=MediaStyle.Row();
+            input.Controls.AddRange(new Control[]{new MediaInput(edit) { Width=380 },new MediaButton("Добавить",137,Add)});
+            var exceptions=MediaStyle.Row();
+            remove=new MediaButton("Убрать",137,delegate {
+                if(muted.SelectedIndex>=0)Options.Muted.Remove(muted.SelectedItem as string);
+                RefreshList();
+            });
+            exceptions.Controls.AddRange(new Control[]{muted,remove});
+            var footer=new FlowLayoutPanel { Dock=DockStyle.Bottom,Height=46,FlowDirection=FlowDirection.RightToLeft };
+            var cancel=new MediaButton("Отмена",114,()=>DialogResult=DialogResult.Cancel);
+            footer.Controls.AddRange(new Control[]{new MediaButton("Применить",147,delegate {
+                Options.Mode=mode.SelectedIndex;
+                DialogResult=DialogResult.OK;
+            },true),cancel});
+            CancelButton=cancel;
+            Controls.AddRange(new Control[]{exceptions,input,prompt,info,top,footer});
+            edit.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true;Add(); } };
+            RefreshList();
+        }
+        void Add()
+        {
+            try
+            {
+                string name=ProcessTransitions.Clean(edit.Text);
+                Options.Add(edit.Text);
+                RefreshList();
+                muted.SelectedIndex=muted.IndexOf(name);
+                edit.Clear();
+            }
+            catch(Exception e) { Warn(e.Message); }
+        }
+        void RefreshList()
+        {
+            muted.Set(Options.Muted,0);
+            remove.Enabled=muted.Enabled=muted.Count>0;
+        }
+    }
+}

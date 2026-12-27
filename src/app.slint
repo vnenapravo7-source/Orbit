@@ -1,6 +1,6 @@
 import { ComboBox, AboutSlint } from "std-widgets.slint";
 export struct Shortcut {title:string,binding:string}
-export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool}
+export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,stopping:bool,installing:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool}
 export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool}
 export global Theme {
@@ -204,7 +204,8 @@ component Icon inherits Soft {
  }
 }
 export component Hub inherits Window {
- default-font-family:"Segoe UI";title:"sTools 0.5.1";no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
+ default-font-family:"Segoe UI";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
+ in property<string> version;
  in property<[Card]> cards;
  in-out property<bool> top-tabs;
  in-out property<int> columns:3;
@@ -351,7 +352,8 @@ export component Hub inherits Window {
      HorizontalLayout{height:34px;spacing:10px;Icon{code:m.id;inset:m.active;}
       Txt{text:m.title;font-weight:600;font-size:15px;wrap:word-wrap;horizontal-stretch:1;}}
      Txt{text:m.info;color:Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
-     HorizontalLayout{spacing:8px;height:28px;
+     if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : "Установка…";}
+     if !m.stopping && !m.installing:HorizontalLayout{spacing:8px;height:28px;
       if !m.installed:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
       if m.installed && !m.active:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{root.action("remove",m.id,0);}}
       if m.active && m.id!="desktop":FlatButton{label:"Открыть";hit=>{root.nav(m.id);}}
@@ -638,7 +640,7 @@ export component Hub inherits Window {
  Txt{text:"Автогромкость";font-size:18px;font-weight:700;horizontal-stretch:1;}
  Btn{label:root.guarded ? "Остановить" : "Включить";primary:!root.guarded;selected:root.guarded;width:136px;hit=>{root.action("guard","",0);}}
  }
- Txt{text:"Снижает пики громкости и возвращает уровень плавно. " + (root.audio-key ? root.guard-shortcut : "Хоткей недоступен");font-size:13px;wrap:word-wrap;color:Theme.sub;height:24px;}
+ Txt{text:(root.bus-ready && root.guarded ? "Gaming и Chat ограничиваются вместе после EQ. " : "Снижает пики громкости и возвращает уровень плавно. ") + (root.audio-key ? root.guard-shortcut : "Хоткей недоступен");font-size:13px;wrap:word-wrap;color:Theme.sub;height:24px;}
  HorizontalLayout{spacing:16px;Txt{text:"Общий порог";width:125px;}
  Rail{tint:white;horizontal-stretch:1;value:root.ceiling;set(v)=>{root.action("limit","",max(5,v));}}
  Txt{text:root.ceiling+" %";width:58px;font-weight:700;}}
@@ -722,7 +724,7 @@ export component Hub inherits Window {
  if root.page=="audio" && !d.output && !d.session:FlatButton{label:"Шумодав";width:85px;hit=>{root.action("eq",d.key,1);}}
  if root.page=="audio" && d.level>=0:FlatButton{width:46px;icon-only:true;glyph:d.muted ? @image-url("../assets/muted.svg") : @image-url("../assets/speaker.svg");label:d.muted ? "Включить звук" : "Заглушить";accent:d.muted;hit=>{root.action("mute",d.key,0);}}
  }}}}}
- Txt{text:root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца этого сеанса. Ручной уровень может превышать порог." : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
+ Txt{text:root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? (root.bus-ready ? "Нажмите «Авто», чтобы перейти на ручную громкость приложения. Общий порог Gaming и Chat сохранится." : "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца сеанса. Ручной уровень может превышать порог.") : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
  }}
  TouchArea{x:0;y:0;height:root.compact ? 59px:86px;width:root.width - 233px;
  pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {root.action("drag","",0);}}}

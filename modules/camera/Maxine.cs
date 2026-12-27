@@ -6,22 +6,11 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 // Late-bound, synchronous NVIDIA Video Effects API. Only the installed
-// runtime in Program Files is used. It is never redistributed or installed by
+// runtime registered on this PC is used. It is never redistributed or installed by
 // this module. The processing thread owns the effect handles and CUDA images.
 sealed class Maxine : IDisposable
 {
     const int Bgr=5,Rgba=6,Bgra=7,U8=1,F32=7;
-    const string Video="NVVideoEffects.dll",Images="NVCVImage.dll";
-    internal static string Location
-    {
-        get
-        {
-            string root=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            if(String.IsNullOrEmpty(root))return null;
-            string path=Path.Combine(root,"NVIDIA Corporation","NVIDIA Video Effects");
-            return File.Exists(Path.Combine(path,Video)) && File.Exists(Path.Combine(path,Images)) ? path:null;
-        }
-    }
     internal static Size Output(Effect effect,Size input,Size wanted)
     {
         if(input.Width<160 || input.Height<90 || input.Width>3840 || input.Height>2160)
@@ -76,7 +65,7 @@ sealed class Maxine : IDisposable
     }
     static void Check(int status,string step)
     {
-        if(status!=0)throw new InvalidOperationException("NVIDIA · "+step+" ("+status+"). Проверьте драйвер, модель RTX и размер кадра.");
+        if(status!=0)throw new InvalidOperationException("NVIDIA · "+step+" ("+status+"). "+NvidiaSupport.Cause(status));
     }
     static IntPtr Open(string folder,string name)
     {
@@ -101,9 +90,9 @@ sealed class Maxine : IDisposable
     void Create(ref IntPtr filter,string id,int mode,IntPtr src,IntPtr dst)
     {
         Check(Api<Make>(vfx,"NvVFX_CreateEffect")(id,out filter),id);
-        if(id=="Upscale")
+        if(id=="Upscale" || id=="SuperRes")
             Check(Api<SetFloat>(vfx,"NvVFX_SetF32")(filter,"Strength",Sharpness/100f),"резкость");
-        else
+        if(id!="Upscale")
         {
             Check(Api<SetText>(vfx,"NvVFX_SetString")(filter,"ModelDir",Path.Combine(folder,"models")),"модели");
             Check(Api<SetUint>(vfx,"NvVFX_SetU32")(filter,"Mode",mode),"режим");
@@ -119,11 +108,12 @@ sealed class Maxine : IDisposable
         Result=Output(Mode,input,target);
         CleanMode=FrameOps.Clamp(cleanMode,1);SuperMode=FrameOps.Clamp(superMode,1);
         Sharpness=FrameOps.Clamp(sharpness,100);
-        folder=Location;
-        if(folder==null)throw new NotSupportedException("Требуется NVIDIA Video Effects для вашей RTX.");
+        var support=NvidiaSupport.Inspect();
+        if(!support.Supports(Mode))throw new NotSupportedException(support.Hint);
+        folder=support.Folder;
         try
         {
-            images=Open(folder,Images);vfx=Open(folder,Video);
+            images=Open(folder,NvidiaSupport.Images);vfx=Open(folder,NvidiaSupport.Video);
             alloc=Api<Allocate>(images,"NvCVImage_Alloc");release=Api<Free>(images,"NvCVImage_Dealloc");
             init=Api<Initialize>(images,"NvCVImage_Init");transfer=Api<Copy>(images,"NvCVImage_Transfer");
             drop=Api<Free>(vfx,"NvVFX_DestroyEffect");run=Api<Execute>(vfx,"NvVFX_Run");

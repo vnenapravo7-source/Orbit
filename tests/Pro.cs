@@ -23,8 +23,55 @@ static class ProTests
             image.SetPixel(0,0,Color.FromArgb(i,0,0));yield return image;
         }
     }
+    static void Nvidia()
+    {
+        var target=RtxPackage.Match("NVIDIA GeForce RTX 5080");
+        Check(target!=null && target.Series=="50" && target.Url.EndsWith("_blackwell.exe") &&
+            target.Bytes==783058432L,"RTX 5080 Blackwell installer");
+        foreach(string value in new[]{"RTX 5090 Laptop GPU","RTX 5060 Ti","RTX5070Ti","RTX 5050"})
+            Check(RtxPackage.Match(value)==target,"RTX 50 Series "+value);
+        foreach(string value in new[]{"RTX 4080 SUPER","RTX 3070","RTX 2080 Ti"})
+            Check(RtxPackage.Match(value).Series==value.Substring(4,2),"RTX series "+value);
+        foreach(string value in new[]{"RTX 5000 Ada","NVIDIA RTX PRO 5000","RTX A5000","GTX 1080",
+            "Intel UHD Graphics","RTX 50809","RTX 6090",null})
+            Check(RtxPackage.Match(value)==null,"no invented package "+value);
+        foreach(var package in RtxPackage.Packages)
+            Check(new Uri(package.Url).Host=="international.download.nvidia.com" && package.Url.StartsWith("https://"),
+                "official NVIDIA host "+package.Series);
+        foreach(string path in new[]{@"\\share\SDK",@"\\?\C:\SDK",@"C:\",@"C:\Windows\..\SDK","C:relative",
+            "relative","/tmp/mock",@"C:\SDK:other","",null})
+            Check(!NvidiaSupport.LocalPath(path),"invalid driver path "+path);
+        Check(NvidiaSupport.LocalPath(@"D:\NVIDIA Corporation\NVIDIA Video Effects\"),"local drive with spaces");
+        Check(NvidiaSupport.Cause(-19).Contains("драйвер") && NvidiaSupport.Cause(-10).Contains("пакет") &&
+            NvidiaSupport.Cause(-102).Contains("памяти"),"distinguish CUDA driver, models and VRAM");
+        if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
+        string root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+        string models=Path.Combine(root,"models");
+        Directory.CreateDirectory(models);
+        try
+        {
+            Func<NvidiaSupport> check=()=>NvidiaSupport.Inspect(new[]{null,".",root});
+            Check(check().Ready==Effect.None,"empty runtime");
+            File.WriteAllText(Path.Combine(root,NvidiaSupport.Images),"fixture");
+            Check(check().Hint.Contains(NvidiaSupport.Video),"report first missing DLL");
+            File.WriteAllText(Path.Combine(root,NvidiaSupport.Video),"fixture");
+            Check(check().Ready==Effect.NvidiaScale,"upscale alone does not require the SR and AR models");
+            File.WriteAllText(Path.Combine(models,"SR_fake.txt"),"wrong file type");
+            File.WriteAllText(Path.Combine(models,"AR-agg-100.engine.trtpkg"),"");
+            Check(check().Ready==Effect.NvidiaScale,"reject placeholders");
+            File.WriteAllText(Path.Combine(models,"SR_2x_agg_100.engine.trtpkg"),"test only");
+            Check(check().Supports(Effect.NvidiaSuper) && !check().Supports(Effect.NvidiaClean),"one model installed");
+            File.WriteAllText(Path.Combine(models,"AR-agg-100.engine.trtpkg"),"test only");
+            var ready=NvidiaSupport.Inspect(new[]{models,root+"\\",root});
+            Check(ready.Supports(CameraAssets.Maxine) && ready.Folder==root,"non-standard installation in HKLM");
+            File.WriteAllText(Path.Combine(root,NvidiaSupport.Images),"");
+            Check(check().Ready==Effect.None,"incomplete DLL");
+        }
+        finally{Directory.Delete(root,true);}
+    }
     static void Basic()
     {
+        Nvidia();
         foreach(int r in new[]{1,2})
         for(int n=0;n<12;n++)
         {
@@ -247,7 +294,13 @@ static class ProTests
     }
     [STAThread] static void Main(string[] args)
     {
+        if(args.SequenceEqual(new[]{"--check-rtx"})){Environment.ExitCode=NvidiaProbe.Worker();return;}
         Basic();
+        if(args.SequenceEqual(new[]{"--rtx"}))
+        {
+            string message=NvidiaProbe.Run(System.Windows.Forms.Application.ExecutablePath,CancellationToken.None);
+            Check(message.StartsWith("Все 3"),message);
+        }
         if(args.Length>=2 && args[0]=="--models")
         {
             var folder=args[1];

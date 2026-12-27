@@ -14,6 +14,18 @@ using System.Web.Script.Serialization;
 
 static class LocalSpeech
 {
+    // Keep the identity of the corrupt installed asset. A damaged shared
+    // runtime affects every model, while a bad import must not invalidate an
+    // otherwise healthy installation.
+    internal sealed class BadCache : IOException
+    {
+        internal readonly Asset Item;
+        internal BadCache(Asset asset,InvalidDataException cause)
+            :base(cause.Message+" Откройте каталог и повторите загрузку или импорт.",cause)
+        {
+            Item=asset;
+        }
+    }
     internal sealed class Asset
     {
         public readonly string Name, Hash, Url;
@@ -41,6 +53,7 @@ static class LocalSpeech
         }
         public void Verify(Stream input,System.Threading.CancellationToken stop=default(System.Threading.CancellationToken))
         {
+            stop.ThrowIfCancellationRequested();
             if(input.Length!=Size)throw new InvalidDataException("Неверный размер · "+Name);
             input.Position=0;
             using (var sha=SHA256.Create())
@@ -57,6 +70,24 @@ static class LocalSpeech
                     throw new InvalidDataException("Проверка SHA-256 не пройдена · "+Name);
             }
             input.Position = 0;
+        }
+        internal FileStream OpenVerified(string path,System.Threading.CancellationToken stop)
+        {
+            stop.ThrowIfCancellationRequested();
+            RejectLink(path);
+            var file=File.OpenRead(path);
+            try
+            {
+                Verify(file,stop);
+                return file;
+            }
+            catch(InvalidDataException e){file.Dispose();throw new BadCache(this,e);}
+            catch {file.Dispose();throw;}
+        }
+        internal void CheckInstalled(string folder,System.Threading.CancellationToken stop)
+        {
+            RejectLink(folder);
+            using(OpenVerified(Path.Combine(folder,Name),stop)){}
         }
         internal static bool Allowed(Uri uri)
         {
@@ -144,12 +175,13 @@ static class LocalSpeech
         if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
             throw new InvalidDataException("Ссылка в папке моделей. Подключение отклонено.");
     }
-    internal static void Extract(string archive, string work,bool parakeet=false)
+    internal static void Extract(string archive, string work,bool parakeet=false,
+        System.Threading.CancellationToken stop=default(System.Threading.CancellationToken))
     {
-        using (var input = File.OpenRead(archive)) {
-            Engine.Verify(input);
+        using (var input = Engine.OpenVerified(archive,stop)) {
             using (var zip = new System.IO.Compression.ZipArchive(input)) {
                 foreach (var entry in zip.Entries) {
+                    stop.ThrowIfCancellationRequested();
                     if (entry.FullName != "Release/" + entry.Name ||
                         !(entry.Name == (parakeet?"parakeet-cli.exe":"whisper-cli.exe") || entry.Name == (parakeet?"parakeet.dll":"whisper.dll") || entry.Name == "ggml.dll" ||
                           entry.Name == "ggml-base.dll" || System.Text.RegularExpressions.Regex.IsMatch(entry.Name, @"^ggml-cpu-[a-z0-9]+\.dll$"))) continue;
@@ -160,20 +192,71 @@ static class LocalSpeech
             }
         }
     }
-    internal static byte[] Wave(byte[] pcm, int count)
+    // Polyphase conversion avoids folding high frequency microphone noise into
+    // speech. Compute coefficients once per fractional offset, never per sample.
+    static double[][] Filters(int rate,int phases,int radius)
     {
-        if(pcm==null || count<0 || count>pcm.Length || (count&1)!=0)throw new InvalidDataException("Неполная запись.");
-        using (var ms=new MemoryStream())
+        var result=new double[phases][];
+        double cutoff=Math.Min(1,16000.0/rate)*.91;
+        for(int p=0;p<phases;p++)
+        {
+            double sum=0;
+            var weights=result[p]=new double[2*radius+1];
+            for(int j=-radius;j<=radius;j++)
+            {
+                double x=j-p/(double)phases;
+                if(Math.Abs(x)>=radius)continue;
+                double sinc=x==0?cutoff:Math.Sin(Math.PI*x*cutoff)/(Math.PI*x);
+                double window=.5+.5*Math.Cos(Math.PI*x/radius);
+                sum+=(weights[radius+j]=sinc*window);
+            }
+            for(int j=0;j<weights.Length;j++)weights[j]/=sum;
+        }
+        return result;
+    }
+    internal static byte[] Wave(byte[] pcm,int count,int rate=48000,
+        System.Threading.CancellationToken stop=default(System.Threading.CancellationToken))
+    {
+        stop.ThrowIfCancellationRequested();
+        if(rate<8000 || rate>96000 || pcm==null || count<0 || count>pcm.Length || (count&1)!=0 ||
+            count>240*rate)throw new InvalidDataException("Неполная запись.");
+        int samples=count/2,length=(int)((long)samples*16000/rate)*2;
+        var output=new byte[44+length];
+        using (var ms=new MemoryStream(output,true))
         using (var writer=new BinaryWriter(ms)) {
-            int length=count/6*2;
             writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(length+36);
             writer.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16); writer.Write((short)1); writer.Write((short)1);
             writer.Write(16000); writer.Write(32000); writer.Write((short)2); writer.Write((short)16);
             writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(length);
-            for (int i=0;i+5<count;i+=6)
-                writer.Write((short)((BitConverter.ToInt16(pcm,i)+BitConverter.ToInt16(pcm,i+2)+BitConverter.ToInt16(pcm,i+4))/3));
-            return ms.ToArray();
         }
+        if(rate==16000){Buffer.BlockCopy(pcm,0,output,44,length);return output;}
+        int gcd=rate,d=16000;
+        while(d!=0){int rest=gcd%d;gcd=d;d=rest;}
+        int phases=Math.Min(640,16000/gcd);
+        int radius=Math.Max(8,(rate*8+15999)/16000);
+        var filters=Filters(rate,phases,radius);
+        try
+        {
+            long position=0;
+            for(int i=44;i<output.Length;i+=2,position+=rate)
+            {
+                if((i&4095)==44)stop.ThrowIfCancellationRequested();
+                int centre=(int)(position/16000);
+                double[] weights=filters[(int)(position%16000)*phases/16000];
+                double value=0;
+                for(int j=0;j<weights.Length;j++)
+                {
+                    int k=centre+j-radius;
+                    if(k<0)k=0;else if(k>=samples)k=samples-1;
+                    k*=2;
+                    value+=weights[j]*unchecked((short)(pcm[k]|pcm[k+1]<<8));
+                }
+                int sample=(int)Math.Max(short.MinValue,Math.Min(short.MaxValue,Math.Round(value)));
+                output[i]=unchecked((byte)sample);output[i+1]=unchecked((byte)(sample>>8));
+            }
+            return output;
+        }
+        catch{Array.Clear(output,0,output.Length);throw;}
     }
     internal static string Arguments(Asset model,string lang)
     {
@@ -185,18 +268,16 @@ static class LocalSpeech
     internal static readonly string[] Languages={"ru","auto","en","uk","de","fr","es","it","pl","pt","tr","ja","zh","ko","nl","cs","fi","sv"};
     internal static string Run(string folder, Asset model, string lang, byte[] wav, System.Threading.CancellationToken stop)
     {
+        stop.ThrowIfCancellationRequested();
         string arguments=Arguments(model,lang);
         RejectLink(folder);
-        RejectLink(Path.Combine(folder,model.Name));
-        RejectLink(Path.Combine(folder,Engine.Name));
         string work=Path.Combine(folder,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         try {
             string path=Path.Combine(folder, model.Name);
-            using (var input=File.OpenRead(path)) {
-                model.Verify(input,stop);
+            using (var input=model.OpenVerified(path,stop)) {
                 stop.ThrowIfCancellationRequested();
-                Extract(Path.Combine(folder,Engine.Name),work,model.Parakeet);
+                Extract(Path.Combine(folder,Engine.Name),work,model.Parakeet,stop);
                 string exe=model.Parakeet?"parakeet-cli.exe":"whisper-cli.exe";
                 var info=new ProcessStartInfo(Path.Combine(work,exe),arguments){
                     WorkingDirectory=work, UseShellExecute=false, CreateNoWindow=true,

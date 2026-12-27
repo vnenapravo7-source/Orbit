@@ -119,12 +119,14 @@ partial class Tool
                 else SaveView(false);
             }
         };
-        profiles.SelectedIndexChanged+=delegate{
+        EventHandler recall=delegate{
             if(selectingView || initial || profiles.SelectedIndex<1)return;
             var view=views[profiles.SelectedIndex-1];
             try{ApplyView(view);}
             catch(Exception e){State("Пресет не загружен. "+e.GetBaseException().Message);}
         };
+        profiles.SelectedIndexChanged+=recall;
+        profiles.SelectionRepeated+=recall;
     }
     void Reflow()
     {

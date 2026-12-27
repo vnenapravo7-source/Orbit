@@ -154,7 +154,7 @@ sealed class CameraTable : Orbit
     }
     internal void UpdateState(int mode,int target,string note,Func<Effect,bool> enabled,
         Func<Effect,string> status,Func<Effect,long> missing,Func<Effect,bool> busy,
-        Func<Effect,int> progress,bool flicker)
+        Func<Effect,int> progress,bool flicker,Func<Effect,bool> needsSetup)
     {
         editing=true;priority.SelectedIndex=mode;output.SelectedIndex=target;editing=false;
         MediaStyle.Status(foot,note);
@@ -165,8 +165,8 @@ sealed class CameraTable : Orbit
             line.Toggle.Checked=enabled(id);
             string state=status(id);
             bool nvidia=CameraAssets.Has(id,CameraAssets.Maxine);
-            line.Toggle.Enabled=(id!=Effect.Flicker || flicker) &&
-                (!nvidia || state!="Нужен RTX" || line.Toggle.Checked);
+            bool setup=needsSetup(id);
+            line.Toggle.Enabled=id!=Effect.Flicker || flicker;
             line.editing=false;
             long bytes=missing(id);
             bool loading=busy(id);
@@ -174,8 +174,8 @@ sealed class CameraTable : Orbit
             line.SizeLabel.Text=nvidia?"NVIDIA":loaded?"На диске":CameraAssets.Size(bytes);
             line.Status.Text=state;
             line.Status.ForeColor=enabled(id)?MediaStyle.Accent:MediaStyle.Sub;
-            line.Fetch.Visible=bytes>0 || loading;
-            line.Fetch.Text=loading?"Стоп · "+progress(id)+"%":"Скачать";
+            line.Fetch.Visible=setup || bytes>0 || loading;
+            line.Fetch.Text=setup?"Настроить":loading?"Стоп · "+progress(id)+"%":"Скачать";
             hint.SetToolTip(line.Status,state);
             if(loaded || bytes>0)hint.SetToolTip(line.SizeLabel,
                 "Размер пакета · "+CameraAssets.Size(CameraAssets.For(id).Sum(m=>(long)m.SizeBytes)));

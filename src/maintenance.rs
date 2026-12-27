@@ -94,6 +94,69 @@ fn version(s: &str) -> Option<[u32; 3]> {
         .ok()?;
     (s == format!("{}.{}.{}", parsed[0], parsed[1], parsed[2])).then_some(parsed)
 }
+// A newer release must not have to enumerate every older version by hand.
+// Only the latest earlier catalog counts: a package absent in that version
+// may have been deliberately uninstalled. No older executable is ever run.
+pub fn previous_install(
+    root: &Path,
+    current: &str,
+) -> std::io::Result<Option<(PathBuf, [u32; 3])>> {
+    let Some(now) = version(current) else {
+        return Ok(None);
+    };
+    let mut previous = None;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let Some(v) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix('v'))
+            .and_then(version)
+        else {
+            continue;
+        };
+        if v >= [0, 3, 0]
+            && v < now
+            && entry.file_type()?.is_dir()
+            && previous.as_ref().is_none_or(|(_, last)| v > *last)
+        {
+            previous = Some((entry.path(), v));
+        }
+    }
+    Ok(previous)
+}
+#[test]
+fn migrates_most_recent_compatible_install() {
+    let root = std::env::temp_dir().join(format!("sTools-migrate-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    for name in [
+        "v0.2.0",
+        "v0.4.2",
+        "v0.5.1",
+        "v0.5.11",
+        "v0.5.3",
+        "v0.5.8-preview",
+        "v1.0.0",
+        "v0.5.09",
+        "updates",
+    ] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("v0.5.10"), b"file").unwrap();
+    assert!(previous_install(&root, "0.3.0").unwrap().is_none());
+    for (current, expected) in [
+        ("0.5.0", "0.4.2"),
+        ("0.5.2", "0.5.1"),
+        ("0.5.11", "0.5.3"),
+        ("0.6.0", "0.5.11"),
+    ] {
+        let (path, v) = previous_install(&root, current).unwrap().unwrap();
+        assert_eq!(path, root.join(format!("v{expected}")));
+        assert_eq!(v, version(expected).unwrap());
+        assert_eq!(v < [0, 5, 0], current == "0.5.0");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
 fn latest(data: &[u8]) -> Result<String, String> {
     let list: Vec<serde_json::Value> = serde_json::from_slice(data).map_err(err)?;
     list.iter()

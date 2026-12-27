@@ -1,5 +1,7 @@
 #[path = "stream/bridge.rs"]
 pub(super) mod bridge;
+#[path = "stream/mixer.rs"]
+pub(super) mod mixer;
 #[path = "stream/sample.rs"]
 mod sample;
 use super::{

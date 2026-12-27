@@ -3,6 +3,7 @@ pub mod install;
 pub(crate) mod uac;
 pub mod wire;
 use crate::stream::bridge::{Bridge, Route};
+use crate::stream::mixer::Outputs;
 use hub::core::Item;
 use hub::routes::{virtual_id, Settings, CHANNELS};
 use std::net::{Ipv4Addr, TcpListener};
@@ -22,7 +23,7 @@ struct Session {
     error: Arc<Mutex<String>>,
 }
 impl Session {
-    fn connect(bus: usize) -> Result<Self, String> {
+    fn connect(bus: usize, outputs: Outputs) -> Result<Self, String> {
         let driver = host::controller()?
             .ok_or("Контроллер USB/IP не найден. Подключите виртуальные устройства ещё раз.")?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
@@ -49,7 +50,7 @@ impl Session {
                         .map_err(|e| e.to_string())?;
                 }
                 let run = {
-                    let mut bridge = Bridge::new(rx, error.clone());
+                    let mut bridge = Bridge::new(rx, error.clone(), outputs);
                     wire::run(socket, bus, &stopped, &mut bridge)
                 };
                 unsafe {
@@ -83,6 +84,7 @@ impl Drop for Session {
 }
 #[derive(Default)]
 pub struct Buses {
+    outputs: Outputs,
     sessions: [Option<Session>; 3],
     retry: [Option<Instant>; 3],
     errors: [String; 3],
@@ -104,7 +106,7 @@ impl Buses {
                 self.retry[bus] = Some(Instant::now() + Duration::from_secs(5));
             }
             if slot.is_none() && self.retry[bus].is_none_or(|t| Instant::now() >= t) {
-                match Session::connect(bus) {
+                match Session::connect(bus, self.outputs.clone()) {
                     Ok(session) => *slot = Some(session),
                     Err(e) => {
                         self.retry[bus] = Some(Instant::now() + Duration::from_secs(8));

@@ -55,6 +55,67 @@ sealed class ProcessLink : IDisposable
     public void Dispose() { changed.Dispose(); map.Dispose(); }
 }
 
+// Both monitors compare counters from the same creation time and PID.
+// No process memory, handles, command line or connection payload is read.
+struct ProcessTotals
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters { internal ulong ReadCalls,WriteCalls,OtherCalls,Read,Write,Other; }
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint rights,bool inherit,int id);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process,
+        out long start,out long exit,out long kernel,out long user);
+    [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process,out IoCounters counters);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(
+        IntPtr process,uint flags,System.Text.StringBuilder path,ref int length);
+    internal ulong Read,Write;
+    internal bool HasIo;
+    internal long Started;
+    internal double Milliseconds;
+    internal string Image;
+
+    internal static bool Query(int pid,out ProcessTotals totals,ProcessTotals? prior=null)
+    {
+        totals=new ProcessTotals();
+        IntPtr process=OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero)return false;
+        try
+        {
+            long start,exit,kernel,user;
+            if(!GetProcessTimes(process,out start,out exit,out kernel,out user) || exit!=0 || start<=0)return false;
+            totals.Started=start;
+            totals.Milliseconds=(kernel+user)/10000d;
+            // Only the live process view asks for a grouping key. It is
+            // neither persisted nor trusted for launching or closing a file.
+            if(prior.HasValue)
+            {
+                if(prior.Value.Started==start)totals.Image=prior.Value.Image;
+                else
+                {
+                    int length=1024;
+                    var image=new System.Text.StringBuilder(length);
+                    if(QueryFullProcessImageName(process,0,image,ref length))totals.Image=image.ToString();
+                }
+            }
+            IoCounters counters;
+            if(GetProcessIoCounters(process,out counters))
+            {
+                totals.HasIo=true;
+                totals.Read=counters.Read;
+                totals.Write=counters.Write;
+            }
+            return true;
+        }
+        finally { CloseHandle(process); }
+    }
+
+    internal static double Rate(ulong previous,ulong now,double seconds)
+    {
+        if(now<previous || seconds<=0 || seconds>12 || Double.IsNaN(seconds) || Double.IsInfinity(seconds))return -1;
+        return (now-previous)/seconds/1048576d;
+    }
+}
+
 abstract class MonitorWorkspace : Orbit
 {
     const string Release="https://github.com/Ray-lea/Argus/releases/download/v0.9.2/Argus_0.9.2_x64.exe";
@@ -361,8 +422,18 @@ abstract class MonitorWorkspace : Orbit
             for(int i=0;i<headings.Length;i++)
             {
                 var cell=new Rectangle(sides[i]+6,0,sides[i+1]-sides[i]-10,h);
-                string title=headings[i]+(i==sortColumn?(ascending?" ↑":" ↓"):"");
-                MediaStyle.Draw(g,title,Font,cell,i==sortColumn?MediaStyle.Accent:MediaStyle.Sub);
+                bool active=i==sortColumn;
+                if(active)
+                {
+                    int titleWidth=TextRenderer.MeasureText(g,headings[i],Font,Size.Empty,
+                        TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width;
+                    int n=Math.Max(3,h/8),x=Math.Min(cell.Right-n,cell.Left+titleWidth+3*n),y=h/2;
+                    int sign=ascending?-1:1;
+                    using(var mark=new SolidBrush(MediaStyle.Accent))
+                        g.FillPolygon(mark,new[]{new Point(x-n,y-sign*n),new Point(x+n,y-sign*n),new Point(x,y+sign*n)});
+                    cell.Width-=n*3;
+                }
+                MediaStyle.Draw(g,headings[i],Font,cell,active?MediaStyle.Accent:MediaStyle.Sub);
             }
             using(var line=new Pen(MediaStyle.Edge))g.DrawLine(line,10,h,Width-12,h);
             if(Count==0) MediaStyle.Draw(g,empty??"Нет данных",Font,new Rectangle(12,h,Width-24,Height-h),MediaStyle.Sub,

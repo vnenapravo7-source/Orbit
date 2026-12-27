@@ -91,10 +91,10 @@ sealed class TraceChart : Control
         if(i==hover || i<0)return;
         hover=i;
         var sample=frames[i];
-        if(Describe!=null)Describe((data!=null && data.IsBundle?"Событие ":"Строка ")+sample.Row+
+        if(Describe!=null)Describe((data!=null && data.IsBundle?"Событие "+sample.Row:sample.Location)+
             "   ·   "+sample.Ms.ToString("F2")+" мс"+
             (sample.Ms>0 && data!=null && !data.IsBundle ? "   ·   "+(1000/sample.Ms).ToString("F1")+" FPS":"")+
-            (limit>0 && sample.Ms>limit?"   ·   скачок":""));
+            (Marked(sample)?"   ·   событие":""));
         Invalidate();
     }
     protected override void OnMouseLeave(EventArgs e)
@@ -104,6 +104,11 @@ sealed class TraceChart : Control
         hover=-1;
         if(Describe!=null)Describe(null);
         Invalidate();
+    }
+    bool Marked(Recording.Frame sample)
+    {
+        if(data==null && sample.Pacing)return sample.Trigger || sample.Stall || sample.Spike;
+        return data!=null && !data.IsBundle ? data.Marked.Contains(sample.Row) : limit>0 && sample.Ms>limit;
     }
     internal static int[] Maxima(Recording.Frame[] values,int start,int end,int width)
     {
@@ -153,7 +158,7 @@ sealed class TraceChart : Control
                 var sample=frames[columns[i]];
                 float center=Offset+step*(i+.5f),thickness=Math.Min(22,Math.Max(1,step-.4f));
                 float h=Math.Max(1,bottom-y(sample.Ms));
-                g.FillRectangle(limit>0 && sample.Ms>limit?spike:normal,center-thickness/2,bottom-h,thickness,h);
+                g.FillRectangle(Marked(sample)?spike:normal,center-thickness/2,bottom-h,thickness,h);
             }
             if(limit>0)
             {

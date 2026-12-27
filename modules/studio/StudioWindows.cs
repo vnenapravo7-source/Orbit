@@ -143,6 +143,7 @@ sealed class StudioOverlay : Form
     readonly Label clock=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
     readonly Label speed=new Label{AutoSize=false,TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.SizeAll};
     readonly int nominal;
+    uint windowDpi=96;
     public readonly MediaView Camera;
     public StudioOverlay(Point anchor,bool audio,bool video,Action toggle,Action end,Action mute,Action windows=null)
     {
@@ -194,20 +195,43 @@ sealed class StudioOverlay : Form
     {
         MediaStyle.ShapeWindow(this,Math.Max(12,Height/3));
     }
+    void ResizeDpi(uint dpi)
+    {
+        if(dpi<72 || dpi>768 || dpi==windowDpi)return;
+        float s=dpi/(float)windowDpi;
+        windowDpi=dpi;
+        Scale(new SizeF(s,s));
+        Font=new Font("Segoe UI",13*dpi/96f,GraphicsUnit.Pixel);
+        speed.Font=new Font("Segoe UI",11*dpi/96f,GraphicsUnit.Pixel);
+        Round();
+    }
+    internal static Point Fit(Rectangle working,Size size,Point anchor)
+    {
+        return new Point(Math.Max(working.Left,Math.Min(working.Right-size.Width,anchor.X)),
+                         Math.Max(working.Top,Math.Min(working.Bottom-size.Height,anchor.Y)));
+    }
+    protected override void WndProc(ref Message message)
+    {
+        if(message.Msg==0x2e0 && message.LParam!=IntPtr.Zero && speed!=null)
+        {
+            var p=new Point(Marshal.ReadInt32(message.LParam),Marshal.ReadInt32(message.LParam,4));
+            ResizeDpi((uint)(message.WParam.ToInt64()&65535));
+            Location=Fit(Screen.FromPoint(p).WorkingArea,Size,p);
+            return;
+        }
+        base.WndProc(ref message);
+    }
     public bool Protect()
     {
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT) return false;
+        ResizeDpi(GetDpiForWindow(Handle));
+        Location=Fit(Screen.FromPoint(Location).WorkingArea,Size,Location);
+        return SetWindowDisplayAffinity(Handle,0x11) && Protected();
+    }
+    internal bool Protected()
+    {
         uint actual;
-        uint dpi=GetDpiForWindow(Handle);
-        if(dpi>=72 && dpi<=768 && dpi!=96)
-        {
-            float s=dpi/96f;
-            Scale(new SizeF(s,s));
-            Font=new Font("Segoe UI",13*s,GraphicsUnit.Pixel);
-            speed.Font=new Font("Segoe UI",11*s,GraphicsUnit.Pixel);
-            Round();
-        }
-        return SetWindowDisplayAffinity(Handle,0x11) && GetWindowDisplayAffinity(Handle,out actual) && actual==0x11;
+        return IsHandleCreated && GetWindowDisplayAffinity(Handle,out actual) && actual==0x11;
     }
     static void Drag(object sender,MouseEventArgs e)
     {

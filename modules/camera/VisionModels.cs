@@ -93,6 +93,43 @@ sealed class VisionModel
             throw new IOException("Ссылка вместо модели камеры.");
         if (File.Exists(target))
             using (var f=File.OpenRead(target)) if (Valid(f)) return;
+        TransferWithRetry(()=>Download(target,token,progress),token);
+    }
+    // A group of effects can require several independently pinned files. A
+    // dropped keep-alive connection on the next file must not discard the
+    // selection or force the user to start the entire group again.
+    internal static void TransferWithRetry(Action download,CancellationToken token)
+    {
+        for(int attempt=0;;attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { download();return; }
+            catch(WebException error)
+            {
+                var response=error.Response as HttpWebResponse;
+                int status=response==null?0:(int)response.StatusCode;
+                if(error.Response!=null)error.Response.Close();
+                token.ThrowIfCancellationRequested();
+                if(attempt>=2 || !Transient(error.Status,status))throw;
+                if(token.WaitHandle.WaitOne(400*(1<<attempt)))token.ThrowIfCancellationRequested();
+            }
+        }
+    }
+    internal static bool Transient(WebExceptionStatus reason,int status)
+    {
+        switch(reason)
+        {
+            case WebExceptionStatus.ProtocolError:
+                return status==408 || status==500 || status==502 || status==503 || status==504;
+            case WebExceptionStatus.Timeout:case WebExceptionStatus.ConnectFailure:
+            case WebExceptionStatus.NameResolutionFailure:case WebExceptionStatus.KeepAliveFailure:
+            case WebExceptionStatus.ReceiveFailure:case WebExceptionStatus.SendFailure:
+            case WebExceptionStatus.ConnectionClosed:return true;
+            default:return false;
+        }
+    }
+    void Download(string target,CancellationToken token,Action<int> progress)
+    {
         string tmp=target+"."+Guid.NewGuid().ToString("N")+".download";
         try
         {
@@ -106,6 +143,7 @@ sealed class VisionModel
                 if (hop>=6 || address.Scheme!=Uri.UriSchemeHttps || !String.IsNullOrEmpty(address.UserInfo))
                     throw new InvalidDataException("Недопустимый адрес модели.");
                 var request=(HttpWebRequest)WebRequest.Create(address);
+                request.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
                 request.AllowAutoRedirect=false;
                 request.Timeout=request.ReadWriteTimeout=45000;
                 request.UserAgent="sTools Camera";
@@ -127,14 +165,21 @@ sealed class VisionModel
                     {
                         var block=new byte[65536];
                         int n,percent=-1;
-                        while ((n=input.Read(block,0,block.Length))>0)
+                        while (true)
                         {
                             token.ThrowIfCancellationRequested();
+                            try { n=input.Read(block,0,block.Length); }
+                            catch(IOException ex)
+                            {
+                                throw new WebException("Прервано получение модели.",ex,WebExceptionStatus.ReceiveFailure,null);
+                            }
+                            if(n==0)break;
                             if (output.Length+n>bytes) throw new InvalidDataException("Загрузка превышает размер модели.");
                             output.Write(block,0,n);
                             int value=(int)(output.Length*100L/bytes);
                             if (progress!=null && value!=percent) { progress(value);percent=value; }
                         }
+                        if(output.Length<bytes)throw new WebException("Получена неполная модель.",WebExceptionStatus.ConnectionClosed);
                         if (!Valid(output)) throw new InvalidDataException("Контрольная сумма модели не совпала.");
                     }
                 }

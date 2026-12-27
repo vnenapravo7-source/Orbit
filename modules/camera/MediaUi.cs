@@ -164,6 +164,9 @@ sealed class MediaChoice : MediaButton
     readonly string empty;
     int index=-1;
     public event EventHandler SelectedIndexChanged;
+    // Explicit menu selection only. Reassigning an index while syncing
+    // settings must never reapply a preset or start an operation.
+    public event EventHandler SelectionRepeated;
     public object SelectedItem { get { return index<0 ? null : items[index]; } }
     public int Count { get { return items.Count; } }
     public int SelectedIndex
@@ -221,7 +224,10 @@ sealed class MediaChoice : MediaButton
             int id=i;
             var option = new ToolStripMenuItem(items[i].ToString())
                 {AutoSize=false,Width=w, Height=Math.Max(28,Height-2), ForeColor=i==index ? MediaStyle.Accent : MediaStyle.Text};
-            option.Click += delegate { SelectedIndex=id; };
+            option.Click += delegate {
+                if(id!=index)SelectedIndex=id;
+                else if(SelectionRepeated!=null)SelectionRepeated(this,EventArgs.Empty);
+            };
             menu.Items.Add(option);
         }
         menu.Show(this,0,Height);

@@ -7,28 +7,28 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-sealed class StudioEditor : Orbit
+sealed partial class StudioEditor : Orbit
 {
     const int FieldWidth=252;
     readonly Project doc;
     readonly EditorView preview=new EditorView{Placeholder="Загрузка записи…",AccessibleName="Предпросмотр записи"};
     readonly StudioTimeline timeline=new StudioTimeline();
-    readonly MediaPage[] pages=new MediaPage[3];
-    readonly MediaButton[] tabs=new MediaButton[3];
+    readonly MediaPage[] pages=new MediaPage[6];
+    readonly MediaButton[] tabs=new MediaButton[6];
     readonly MediaChoice background=new MediaChoice("Цвет фона",FieldWidth,"Графит","Светлый","Море","Сирень","Закат"),
         cursor=new MediaChoice("Курсор",FieldWidth,"Скрыть курсор","Точка с подсветкой","Стрелка","Стрелка с подсветкой"),
-        instrument=new MediaChoice("Инструмент",FieldWidth,"Приближение","Текст","Стрелка","Прямоугольник","Скрыть область","Пикселизация"),
+        instrument=new MediaChoice("Инструмент",FieldWidth,"Приближение","Текст","Стрелка","Прямоугольник","Скрыть область","Пикселизация","Субтитры"),
         colour=new MediaChoice("Цвет",FieldWidth,"Оранжевый","Белый","Бирюзовый","Жёлтый","Графит"),
         annotations=new MediaChoice("Нет меток",FieldWidth);
-    readonly MediaSlider zoom=new MediaSlider("Зум при клике",100,300,130,FieldWidth," %"),
+    readonly MediaSlider zoom=new MediaSlider("Зум при клике",100,400,130,FieldWidth," %"),
         padding=new MediaSlider("Отступ",0,20,0,FieldWidth," %"),
         radius=new MediaSlider("Скругление",0,20,0,FieldWidth," %"),
-        magnify=new MediaSlider("Приближение",110,400,175,FieldWidth," %"),
+        magnify=new MediaSlider("Приближение",100,400,175,FieldWidth," %"),
         duration=new MediaSlider("Длительность",1,30,3,FieldWidth," с"),
-        gain=new MediaSlider("Громкость",0,200,100,FieldWidth," %");
+        gain=new MediaSlider("Микрофон",0,200,100,FieldWidth," %");
     readonly MediaCheck fade=new MediaCheck("Плавное начало и конец",FieldWidth),
         fixedRange=new MediaCheck("На всём отрезке",FieldWidth);
-    readonly TextBox caption=new TextBox{Width=FieldWidth,MaxLength=250,BorderStyle=BorderStyle.FixedSingle,
+    readonly TextBox caption=new TextBox{Width=FieldWidth-18,MaxLength=250,BackColor=MediaStyle.Field,ForeColor=MediaStyle.Text,
         Margin=new Padding(5,5,3,8),AccessibleName="Текст метки"};
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=33,Padding=new Padding(5,0,4,0),
             ForeColor=MediaStyle.Sub,TextAlign=ContentAlignment.MiddleLeft},
@@ -51,7 +51,8 @@ sealed class StudioEditor : Orbit
     Task thumbnails,render,encode;
     string initialStatus;
     Rectangle normalBounds;
-    readonly string[] labels={"Приближение","Текст","Стрелка","Рамка","Маска","Пиксели"};
+    readonly string[] labels={"Приближение","Текст","Стрелка","Рамка","Маска","Пиксели","Субтитры"};
+    FormWindowState previousState;
 
     public StudioEditor(string path,string status)
     {
@@ -69,7 +70,7 @@ sealed class StudioEditor : Orbit
                 status="Исходная запись открыта без правок. "+e.GetBaseException().Message;
                 plan=Edition.Original(doc);
             }
-            initialStatus=status;
+            initialStatus=String.IsNullOrEmpty(doc.Missing)?status:doc.Missing;
             position=plan.First;
             Text="sTools · Редактор записи";
             Size=new Size(1110,760);
@@ -85,25 +86,15 @@ sealed class StudioEditor : Orbit
             for(int i=0;i<tabs.Length;i++)
             {
                 int id=i;
-                tabs[i]=Button(new[]{"Кадр","Метки","Звук"}[i],81,()=>Page(id));
+                tabs[i]=Button(new[]{"Кадр","Метки","Звук","Курсор","Камера","Монтаж"}[i],81,()=>Page(id));
                 navigation.Controls.Add(tabs[i]);
+                if(i==2)navigation.SetFlowBreak(tabs[i],true);
             }
             sidebar.Controls.Add(navigation);
             var view=new Panel{Dock=DockStyle.Fill};
             view.Controls.AddRange(new Control[]{preview,sidebar});
-            pages[0].Body.Controls.AddRange(new Control[]{
-                zoom,cursor,MediaStyle.Label("Оформление",FieldWidth),background,padding,radius,
-                Button("Предыдущий клик",FieldWidth,()=>JumpClick(-1)),
-                Button("Следующий клик",FieldWidth,()=>JumpClick(1)),
-                MediaStyle.Label("Перетаскивайте края выделения на шкале, чтобы обрезать запись.",FieldWidth,66)});
-            pages[1].Body.Controls.AddRange(new Control[]{
-                instrument,magnify,caption,colour,duration,fixedRange,help,
-                MediaStyle.Label("На шкале",FieldWidth),annotations,
-                remove=Button("Удалить метку",FieldWidth,RemoveAnnotation)});
-            pages[2].Body.Controls.AddRange(new Control[]{
-                MediaStyle.Label(File.Exists(Path.ChangeExtension(path,".wav"))?"Микрофон · 44,1 кГц":"Нет звуковой дорожки",FieldWidth),
-                gain,fade,MediaStyle.Label("При 0 % ролик экспортируется без звука. Плавный переход занимает полсекунды.",FieldWidth,85)});
-            gain.Enabled=fade.Enabled=File.Exists(Path.ChangeExtension(path,".wav"));
+            remove=Button("Удалить",121,RemoveAnnotation);
+            BuildTools();
             bar.Controls.AddRange(new Control[]{
                 undo=Button("Назад",83,()=>History(-1)),redo=Button("Вперёд",88,()=>History(1)),
                 Button("Сброс",87,ResetPlan),
@@ -112,35 +103,29 @@ sealed class StudioEditor : Orbit
                 export=Button("Экспорт",116,Export,true)});
             transport.Controls.AddRange(new Control[]{
                 play=Button("Пуск",94,Play),time,
-                Button("Начало",88,()=>Trim(position,position<plan.Last?plan.Last:doc.Duration)),
-                Button("Конец",80,()=>Trim(position>=plan.First?plan.First:0,position+1)),
-                Button("Вырезать",102,Cut),
-                Button("Весь ролик",115,()=>Trim(0,doc.Duration)),
-                Button("Вернуть вырезы",155,RestoreCuts)});
+                Button("Отсюда",83,()=>SelectRange(position,position<end?end:doc.Duration)),
+                Button("Досюда",83,()=>SelectRange(begin<=position?begin:0,position+1)),
+                Button("Обрезать",97,()=>Trim(begin,end)),
+                Button("Вырезать",103,Cut),
+                Button("Всё",69,()=>SelectRange(0,doc.Duration))});
             bar.Padding=new Padding(1,1,1,8);
             transport.Dock=DockStyle.Bottom;
             transport.Padding=new Padding(1,6,1,0);
             Controls.AddRange(new Control[]{view,transport,timeline,state,bar});
             hint.SetToolTip(undo,"Отменить правку · Ctrl + Z");
             hint.SetToolTip(redo,"Вернуть правку · Ctrl + Y");
-            hint.SetToolTip(timeline,"Фиолетовый — зум, зелёный — метки, штриховка — вырезанные части.");
+            hint.SetToolTip(timeline,"Тяните за края для выделения. Shift и мышь выделяют фрагмент. Потяните метку, чтобы сдвинуть её или изменить длину.");
             hint.SetToolTip(save,"Файл правок хранится рядом с исходной записью. Исходные кадры не меняются.");
             hint.SetToolTip(play,"Пробел — запуск и пауза");
             timeline.Seek=Seek;
-            timeline.Trim=(a,b)=>Safe(()=>Trim(a,b));
-            preview.Place=(a,b)=>Safe(()=>Place(a,b));
-            foreach(var slider in new[]{zoom,padding,radius,gain})
-            {
-                slider.ValueChanged+=delegate{if(!syncing) Safe(()=>UpdateStyle(!slider.Capture));};
-                slider.MouseCaptureChanged+=delegate{if(!slider.Capture && !syncing)Safe(()=>UpdateStyle(true));};
-            }
-            foreach (var choice in new[]{background,cursor})
-                choice.SelectedIndexChanged+=delegate{ if(!syncing) Safe(()=>UpdateStyle(true)); };
-            fade.CheckedChanged+=delegate{ if(!syncing) Safe(()=>UpdateStyle(true)); };
+            timeline.Trim=(a,b)=>Safe(()=>SelectRange(a,b));
+            timeline.Edit=(entry,a,b)=>Safe(()=>EditSpan(entry,a,b));
+            timeline.FocusAt=index=>Safe(()=>FocusClick(index));
+            preview.Place=(a,b)=>Safe(()=>Place(CanvasPoint(a),CanvasPoint(b)));
+            preview.Resize+=delegate{if(Visible && renderPlan!=null && !shuttingDown)Render();};
             instrument.SelectedIndexChanged+=delegate{Tools();};
             annotations.SelectedIndexChanged+=delegate{
-                if(!syncing && annotations.SelectedIndex>=0)
-                    Seek(SpanAt(annotations.SelectedIndex).First);
+                if(!syncing && annotations.SelectedIndex>=0)Safe(()=>SelectMark(annotations.SelectedIndex,true));
             };
             fixedRange.CheckedChanged+=delegate{Tools();};
             ticker.Tick+=delegate{Safe(Tick);};
@@ -148,7 +133,10 @@ sealed class StudioEditor : Orbit
             Shown+=delegate{Initialise();};
             saved=plan.Snapshot();
             history.Add(saved);
+            begin=plan.First;end=plan.Last;
+            timeline.Initialise(doc);
             Sync();
+            position=sequence[0];
             Page(0);
         }
         catch {doc.Dispose();throw;}
@@ -160,11 +148,20 @@ sealed class StudioEditor : Orbit
         thumbnails=Task.Run(delegate{
             try
             {
+                var speech=doc.HasMic?StudioTimeline.Wave(Path.ChangeExtension(doc.Name,".wav"),doc,()=>shuttingDown):null;
+                var desktop=doc.HasWindows?StudioTimeline.Wave(EditedPcm.SystemPath(doc.Name),doc,()=>shuttingDown):null;
+                if(!shuttingDown)Post(()=>timeline.SetAudio(speech,desktop));
+            }
+            catch(Exception e){Post(()=>Status("Нет формы звуковой волны. "+e.GetBaseException().Message));}
+            try
+            {
                 var raw=doc.Plan(0,doc.Duration,100,false,false);
+                raw.Camera=false;
                 for (int i=0;i<timeline.Tiles && !shuttingDown;i++)
                 {
                     int slot=i;
-                    using(var frame=doc.Render((int)((long)(2*i+1)*doc.Duration/(2*timeline.Tiles)),raw))
+                    using(var frame=doc.Render((int)((long)(2*i+1)*doc.Duration/(2*timeline.Tiles)),raw,
+                        MediaView.Fit(new Size(doc.Width,doc.Height),new Rectangle(0,0,144,82)).Size))
                     {
                         var small=new Bitmap(frame,144,82);
                         if (!Post(()=>timeline.SetThumbnail(slot,small))) small.Dispose();
@@ -187,13 +184,14 @@ sealed class StudioEditor : Orbit
     string Stamp(int i)
     {
         double seconds=i/(double)doc.Fps;
-        return TimeSpan.FromSeconds(seconds).ToString(seconds>=3600?@"hh\:mm\:ss\.f":@"mm\:ss\.f");
+        return TimeSpan.FromSeconds(seconds).ToString(seconds>=3600?@"hh\:mm\:ss\.ff":@"mm\:ss\.ff");
     }
     string Summary()
     {
         int count=sequence==null?plan.Last-plan.First:sequence.Length;
-        return doc.Width+" × "+doc.Height+"   ·   "+doc.Fps+" к/с   ·   "+Stamp(plan.First)+" — "+
-            Stamp(plan.Last)+"   ·   на выходе "+Stamp(count)+"   ·   "+Path.GetFileName(doc.Name);
+        var output=plan.Canvas(doc);
+        return output.Width+" × "+output.Height+"   ·   "+doc.Fps+" к/с   ·   выделено "+Stamp(begin)+" — "+
+            Stamp(end)+"   ·   на выходе "+Stamp(count)+"   ·   "+Path.GetFileName(doc.Name);
     }
     void Safe(Action call)
     {
@@ -213,6 +211,7 @@ sealed class StudioEditor : Orbit
     }
     void Page(int id)
     {
+        if(id==page && pages[id].Visible)pages[id].ShowStart();
         page=id;
         for(int i=0;i<pages.Length;i++)
         {
@@ -225,16 +224,19 @@ sealed class StudioEditor : Orbit
     {
         int kind=instrument.SelectedIndex;
         magnify.Visible=kind==0;
-        colour.Visible=kind>=1 && kind<=3;
-        caption.Visible=kind==1;
+        colour.Visible=kind>=1 && kind<=3 || kind==6;
+        captionBox.Visible=kind==1 || kind==6;
         duration.Enabled=!fixedRange.Checked;
         help.Text=kind==0?"Щёлкните на кадре, чтобы выбрать центр приближения.":
             kind==1?"Введите текст и нажмите на кадр.":
             kind==2?"Проведите от начала к концу стрелки.":
             kind==4?"Выделите прямоугольник. Маска закроет содержимое чёрным.":
+            kind==6?"Введите подпись и нажмите на кадр. Текст останется внизу даже при приближении.":
             kind==5?"Выделите область. Для полной защиты данных выберите маску.":"Протяните рамку на кадре.";
-        preview.Drawing=page==1 && !playing && !exporting;
-        preview.Cursor=preview.Drawing?Cursors.Cross:Cursors.Default;
+        preview.Drawing=(page==1 || page==4 && doc.HasCamera && plan.Camera) && !playing && !exporting;
+        preview.Cursor=preview.Drawing?(page==4?Cursors.SizeAll:Cursors.Cross):Cursors.Default;
+        preview.DragCamera=preview.Drawing && page==4;
+        ShowTools();
     }
     void Sync()
     {
@@ -244,13 +246,16 @@ sealed class StudioEditor : Orbit
             zoom.Value=plan.Zoom;cursor.SelectedIndex=plan.Cursor;
             background.SelectedIndex=plan.Background;padding.Value=plan.Padding;radius.Value=plan.Radius;
             gain.Value=plan.Gain;fade.Checked=plan.Fade;
+            SyncTools();
             var items=plan.Points.Select(x=>Stamp(x.First)+" · Зум "+x.Zoom+" %")
                 .Concat(plan.Layers.Select(x=>Stamp(x.First)+" · "+labels[(int)x.Kind])).ToArray();
-            annotations.Set(items,items.Length-1);
-            remove.Enabled=annotations.Enabled=items.Length>0;
+            annotations.Set(items,Math.Min(items.Length-1,Math.Max(0,selected)));
+            remove.Enabled=annotations.Enabled=applyMark.Enabled=items.Length>0;
         }
         finally {syncing=false;}
         Changed(false);
+        if(annotations.SelectedIndex>=0)SelectMark(annotations.SelectedIndex,false);
+        else {selected=-1;Tools();}
     }
     void UpdateStyle(bool commit)
     {
@@ -262,6 +267,8 @@ sealed class StudioEditor : Orbit
         }
         plan.Background=background.SelectedIndex;plan.Padding=padding.Value;plan.Radius=radius.Value;
         plan.Gain=gain.Value;plan.Fade=fade.Checked;
+        ReadTools();
+        Tools();
         Changed(commit);
     }
     void Changed(bool commit)
@@ -275,6 +282,9 @@ sealed class StudioEditor : Orbit
             historyIndex=history.Count-1;
         }
         if (sequence==null || renderPlan==null || renderPlan.First!=plan.First || renderPlan.Last!=plan.Last ||
+            !renderPlan.Parts.Select(s=>s.First+"-"+s.Last).SequenceEqual(plan.Parts.Select(s=>s.First+"-"+s.Last)) ||
+            !renderPlan.Speeds.Select(s=>s.First+"-"+s.Last+"-"+s.Percent)
+                .SequenceEqual(plan.Speeds.Select(s=>s.First+"-"+s.Last+"-"+s.Percent)) ||
             renderPlan.Cuts.Count!=plan.Cuts.Count || !renderPlan.Cuts.Select(s=>s.First+"-"+s.Last)
                 .SequenceEqual(plan.Cuts.Select(s=>s.First+"-"+s.Last)))
             sequence=plan.Timeline(doc);
@@ -285,7 +295,7 @@ sealed class StudioEditor : Orbit
         undo.Enabled=historyIndex>0;
         redo.Enabled=historyIndex+1<history.Count;
         save.Enabled=dirty;
-        timeline.SetPlan(plan,doc.Duration);
+        timeline.SetPlan(plan,doc.Duration,begin,end,selected);
         Status(Summary());
         if (Visible) Render();
     }
@@ -306,9 +316,10 @@ sealed class StudioEditor : Orbit
         if (historyIndex+direction<0 || historyIndex+direction>=history.Count) return;
         historyIndex+=direction;
         plan=Edition.Restore(history[historyIndex],doc);
+        if(renderPlan.First!=plan.First || renderPlan.Last!=plan.Last){begin=plan.First;end=plan.Last;}
         Sync();
     }
-    void ResetPlan() {plan=Edition.Original(doc);Commit();}
+    void ResetPlan() {plan=Edition.Original(doc);begin=0;end=plan.Last;selected=-1;Commit();}
     void SavePlan()
     {
         plan.Save(doc);
@@ -319,19 +330,18 @@ sealed class StudioEditor : Orbit
     }
     void Trim(int a,int b)
     {
-        plan.First=a;plan.Last=b;
+        begin=plan.First=a;end=plan.Last=b;
         position=Math.Max(a,Math.Min(position,b-1));
         Commit();
     }
     void Cut()
     {
-        if (plan.First==0 && plan.Last==doc.Duration)
+        if (begin==0 && end==doc.Duration)
             throw new InvalidOperationException("Сначала выделите отрезок на шкале.");
-        plan.Cuts.Add(new Edition.Span{First=plan.First,Last=plan.Last});
-        plan.First=0;plan.Last=doc.Duration;
+        plan.Cuts.Add(new Edition.Span{First=begin,Last=end});
+        begin=plan.First;end=plan.Last;
         Commit();
-        int i=Array.BinarySearch(sequence,position);
-        Seek(sequence[Math.Min(sequence.Length-1,i<0?~i:i)]);
+        Seek(sequence[SeekIndex(position)]);
     }
     void RestoreCuts() {plan.Cuts.Clear();Commit();}
     void JumpClick(int direction)
@@ -339,6 +349,15 @@ sealed class StudioEditor : Orbit
         int next=doc.NextClick(position,direction);
         if(next>=0) Seek(next);
         else Status("В этом направлении больше нет кликов.");
+    }
+    void FocusClick(int index)
+    {
+        var click=doc.Find(index);
+        if(click.X<0 || click.Y<0 || click.X>=doc.Width || click.Y>=doc.Height)return;
+        selected=plan.Points.Count;
+        plan.Points.Add(new Edition.Focus{X=click.X,Y=click.Y,First=Math.Max(0,index-doc.Fps/3),
+            Last=Math.Min(doc.Duration,index+2*doc.Fps),Zoom=Math.Max(150,plan.Zoom)});
+        Commit();Page(1);SelectMark(selected,true);
     }
     Edition.Span SpanAt(int index)
     {
@@ -355,10 +374,12 @@ sealed class StudioEditor : Orbit
     }
     void Place(Point start,Point end)
     {
-        if(page!=1 || playing || exporting) return;
+        if(playing || exporting)return;
+        if(page==4){MoveCamera(start,end);return;}
+        if(page!=1)return;
         Point a=plan.ToSource(doc,position,start),b=plan.ToSource(doc,position,end);
-        int begin=fixedRange.Checked?plan.First:position;
-        int finish=fixedRange.Checked?plan.Last:Math.Min(doc.Duration,position+duration.Value*doc.Fps);
+        int begin=fixedRange.Checked?this.begin:position;
+        int finish=fixedRange.Checked?this.end:Math.Min(doc.Duration,position+duration.Value*doc.Fps);
         var kind=(Edition.Tool)instrument.SelectedIndex;
         if (kind==Edition.Tool.Zoom)
         {
@@ -367,23 +388,29 @@ sealed class StudioEditor : Orbit
         }
         else
         {
-            if (kind==Edition.Tool.Text && String.IsNullOrWhiteSpace(caption.Text))
+            bool text=kind==Edition.Tool.Text || kind==Edition.Tool.Caption;
+            if (text && String.IsNullOrWhiteSpace(caption.Text))
                 throw new InvalidOperationException("Введите текст метки.");
-            if (kind!=Edition.Tool.Text && Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)<4)
+            if (!text && Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)<4)
                 throw new InvalidOperationException("Проведите мышью по кадру.");
             plan.Layers.Add(new Edition.Annotation{X=a.X,Y=a.Y,X2=b.X,Y2=b.Y,Kind=kind,
-                First=begin,Last=finish,Text=kind==Edition.Tool.Text?caption.Text:null,Colour=colour.SelectedIndex});
+                First=begin,Last=finish,Text=text?caption.Text:null,Colour=colour.SelectedIndex});
         }
+        selected=kind==Edition.Tool.Zoom?plan.Points.Count-1:plan.Points.Count+plan.Layers.Count-1;
         Commit();
-        syncing=true;
-        annotations.SelectedIndex=kind==Edition.Tool.Zoom?plan.Points.Count-1:annotations.Count-1;
-        syncing=false;
     }
     void Seek(int index)
     {
         StopPlayback();
         position=Math.Max(0,Math.Min(doc.Duration-1,index));
         Render();
+    }
+    Point CanvasPoint(Point pixel)
+    {
+        var image=preview.Frame;
+        if(image==null)return pixel;
+        var canvas=plan.Canvas(doc);
+        return new Point(pixel.X*canvas.Width/image.Width,pixel.Y*canvas.Height/image.Height);
     }
     void Render()
     {
@@ -392,10 +419,13 @@ sealed class StudioEditor : Orbit
         if(rendering || shuttingDown || exporting) { pending=true;return; }
         int frame=position;
         var options=renderPlan;
+        var output=options.Canvas(doc);
+        var target=MediaView.Fit(output,preview.ClientRectangle).Size;
+        if(target.Width>=output.Width || target.Height>=output.Height)target=output;
         rendering=true;
         pending=false;
         render=Task.Run(delegate{
-            try { mailbox.Offer(doc.Render(frame,options)); }
+            try { mailbox.Offer(doc.Render(frame,options,target)); }
             catch(Exception ex) { Post(()=>{StopPlayback();Status(ex.GetBaseException().Message);}); }
             finally
             {
@@ -406,14 +436,25 @@ sealed class StudioEditor : Orbit
             }
         });
     }
+    // Split pieces can be reordered. In that case the output timeline is
+    // not sorted by source frame and binary search is not valid.
+    int SeekIndex(int frame)
+    {
+        int nearest=-1;
+        for(int i=0;i<sequence.Length;i++)
+        {
+            if(sequence[i]==frame)return i;
+            if(sequence[i]>frame && (nearest<0 || sequence[i]<sequence[nearest]))nearest=i;
+        }
+        return nearest<0?sequence.Length-1:nearest;
+    }
     void Play()
     {
         if(playing) { StopPlayback();return; }
-        int at=Array.BinarySearch(sequence,position);
-        playStart=at>=0?at:~at;
+        playStart=SeekIndex(position);
         if(playStart>=sequence.Length-1) playStart=0;
         position=sequence[playStart];
-        if (plan.Gain!=0 && File.Exists(Path.ChangeExtension(doc.Name,".wav")))
+        if (EditedPcm.Available(doc,plan))
             audio=new StudioSound(doc,renderPlan,sequence,playStart,message=>Post(()=>Status(message)));
         playing=true;play.Text="Пауза";Tools();
         clock.Restart();ticker.Start();Render();
@@ -442,12 +483,16 @@ sealed class StudioEditor : Orbit
             TopMost=false;
             WindowState=FormWindowState.Normal;
             Bounds=normalBounds;
+            WindowState=previousState;
             full.Text="На весь экран · F11";
         }
         else
         {
-            normalBounds=Bounds;
-            Bounds=Screen.FromControl(this).Bounds;
+            previousState=WindowState;
+            normalBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            var screen=Screen.FromControl(this);
+            WindowState=FormWindowState.Normal;
+            Bounds=screen.Bounds;
             TopMost=true;
             full.Text="В окне · F11";
         }
@@ -458,14 +503,14 @@ sealed class StudioEditor : Orbit
         if (exporting) { cancelled=true;Status("Отменяю экспорт…");return; }
         StopPlayback();
         string path;
-        bool mp4;
+        bool mp4,gif;
         using(var dialog=new SaveFileDialog{Title="Экспорт записи",InitialDirectory=Path.GetDirectoryName(doc.Name),
               FileName=Path.GetFileNameWithoutExtension(doc.Name),
-              Filter="MP4 · H.264 / AAC|*.mp4|AVI · MJPEG / PCM|*.avi",OverwritePrompt=false})
+              Filter="MP4 · H.264 / AAC|*.mp4|GIF · анимация без звука|*.gif|AVI · MJPEG / PCM|*.avi",OverwritePrompt=false})
         {
             if(dialog.ShowDialog(this)!=DialogResult.OK || shuttingDown) return;
-            mp4=dialog.FilterIndex==1;
-            path=Path.ChangeExtension(dialog.FileName,mp4?".mp4":".avi");
+            mp4=dialog.FilterIndex==1;gif=dialog.FilterIndex==2;
+            path=Path.ChangeExtension(dialog.FileName,mp4?".mp4":gif?".gif":".avi");
             if(File.Exists(path))throw new IOException("Файл уже существует. Выберите другое имя.");
         }
         export.Text="Отменить";
@@ -479,6 +524,7 @@ sealed class StudioEditor : Orbit
             {
                 Action<int> progress=n=>Post(()=>Status("Экспорт · "+n+" %"));
                 if (mp4) Mp4.Export(doc,path,options,progress,()=>cancelled);
+                else if(gif)StudioGif.Export(doc,path,options,progress,()=>cancelled);
                 else doc.Export(path,options,progress,()=>cancelled);
                 result="Сохранено · "+path;
             }

@@ -202,6 +202,277 @@ static class MonitoringTests
         post(517,"Normal.exe",false,200);
         Check(drain(end.AddSeconds(3),(pid,name)=>pid==517).Count==0,"long process recorded by the normal snapshots");
     }
+    static bool Rejected(Action action)
+    {
+        try { action(); }
+        catch(TargetInvocationException e) { return e.InnerException is InvalidDataException; }
+        return false;
+    }
+
+    static void CoolingEditor(Assembly module)
+    {
+        var t=module.GetType("FanCurve",true);
+        Func<int[],object> create=points=>Make(t,points);
+        var graph=create(new[]{20,20,50,45,80,80});
+        Func<int[]> pack=()=>(int[])Call(t,"Pack",graph);
+        Check((int)Call(t,"Insert",graph,63,97)==2,"insert between temperatures");
+        Check(pack()[5]==80 && (int)Call(t,"Insert",graph,63,46)<0,"constrain level without duplicate temperatures");
+        Call(t,"Move",graph,2,130,4);
+        Check(String.Join(",",pack())=="20,20,50,45,79,45,80,80","constrain both axes and keep neighbours untouched");
+        for(int i=4;i<12;i++)Check((int)Call(t,"Split",graph)>=0,"add point in widest interval");
+        Check(pack().Length==24 && (int)Call(t,"Split",graph)<0,"upper point limit");
+        for(int i=12;i>2;i--)Check((int)Call(t,"Remove",graph,0)==0,"remove point");
+        Check(pack().Length==4 && (int)Call(t,"Remove",graph,0)<0,"lower point limit");
+        foreach(var points in new[] {
+            new[]{0,30,80,96},new[]{30,10,70,30},new[]{30,65,90,100},new[]{30,40,30,50},
+            new[]{30,70,50,55},new[]{30,50,60},new[]{25,80},new[]{30,70,80,110},new int[26]
+        }) Check(Rejected(()=>create(points)),"invalid graph");
+        var type=module.GetType("Tool+Settings",true);
+        var settings=Make(type);
+        type.GetField("Low").SetValue(settings,25);
+        var legacy=Call(type,"Graph",settings);
+        Check((int)Call(t,"At",legacy,40.0)==25,"legacy low point");
+        type.GetField("Curve").SetValue(settings,new[]{30,33,60,78,89,92});
+        var restored=Call(type,"Graph",settings);
+        Check((int)Call(t,"At",restored,40.0)==48 && (int)Call(t,"At",restored,90.0)==100,"read full graph before legacy fields");
+        type.GetField("Mix").SetValue(settings,3);
+        Check(Rejected(()=>Call(type,"Validate",settings)),"unknown sensor mix");
+        type.GetField("Mix").SetValue(settings,2);
+        type.GetField("Sensors").SetValue(settings,new[]{"gpu","gpu"});
+        Check(Rejected(()=>Call(type,"Validate",settings)),"duplicate sensor selection");
+        type.GetField("Sensors").SetValue(settings,new[]{"gpu"});
+        var bank=module.GetType("CoolingProfiles",true);
+        string dir=Path.Combine(Path.GetTempPath(),"sToolsCooling-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var a=Make(bank,dir);
+            Call(bank,"Save",a,"Работа",settings);
+            Call(bank,"Save",a,"Игры",Make(type));
+            Call(bank,"Save",a,"",settings);
+            var b=Make(bank,dir);
+            Call(bank,"LoadCatalog",b);
+            var current=Call(bank,"Load",b);
+            var stored=Call(bank,"Get",b,"рабОта");
+            Check((int)type.GetField("Mix").GetValue(current)==2 && ((string[])type.GetField("Sensors").GetValue(stored))[0]=="gpu",
+                "saved sensor selection and mix");
+            Check(String.Join(",",(int[])type.GetField("Curve").GetValue(stored))=="30,33,60,78,89,92","catalog round trip");
+            Call(bank,"Delete",b,"Работа");
+            Call(bank,"LoadCatalog",a);
+            Check(!(bool)Call(bank,"Contains",a,"Работа") && (bool)Call(bank,"Contains",a,"игры"),"remove one named profile");
+            Check(Rejected(()=>Call(bank,"Save",a,"__type",settings)),"reject reserved metadata keys");
+            File.WriteAllText(Path.Combine(dir,"cooling-settings.json"),"{\"Low\":24,\"Middle\":75,\"High\":91}");
+            Check((int)type.GetField("Low").GetValue(Call(bank,"Load",a))==24,"open a legacy settings file");
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
+    static void FanFiles(Assembly module)
+    {
+        var file=module.GetType("FanConfiguration",true);
+        var settings=module.GetType("Tool+Settings",true);
+        Func<object,Array> curves=o=>(Array)file.GetProperty("Graphs",Methods).GetValue(o,null);
+        string input=@"{
+            '__VERSION__':'290','FanControl':{
+                'Controls':[{'NickName':'Fan 3','Enable':true,'ForceApply':true,'ManualControl':true,'Calibration':[48,600]}],
+                'CustomSensors':[],'FanSensors':[],'TemperatureSensors':[{'Identifier':'Test X'}],
+                'FanCurves':[
+                    {'Name':'A','CommandMode':0,'SelectedTempSource':{'Identifier':'Test CPU'},
+                     'Points':['30,25','45,45','85,100'],'MaximumCommand':100,'HysteresisConfig':{
+                      'ResponseTimeUp':0,'ResponseTimeDown':8,'HysteresisValueUp':0,'HysteresisValueDown':2}},
+                    {'Name':'B','CommandMode':0,'Percent':42},
+                    {'Name':'C','CommandMode':1,'Points':['45,37','60,80']},
+                    {'Name':'D','MinimumTemperature':40,'MinimumFanSpeed':30,'MaximumTemperature':78,'MaximumFanSpeed':88},
+                    {'Name':'E','Points':['30,0','30.1,29.3','82.4,100']},
+                    {'Name':'F','Points':['40,28','60,90','55,50']},
+                    {'Name':'G','Points':['40,NaN','60,100']}
+                ]}, 'Sensors':{},'MainWindow':{}}".Replace('\'','"');
+        var cfg=Make(file,input);
+        var items=curves(cfg);
+        Check(items.Length==4,"percent graph, flat, linear and fractional graph only");
+        var entry=items.GetValue(0).GetType();
+        var values=entry.GetField("Settings",Methods).GetValue(items.GetValue(0));
+        Check((int)settings.GetField("Delay").GetValue(values)==8 && (int)settings.GetField("Hysteresis").GetValue(values)==2,
+            "downward response settings");
+        Check((bool)entry.GetField("Adjusted",Methods).GetValue(items.GetValue(3)),"explain normalised fractional points");
+        string copy=(string)Call(file,"Export",cfg,"Мой график","Test CPU",values);
+        Check(copy.Contains("\"Enable\":false") && copy.Contains("\"ManualControl\":false") && copy.Contains("\"ForceApply\":false"),
+            "disable every hardware control in exported copy");
+        Check(copy.Contains("\"Calibration\":[48,600]") && copy.Contains("\"90,100\""),"preserve calibration and append safety point");
+        var modified=curves(Make(file,copy));
+        var again=entry.GetField("Settings",Methods).GetValue(modified.GetValue(4));
+        Check(modified.Length==5 && String.Join(",",(int[])settings.GetField("Curve").GetValue(again))=="30,25,45,45,85,100",
+            "FanControl re-import");
+        Check((string)Call(file,"Export",cfg,"Мой график","Test CPU",values)==copy,"source object stays unchanged");
+        Check(Rejected(()=>Call(file,"Export",cfg,"A","Test CPU",values)),"duplicate curve name");
+        Check(Rejected(()=>Call(file,"Export",cfg,"More","Fake",values)),"unknown FanControl source");
+        Check(Rejected(()=>Make(file,input.Replace("290","500"))),"unknown schema");
+        Check(Rejected(()=>Make(file,input.Replace("\"Sensors\":{}","\"Sensors\":{\"$type\":\"x\"}"))),
+            "reject executable type metadata");
+        var old=Make(file,input.Replace("\"FanControl\"","\"Main\"").Replace("290","224"));
+        Check(curves(old).Length==4 && Rejected(()=>Call(file,"Export",old,"Copy","Test CPU",values)),"old schema is import only");
+        string path=Path.Combine(Path.GetTempPath(),"sToolsFan-"+Guid.NewGuid().ToString("N")+".json");
+        try
+        {
+            Call(file,"SaveCopy",null,path,copy);
+            bool collision=false;
+            try { Call(file,"SaveCopy",null,path,"{}"); }
+            catch(TargetInvocationException e) { collision=e.InnerException is IOException; }
+            Check(collision && File.ReadAllText(path)==copy,"never replace a saved configuration");
+        }
+        finally { if(File.Exists(path))File.Delete(path); }
+    }
+
+    static void Readings(Assembly module)
+    {
+        var preview=module.GetType("FanPreview",true);
+        var input=new[]{33.0,66.0,75.0};
+        Check((double)Call(preview,"Mix",null,input,0,3)==75 && (double)Call(preview,"Mix",null,input,1,3)==58 &&
+            (double)Call(preview,"Mix",null,input,2,3)==33,"max, mean and minimum temperatures");
+        Check(Call(preview,"Mix",null,input,0,4)==null && Call(preview,"Mix",null,new[]{Double.NaN},0,1)==null,
+            "no result for missing or invalid readings");
+        var sampleType=module.GetType("SensorSample",true);
+        var sensorType=module.GetType("Sensor",true);
+        var source=Make(sampleType);
+        Action<string,double,bool> add=(id,v,fan)=>{
+            var s=Make(sensorType);
+            sensorType.GetField("Id",Methods).SetValue(s,id);
+            sensorType.GetField("Name",Methods).SetValue(s,id);
+            sensorType.GetField("Fan",Methods).SetValue(s,fan);
+            sensorType.GetField("Value",Methods).SetValue(s,v);
+            Call(sampleType,"Add",source,s);
+        };
+        add("CPU",60,false);add("CPU",98,false);add("Fan",980,true);add("Broken",1000,false);
+        add("Off",Double.NaN,false);add("No RPM",-4,true);add("GPU",70,false);
+        var data=sampleType.GetField("Data",Methods).GetValue(source);
+        var feed=module.GetType("SensorFeed",true);
+        var selected=new HashSet<string>{"CPU"};
+        Check(((System.Collections.ICollection)data).Count==3 && (double)Call(feed,"Temperature",null,data,selected,0)==60,
+            "exclude duplicates, invalid readings and RPM");
+        selected.Add("Missing");
+        Check(Call(feed,"Temperature",null,data,selected,0)==null,"no fallback to unrelated sensor after disconnect");
+
+        using(var gate=new System.Threading.ManualResetEvent(false))
+        {
+            int calls=0;
+            Func<object> stalled=delegate { System.Threading.Interlocked.Increment(ref calls); gate.WaitOne(3000); return source; };
+            Func<Delegate> create=()=>System.Linq.Expressions.Expression.Lambda(
+                System.Linq.Expressions.Expression.Convert(
+                    System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(stalled)),sampleType)).Compile();
+            var job=Make(feed,create());
+            Call(feed,"Start",job,100L,true);
+            Call(feed,"Start",job,1000L,true);
+            Check((bool)Call(feed,"Collect",job,12500L),"stalled sensor expires");
+            gate.Set();
+            Check(System.Threading.SpinWait.SpinUntil(()=>(bool)Call(feed,"Collect",job,12600L),3000),"collect late result");
+            Check(calls==1 && !Object.ReferenceEquals(source,feed.GetProperty("Current",Methods).GetValue(job,null)),
+                "late result discarded, no overlapping sensor queries");
+            Call(feed,"Start",job,13000L,true);
+            Check(System.Threading.SpinWait.SpinUntil(()=>(bool)Call(feed,"Collect",job,13200L),3000) &&
+                Object.ReferenceEquals(source,feed.GetProperty("Current",Methods).GetValue(job,null)),"sensor reconnect");
+            Check((bool)Call(feed,"Collect",job,26000L) && !Object.ReferenceEquals(source,feed.GetProperty("Current",Methods).GetValue(job,null)),
+                "expire stale reading after hidden window resumes");
+        }
+    }
+
+    static void Applications(Assembly tasks)
+    {
+        Type tool=tasks.GetType("Tool",true),type=tasks.GetType("Tool+Row",true);
+        Func<object,string,object> get=(target,key)=>type.GetField(key,Methods).GetValue(target);
+        Action<object,string,object> set=(target,key,value)=>type.GetField(key,Methods).SetValue(target,value);
+        Array rows=Array.CreateInstance(type,5);
+        for(int i=0;i<5;i++)
+        {
+            object row=Make(type);
+            set(row,"name","Sample");
+            set(row,"id",42+i);
+            set(row,"start",2500L+i);
+            set(row,"cpu",i<2?20d:1d);
+            set(row,"gpu",i<2?42d:3d);
+            set(row,"memory",130L);
+            set(row,"threads",12);
+            set(row,"endpoints",i==0?"dummy":"");
+            set(row,"key",i<2?@"C:\One\sample.exe":i==2?@"C:\Other\sample.exe":null);
+            rows.SetValue(row,i);
+        }
+        var expanded=new HashSet<string>();
+        var grouped=(Array)Call(tool,"Grouped",null,rows,expanded,1,false);
+        object summary=grouped.GetValue(0);
+        Check(grouped.Length==4 && ((Array)get(summary,"members")).Length==2,
+            "only group matching image paths, keep unresolved rows separate");
+        Check((int)get(summary,"id")==0 && (long)get(summary,"start")==0L,
+            "aggregate has no process identity for actions");
+        Check((double)get(summary,"cpu")==40 && (double)get(summary,"gpu")==42 &&
+            (long)get(summary,"memory")==260 && (int)get(summary,"threads")==24,"CPU and RAM sums, maximum GPU engine");
+        expanded.Add(@"C:\One\sample.exe");
+        var opened=(Array)Call(tool,"Grouped",null,rows,expanded,1,false);
+        Check(opened.Length==6 && (int)get(opened.GetValue(1),"depth")==1 && (int)get(opened.GetValue(2),"id")==43,
+            "expand app into the original process identities");
+        Check((bool)Call(type,"Match",null,summary,opened.GetValue(0)) &&
+            !(bool)Call(type,"Match",null,summary,opened.GetValue(1)),"stable group selection");
+    }
+
+    static void ResourceHistory(Assembly history)
+    {
+        Type point=history.GetType("ResourcePoint",true),series=history.GetType("ResourceSeries",true);
+        Func<string,object> parse=s=>Call(point,"Parse",null,s);
+        var first=parse("20260203121030\t64\t80\t-\t4.18\t3.9\t65,2030,45,710,-,0.07,Пример, программа");
+        var second=parse("20260203121031\t12\t82\t43\t-\t15\t65,2030,10,805,39,0.12,Пример, программа");
+        Check(first!=null && second!=null,"read stored resource history");
+        var members=(Array)Call(point,"Processes",first);
+        var p=members.GetValue(0);
+        Check(members.Length==1 && (string)p.GetType().GetField("Name",Methods).GetValue(p)=="Пример, программа",
+            "commas and Unicode in process names");
+        var when=new DateTime(2026,2,3,12,10,30,DateTimeKind.Utc);
+        string line=(string)Call(point,"Encode",null,when,new[]{64d,80d,-1d,4.18,3.9},members);
+        Check(line=="20260203121030\t64\t80\t-\t4.18\t3.9\t65,2030,45,710,-,0.07,Пример, программа",
+            "resource history round trip in invariant culture");
+        foreach(string value in new[]{"","20260203121030\t1\t2\t3",line.Replace("64","101"),line.Replace("80","NaN")})
+            Check(parse(value)==null,"reject malformed measurements");
+        Check(((Array)Call(point,"Processes",parse(line.Replace("2030","0")))).Length==0,
+            "unknown process cannot be used as live identity");
+        var bins=Make(series,when,when.AddMinutes(15));
+        Call(series,"Add",bins,first);Call(series,"Add",bins,second);
+        Check(Object.ReferenceEquals(first,Call(series,"Get",bins,0,0)) &&
+            Object.ReferenceEquals(second,Call(series,"Get",bins,1,0)) &&
+            Object.ReferenceEquals(second,Call(series,"Get",bins,2,0)) &&
+            Object.ReferenceEquals(first,Call(series,"Get",bins,3,0)),"select leaders at actual metric peaks");
+        Check((int)Call(series,"Nearest",bins,2,1)==0 && (int)Call(series,"Nearest",bins,2,80)==-1,
+            "short gaps only, never fill large holes in history");
+        string dir=Path.Combine(Path.GetTempPath(),"sToolsHistory-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string stamp=Path.Combine(dir,"2026020312");
+            File.WriteAllLines(stamp+".perf",new[]{line,line.Replace("121030","121036"),line.Replace("121030","121042").Replace("2030","2070")});
+            File.WriteAllText(stamp+".tsv","20260203121030\tПик\t65\t2030\tПример, программа\t45\t710");
+            var files=new DirectoryInfo(dir).GetFiles();
+            foreach(var file in files)file.LastWriteTimeUtc=when.AddMinutes(4);
+            var app=history.GetType("Tool",true);
+            Func<int,long,int> count=(pid,start)=>{
+                var records=(System.Collections.IEnumerable)Call(app,"Entries",null,files,when,pid,start,(Func<bool>)(()=>false));
+                int total=0;foreach(var row in records)total++;
+                return total;
+            };
+            Check(count(65,2030)==2 && count(65,2070)==1,"combine snapshots with events once per run");
+            Check(count(0,0)==1,"no duplicate rows in full journal");
+            Check(Call(series,"Scan",null,files,when,when.AddMinutes(15),(Func<bool>)(()=>true))==null,
+                "cancel older graph requests");
+            Type rule=history.GetType("LaunchFilter",true);
+            var filter=Make(rule);
+            Call(rule,"Add",filter,"TALK.exe");
+            Check(!(bool)Call(rule,"Accept",filter,"Запуск","talk") && (bool)Call(rule,"Accept",filter,"Запуск","talker"),
+                "exact names for muted applications");
+            rule.GetField("Mode",Methods).SetValue(filter,2);
+            Call(rule,"Save",filter,stamp+".txt");
+            var copy=Call(rule,"Read",null,stamp+".txt");
+            Check(!(bool)Call(rule,"Accept",copy,"Запуск","other") && (bool)Call(rule,"Accept",copy,"Выход","other") &&
+                !(bool)Call(rule,"Accept",copy,"Выход","talk.exe"),"persisted alert preferences");
+            Check(Rejected(()=>Call(rule,"Add",filter,"*")),"no wildcard exclusion");
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
     static void Curves(Assembly cooling)
     {
         var t=cooling.GetType("FanPreview",true);
@@ -239,9 +510,14 @@ static class MonitoringTests
             var cooling=Assembly.LoadFile(Path.Combine(root,"cooling.exe"));
             Timeline(history);
             Processes(tasks);
+            Applications(tasks);
+            ResourceHistory(history);
             Bridge(tasks,history);
             Rules(tasks);
             Curves(cooling);
+            CoolingEditor(cooling);
+            FanFiles(cooling);
+            Readings(cooling);
             Console.WriteLine("Monitoring tests passed: "+checks);
             return 0;
         }

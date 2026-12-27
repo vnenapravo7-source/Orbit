@@ -18,6 +18,9 @@ pub struct Plan {
 pub struct Settings {
     pub plan: Plan,
     pub profiles: BTreeMap<String, Profile>,
+    /// Guard setting in percent, applied to each physical render mix only.
+    #[serde(default)]
+    pub ceiling: Option<u8>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {

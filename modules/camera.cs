@@ -193,6 +193,7 @@ partial class Tool : Orbit
             if(label.Height!=height)label.Height=height;
         };
         label.FontChanged+=delegate{resize();};label.SizeChanged+=delegate{resize();};
+        label.TextChanged+=delegate{resize();};
         resize();
         return label;
     }
