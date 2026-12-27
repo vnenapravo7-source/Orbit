@@ -14,14 +14,19 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             1 => "audio",
             2 => "battery",
             3 => "brightness",
+            4 => "camera",
             _ => return LRESULT(0),
         };
         ROOT.with(|r| {
             if let Some(weak) = r.borrow().as_ref() {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    let _ = ui.show();
-                    ui.window().set_minimized(false);
-                    ui.invoke_nav(page.into());
+                    if page=="camera" {
+                        ui.invoke_action("show-camera".into(),"".into(),0);
+                    } else {
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                        ui.invoke_nav(page.into());
+                    }
                 });
             }
         });
@@ -67,9 +72,12 @@ impl Drop for Tray {
         }
     }
 }
-pub fn existing() -> bool {
+pub fn existing(camera:bool) -> bool {
     unsafe {
         if let Ok(h) = FindWindowW(w!("sTools_Tray_v031"), None) {
+            if camera {
+                return PostMessageW(Some(h), WM_APP+1, WPARAM(4), LPARAM(0)).is_ok();
+            }
             return PostMessageW(Some(h), WM_APP, WPARAM(0), LPARAM(WM_LBUTTONUP as isize)).is_ok();
         }
         false
@@ -123,6 +131,23 @@ pub fn tray(ui: &crate::Hub, state: App) -> windows::core::Result<Tray> {
         Shell_NotifyIconW(NIM_ADD, &tray.0).ok()?;
         ROOT.with(|r| r.replace(Some(ui.as_weak())));
         Ok(tray)
+    }
+}
+// The brightness panel can also be opened from the hub. In that case
+// the mouse is over a button, not over the notification area.
+pub fn tray_center() -> Option<POINT> {
+    unsafe {
+        let icon = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: FindWindowW(w!("sTools_Tray_v031"), None).ok()?,
+            uID: 1,
+            ..Default::default()
+        };
+        let rect = Shell_NotifyIconGetRect(&icon).ok()?;
+        (rect.right > rect.left && rect.bottom > rect.top).then(|| POINT {
+            x: rect.left + (rect.right - rect.left) / 2,
+            y: rect.top + (rect.bottom - rect.top) / 2,
+        })
     }
 }
 pub fn settings() {

@@ -1,0 +1,47 @@
+camera	human_segmentation_pphumanseg	Сегментация фона	camera-models/human_segmentation_pphumanseg_2023mar.onnx	6163938	552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24	-
+camera	palm_detection_mediapipe	Обнаружение ладони	camera-models/palm_detection_mediapipe_2023feb.onnx	3905734	78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c	-
+camera	handpose_estimation_mediapipe	Жесты пальцев	camera-models/handpose_estimation_mediapipe_2023feb.onnx	4099621	db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c	-
+camera	portrait-yunet-2023mar	Положение лица	camera-models/portrait-yunet-2023mar.onnx	232589	8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4	-
+camera	portrait-modnet	Маска волос	camera-models/portrait-modnet.onnx	25888640	07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9	-
+camera	portrait-rvm-mobilenetv3	Видеомаска RVM	camera-models/portrait-rvm-mobilenetv3.onnx	14975696	88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828	-
+camera	portrait-midas-small-21	Глубина резкости	camera-models/portrait-midas-small-21.onnx	66764249	2d8c6cb8f415229daf1eb041024208e2608c9f98e17c81cc7c6ecb449c56fd58	-
+camera	stools-camera-detail-v1	Текстуры	camera-models/stools-camera-detail-v1.onnx	25873	c7ef93fbdacbf07a6938c383c021ab4f202543b49a95d92d4a657f13bbd5514a	-
+camera	stools-camera-motion-v1	Коррекция смаза	camera-models/stools-camera-motion-v1.onnx	25873	1f5f95272b13ac96b4e2703b2b79c21ec2ceaae34aebcb8deaeeffce4e7eaabe	-
+camera	stools-ort-1.24.4-x64	ONNX Runtime	camera-models/stools-ort-1.24.4-x64.dll	17328152	e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40	-
+voice	whisper-b5907	Движок Whisper	voice-models/whisper-b5907.zip	9168428	ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b	-
+voice	ggml-tiny-q5_1	tiny-q5_1	voice-models/ggml-tiny-q5_1.bin	32152673	818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7	-
+voice	ggml-base-q5_1	base-q5_1	voice-models/ggml-base-q5_1.bin	59707625	422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898	-
+voice	ggml-tiny	tiny	voice-models/ggml-tiny.bin	77691713	be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21	-
+voice	ggml-base	base	voice-models/ggml-base.bin	147951465	60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe	-
+voice	ggml-small-q5_1	small-q5_1	voice-models/ggml-small-q5_1.bin	190085487	ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb	-
+voice	ggml-parakeet-tdt-0.6b-v3-q4_0	Parakeet-q4_0	voice-models/ggml-parakeet-tdt-0.6b-v3-q4_0.bin	355615679	aa7fe2f5fb47d863ca23e8b1d490632d63a2599f515268b6d6bd656158dad45e	-
+voice	ggml-small	small	voice-models/ggml-small.bin	487601967	1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b	-
+voice	ggml-medium-q5_0	medium-q5_0	voice-models/ggml-medium-q5_0.bin	539212467	19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f	-
+voice	ggml-large-v3-turbo-q5_0	large-v3-turbo-q5_0	voice-models/ggml-large-v3-turbo-q5_0.bin	574041195	394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2	-
+voice	ggml-parakeet-tdt-0.6b-v3-q8_0	Parakeet-q8_0	voice-models/ggml-parakeet-tdt-0.6b-v3-q8_0.bin	668757119	4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e	-
+voice	ggml-large-v3-q5_0	large-v3-q5_0	voice-models/ggml-large-v3-q5_0.bin	1081140203	d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1	-
+desktop	smooth	Smooth 0.6.0	Smooth/0.6.0/smooth.exe	4145664	bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8	-
+cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64.zip	12457493	be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd	KuroCat/sphynx-5.2.5-r5/app
+wall	asciilive	AsciiLive 1.7.1	AsciiLive/1.7.1.zip	54989293	a6afaa2e4b6cbf2d544c9836a10adc77c7c14ab24104f9b915e0c7a2d9f9c1e3	AsciiLive/1.7.1
+timer	timer	Task Timer 1.0.0	TaskTimer/1.0.0.zip	298223	02ae5eabd14b405ee372304ef290b6e1d2e5c3e558151b5d75011c4aca6ee40e	TaskTimer
+pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app.zip	62243681	38222c2349525f23975406fde814f5d8aacb6d4887e1ba6c8d725d0e5abec053	CodexPets/0.13.1
+pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes.zip	59118123	0f275546c8f100716e2702b273f482caee65702f7ae92ff4374349858cdf2719	CodexPets/0.13.1
+tasks	argus	Argus · общий с «Историей»	Argus/0.9.2/Argus_0.9.2_x64.exe	63747464	839be7cef06f5ce3321eb036329ff177396bd10995528fd63c2571c21d61eb1f	-
+trace	stuttometer	Stuttometer 0.16.2	Stuttometer/0.16.2/windows-x64.zip	1373504	34dbe5ce0130618394561fbbb873aed72a535a2e79468e412190f659877836d0	Stuttometer/0.16.2/app
+cooling	fancontrol	FanControl 291	FanControl/291/FanControl_291_net_4_8.zip	13484881	718af5b7424be90a69b13af0a7977eff333467b14b002d7c21fdaa845fecb4be	FanControl/291/app
+convert	ffmpeg	FFmpeg 9.1	convert/ffmpeg-9.1/ffmpeg.exe	110590976	ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07	-
+convert	ffmpeg	FFmpeg 9.1	convert/ffmpeg-9.1/LICENSE	35147	8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903	-
+retired	retired	Устаревшие модели	camera-models/stools-camera-deblock-v1.onnx	25873	32d6a9400a89434cf7c84dd2c262f6c81fc6c22b3e8c46ddb3af48b21afc1819	-
+retired	retired	Устаревшие модели	camera-models/stools-camera-night-v1.onnx	25873	b612226a9773be55358cfb803b5f703abc5cf73d323b5088472181cd9f961d4c	-
+retired	retired	Устаревшие модели	camera-models/stools-camera-noise-v1.onnx	25873	893395f14984a9efa9da80b299a68ca3527bcad949ebd5bec7ed640170abb87f	-
+retired	retired	Устаревшие модели	camera-models/stools-camera-x15-v1.onnx	28773	ed72ef9d9bc8abf9bf5da4d02d27e7cc34be15fcd90885b1550c18afaf60e999	-
+retired	retired	Устаревшие модели	camera-models/stools-camera-x2-v1.onnx	32833	08652dcaacfb9aaff8fdc9191c04b887c67c8a6e8df041611953b29e2bfe54f2	-
+retired	retired	Устаревшие модели	camera-models/espcn-fast-x2.onnx	36255	e46115fa91d3d6496f66ec74c17201428a6b4f3c6edf4a1f795586a683ce8b55	-
+retired	retired	Устаревшие модели	camera-models/espcn-quality-x2.onnx	195941	bd067f96bbeb14d0447ee2e5194f0c482605026ef0f1d40d1dfd99f538ff8e0f	-
+retired	retired	Устаревшие модели	camera-models/face_landmarks.onnx	4864717	111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac	-
+retired	retired	Устаревшие модели	camera-models/iris_landmarks.onnx	2683089	e3c8ae73a21415e396688d655d5f1d9e1cb5a01b7ed19962de76c06458bfddcb	-
+retired	retired	Устаревшие модели	camera-models/skin384.onnx	53565256	0efba47f47c31c932f823cbe8fe0f7c3c945cb042367a473e0f51e8cd272b1e2	-
+retired	retired	Устаревшие модели	camera-models/skin512.onnx	53565389	989510659aba7d65ce0810ad883166e0e38ad640bcc5cf2919a1f644bfd2baa1	-
+retired	retired	Устаревшие модели	camera-models/skin_segmenter.onnx	16453469	e5538d87d7de2308b04c55c8927ba7f2e471d9e88975d93a7298252e87eead6e	-
+retired	retired	Устаревшие модели	camera-models/fastdvdnet-5-192.onnx	9930014	1e48fe1deee1f9d0160aee4d3ed98db1d89866ee94c8d2d269de08e9e58c1f03	-
+retired	retired	Устаревшие модели	camera-models/realbasicvsr-3-128.onnx	33672523	c7290f8324e262985697dd0e866471c9dca6b669fe5dcecb1ef1b3f11172d46a	-

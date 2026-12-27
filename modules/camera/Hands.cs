@@ -3,7 +3,29 @@ using System;
 [Flags]
 enum HandActions
 {
-    None=0,Palm=1,Victory=2,Fist=4,Wave=8,Shush=16,Horns=32,All=Palm|Victory|Fist|Wave|Shush|Horns
+    None=0,Palm=1,Victory=2,Fist=4,Shush=16,Horns=32,All=Palm|Victory|Fist|Shush|Horns
+}
+
+struct GestureDelays
+{
+    internal int Cover,Palm,Shush,Victory,Horns,Fist;
+    internal static int Clamp(int value,int fallback)
+    {
+        return value>0?Math.Max(250,Math.Min(2500,value)):fallback;
+    }
+    internal int Milliseconds(Pose pose)
+    {
+        switch(pose)
+        {
+            case Pose.Cover:return Clamp(Cover,475);
+            case Pose.Palm:return Clamp(Palm,925);
+            case Pose.Shush:return Clamp(Shush,850);
+            case Pose.Victory:return Clamp(Victory,900);
+            case Pose.Horns:return Clamp(Horns,950);
+            case Pose.Fist:return Clamp(Fist,1000);
+            default:return 925;
+        }
+    }
 }
 
 sealed class GestureInfo
@@ -27,7 +49,7 @@ sealed class GestureInfo
 struct HandDetection
 {
     public float X,Y,Span,Upright,Confidence;
-    public bool UncertainRelease,WeakProposal;
+    public bool UncertainRelease,WeakProposal,Suppressed;
     public HandProjection Projection;
 }
 
@@ -55,14 +77,16 @@ sealed class GestureStream
     {
         lock(gate)return (enabled&gesture)!=0;
     }
-    internal void Configure(HandActions desired,bool black,bool lens,long now)
+    internal void Configure(HandActions desired,bool black,bool lens,long now,GestureDelays delays=default(GestureDelays))
     {
         lock(gate)
         {
-            if(desired==enabled && hidden==black && coverEnabled==lens)return;
+            bool retimed=!latch.Delays.Equals(delays);
+            if(!retimed && desired==enabled && hidden==black && coverEnabled==lens)return;
+            latch.Delays=delays;
             after=now;
             pending=Pose.None;
-            if(enabled!=desired || hidden!=black)latch.CancelCandidate(hidden!=black);
+            if(retimed || enabled!=desired || hidden!=black)latch.CancelCandidate(hidden!=black);
             if(!lens)obscured=false;
             enabled=desired;
             hidden=black;
@@ -129,17 +153,23 @@ sealed class GestureStream
         {
             if(enabled==HandActions.None || stamp<after || now-stamp>430 || obscured || Busy(now))return;
             var allowed=hidden?enabled&(HandActions.Palm|HandActions.Fist|HandActions.Shush):enabled;
+            if(hand.Suppressed)
+            {
+                latch.CancelCandidate();
+                Show(Pose.None,0,0,false,now,"");
+                return;
+            }
             var fired=latch.Observe(pose,hand,detected,allowed,stamp);
             var what=fired!=Pose.None?fired:latch.Current;
             if(what==Pose.None && detected && !hand.WeakProposal && hand.Confidence>.78f &&
                 !GestureLatch.Raised(pose,hand.Upright) && hand.Upright>=-1)
             {
-                bool open=pose==Pose.Palm && (allowed&(HandActions.Palm|HandActions.Wave))!=0;
+                bool open=pose==Pose.Palm && (allowed&HandActions.Palm)!=0;
                 bool sign=(pose==Pose.Victory && (allowed&HandActions.Victory)!=0) ||
                     (pose==Pose.Horns && (allowed&HandActions.Horns)!=0);
                 if(open || sign)
                 {
-                    Show(open && (allowed&HandActions.Palm)==0?Pose.Wave:pose,0,hand.Confidence,false,now,
+                    Show(pose,0,hand.Confidence,false,now,
                         "Поверните кисть пальцами вверх");
                     return;
                 }
@@ -149,9 +179,6 @@ sealed class GestureStream
             {
                 case Pose.Palm:
                     text=fired!=Pose.None?(hidden?"Ладонь · вернуть кадр":"Ладонь · скрыть кадр"):"Держите ладонь неподвижно";
-                    break;
-                case Pose.Wave:
-                    text=fired!=Pose.None?"Взмах · снимок":"Помашите вправо и влево";
                     break;
                 case Pose.Victory:
                     text=fired!=Pose.None?"Знак V · снимок":"Удерживайте знак V";

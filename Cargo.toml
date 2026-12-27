@@ -29,5 +29,3 @@ strip=true
 # Keep the patch reproducible on both CI and clean Windows builds.
 [patch.crates-io]
 i-slint-backend-winit={path="vendor/i-slint-backend-winit"}
-[features]
-offline=[]

@@ -88,6 +88,27 @@ static class PoseGeometry
         return true;
     }
 
+    // A resting chin, mouth or cheek should never stop a recording. Require
+    // a detected face and the whole fist beyond a face-relative safety margin.
+    internal static bool FistOutside(float[] points,HandProjection crop,Size size,RectangleF face)
+    {
+        if(points==null || points.Length!=63 || size.Width<1 || size.Height<1 ||
+           !(face.Left>=0 && face.Top>=0 && face.Right<=1 && face.Bottom<=1 &&
+             face.Width*size.Width>=22 && face.Height*size.Height>=28))return false;
+        var zone=new RectangleF(face.X*size.Width,face.Y*size.Height,face.Width*size.Width,face.Height*size.Height);
+        zone.Inflate(zone.Width*.38f,zone.Height*.28f);
+        float left=Single.MaxValue,right=Single.MinValue,top=Single.MaxValue,bottom=Single.MinValue;
+        for(int i=0;i<21;i++)
+        {
+            var p=crop.Pixel(points,i);
+            if(!(p.X>0 && p.Y>0 && p.X<size.Width && p.Y<size.Height))return false;
+            left=Math.Min(left,p.X);right=Math.Max(right,p.X);
+            top=Math.Min(top,p.Y);bottom=Math.Max(bottom,p.Y);
+        }
+        return right-left>9 && bottom-top>9 && (right<zone.Left || left>zone.Right ||
+            bottom<zone.Top || top>zone.Bottom);
+    }
+
     internal static bool? Match(float[][] outputs,Size input,VisionImage photo,HandProjection crop,float[] points)
     {
         PointF[] landmarks;
@@ -97,7 +118,7 @@ static class PoseGeometry
 }
 
 // Owned by the hands worker only. YuNet is never downloaded here, and a
-// missing or unsupported face model cannot disable the other five gestures.
+// missing face model only disables gestures that require a face reference.
 sealed class MouthLocator : IDisposable
 {
     readonly string folder;
@@ -109,7 +130,7 @@ sealed class MouthLocator : IDisposable
     internal MouthLocator(string directory,bool hardware,Action<string> notify)
     {folder=directory;gpu=hardware;message=notify;}
 
-    internal bool? Check(VisionImage photo,HandProjection crop,float[] points,long now)
+    internal bool? Check(VisionImage photo,HandProjection crop,float[] points,long now,bool fist=false)
     {
         if(now<retry)return null;
         Size size=photo.MouthInput(input);
@@ -118,7 +139,15 @@ sealed class MouthLocator : IDisposable
             try
             {
                 if(model==null)model=new WinModel(folder,PortraitEngine.FaceModel,gpu);
-                return PoseGeometry.Match(model.Evaluate(input),size,photo,crop,points);
+                var result=model.Evaluate(input);
+                if(fist)
+                {
+                    PointF[] landmarks;
+                    var face=PortraitInference.Detect(result,size.Width,size.Height,RectangleF.Empty,null,out landmarks);
+                    return landmarks!=null && landmarks.Length==5 &&
+                        PoseGeometry.FistOutside(points,crop,new Size(photo.Width,photo.Height),face);
+                }
+                return PoseGeometry.Match(result,size,photo,crop,points);
             }
             catch(Exception e)
             {
@@ -126,14 +155,18 @@ sealed class MouthLocator : IDisposable
                 if(gpu)
                 {
                     gpu=false;
-                    message("Жест «Тшш» переключён на CPU. "+e.GetBaseException().Message);
+                    message("Определение лица переключено на CPU. "+e.GetBaseException().Message);
                     continue;
                 }
                 retry=now+15000;
-                message("Жест «Тшш» временно недоступен. "+e.GetBaseException().Message);
+                message("Жесты «Тшш» и «Кулак» временно недоступны. "+e.GetBaseException().Message);
                 return null;
             }
         }
+    }
+    internal bool FistAway(VisionImage photo,HandProjection crop,float[] points,long now)
+    {
+        return Check(photo,crop,points,now,true)==true;
     }
     void ReleaseModel()
     {

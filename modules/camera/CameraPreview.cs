@@ -47,6 +47,39 @@ sealed class CameraPreview : MediaView
         if(before!=null)before.Dispose();
         before=null;dragging=false;Invalidate();
     }
+    internal Action<int> ZoomChanged;
+    int wheelDelta;
+    internal bool ZoomAt(Point pt,int delta)
+    {
+        var zone=Area;
+        if(Black || Frame==null || dragging || panning || !zone.Contains(pt) || zone.Width<1 || zone.Height<1)return false;
+        wheelDelta+=delta;
+        while(Math.Abs(wheelDelta)>=120)
+        {
+            int direction=Math.Sign(wheelDelta);
+            wheelDelta-=direction*120;
+            int next=direction>0?Math.Min(4,magnification*2):Math.Max(1,magnification/2);
+            if(next==magnification)continue;
+            float u=(pt.X-zone.Left)/(float)zone.Width-.5f;
+            float v=(pt.Y-zone.Top)/(float)zone.Height-.5f;
+            float change=1f/magnification-1f/next;
+            centerX=Limit(centerX+u*change,.5f/next);
+            centerY=Limit(centerY+v*change,.5f/next);
+            Zoom(next);
+            if(ZoomChanged!=null)ZoomChanged(next);
+        }
+        return true;
+    }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if(ZoomAt(e.Location,e.Delta))
+        {
+            var handled=e as HandledMouseEventArgs;
+            if(handled!=null)handled.Handled=true;
+            return;
+        }
+        base.OnMouseWheel(e);
+    }
     internal void Zoom(int multiple)
     {
         magnification=multiple==2 || multiple==4 ? multiple:1;
@@ -65,6 +98,7 @@ sealed class CameraPreview : MediaView
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        Focus();
         if(Black || Frame==null || !Area.Contains(e.Location))return;
         if(before!=null && e.Button==MouseButtons.Left &&
             (magnification==1 || Math.Abs(e.X-Area.Left-Area.Width*split)<26))
@@ -252,11 +286,6 @@ static class GestureSymbol
                     g.DrawLine(p,x+dx+4,y,x+4,20);
                 }
                 g.DrawLine(p,31,20,29,25);
-                if(pose==Pose.Wave)
-                {
-                    g.DrawArc(p,-1,1,13,16,145,86);
-                    g.DrawArc(p,25,0,10,15,-42,80);
-                }
             }
         }
         g.Restore(state);

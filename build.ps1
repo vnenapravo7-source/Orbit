@@ -27,18 +27,6 @@ try {
     $cameraManifest = 'modules/camera/virtual/Cargo.toml'
     cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
     if ($LASTEXITCODE) { throw 'Virtual camera source build failed' }
-    $raisr = "$bin\stools_raisr.dll"
-    rustc tools/raisr/lib.rs --edition=2021 --crate-type=cdylib --crate-name stools_raisr --target $target -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB -C link-arg=/NOENTRY -o $raisr
-    if ($LASTEXITCODE) { throw 'RAISR accelerator build failed' }
-    $bytes = [IO.File]::ReadAllBytes((Resolve-Path $raisr).Path)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
-    $out = [IO.File]::Create("$($PWD.Path)\$raisr.gz")
-    try {
-        $out.Write($hash, 0, $hash.Length)
-        $gz = [IO.Compression.GZipStream]::new($out, [IO.Compression.CompressionLevel]::Optimal)
-        try { $gz.Write($bytes, 0, $bytes.Length) } finally { $gz.Dispose() }
-    } finally { $out.Dispose() }
     $prevSource = $env:STOOLS_CAMERA_DLL
     try {
         $env:STOOLS_CAMERA_DLL = (Resolve-Path "$bin\stools_camera_source.dll").Path
@@ -46,18 +34,24 @@ try {
         Set-Content -LiteralPath "$bin\camera-source.sha256" -Encoding ASCII -Value $digest
         cargo build --manifest-path $cameraManifest --locked --target $target --target-dir target --release --bin stools-camera-setup
         if ($LASTEXITCODE) { throw 'Virtual camera installer build failed' }
+        if ($Test) {
+            cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --bin stools-camera-setup
+            if ($LASTEXITCODE) { throw 'Virtual camera installer tests failed' }
+        }
     } finally { $env:STOOLS_CAMERA_DLL = $prevSource }
     $readers = @('modules/shared/DocumentReader.cs','modules/shared/OfficeReader.cs','modules/shared/ExplorerView.cs')
     foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
         if ($id -in @('preview','convert')) { $sources += $readers }
-        if ($id -in @('timer','pets','desktop','history','tasks','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
+        if ($id -in @('timer','pets','desktop','cat','history','tasks','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
+        if ($id -in @('timer','pets','wall','cat','trace','cooling')) {
+            $sources += @('/define:CLEAN_ARCHIVE','/resource:modules/shared/components.tsv,sTools.Components.tsv')
+        }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
-        if ($id -in @('pets','timer','desktop')) { $sources += '/define:PRELOAD' }
+        if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
         if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
-        if ($id -eq "cat") { foreach ($res in Get-ChildItem modules/sphynx/*.json) { $sources += "/resource:$($res.FullName),sTools.$($res.Name)" } }
         if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if ($id -eq 'layout') {
             foreach ($res in Get-ChildItem modules/layout/browser -File) {
@@ -68,8 +62,8 @@ try {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
-        if ($id -in @('home','voice','wall','tasks','history','cooling','trace','layout','cat')) { $sources += 'modules/camera/MediaUi.cs' }
-        if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256","/resource:$raisr.gz,sTools.Raisr.bin") }
+        if ($id -in @('home','voice','tasks','history','cooling','trace','layout')) { $sources += 'modules/camera/MediaUi.cs' }
+        if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         if ($Test -and $id -in @('camera','studio')) {
@@ -80,7 +74,7 @@ try {
             if ($LASTEXITCODE) { throw "$entry tests failed" }
         }
         if ($Test -and $id -eq 'camera') {
-            foreach ($suite in @('Resolution','Portrait','Matte','Gesture','Workbench','Relight','Raisr','Pro','VirtualCamera','Resize','CameraShot')) {
+            foreach ($suite in @('Resolution','Portrait','Matte','Gesture','Workbench','BackgroundMotion','Pro','VirtualCamera','Resize','CameraShot')) {
                 $testSources = $sources + @("/main:${suite}Tests", "tests/$suite.cs")
                 Build-ManagedModule exe "target/${suite}Tests.exe" $testSources
                 & "./target/${suite}Tests.exe"
@@ -116,19 +110,19 @@ try {
     }
     Set-Content -Path packages.sha256 -Value $manifest -Encoding Ascii
     cargo build --locked --target $target --target-dir target --release --bin hub
-    if ($LASTEXITCODE) { throw 'Orbit build failed' }
+    if ($LASTEXITCODE) { throw 'sTools build failed' }
     Copy-Item "$bin\hub.exe" dist\sTools.exe
-    cargo build --locked --target $target --target-dir target --release --features offline --bin hub
-    if ($LASTEXITCODE) { throw 'Offline build failed' }
-    Copy-Item "$bin\hub.exe" dist\sTools-Full.exe
     if ($Test) {
-        cargo test --locked --features offline --target $target --target-dir target --release
+        cargo test --locked --target $target --target-dir target --release
         if ($LASTEXITCODE) { throw 'Native checks failed' }
         cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
         if ($LASTEXITCODE) { throw 'Virtual camera tests failed' }
-        Build-ManagedModule exe 'target/SphynxTests.exe' @('tests/Sphynx.cs','modules/cat/Model.cs','modules/cat/Placement.cs')
+        Build-ManagedModule exe 'target/CameraIdentityTests.exe' @('/main:CameraIdentityTests','tests/CameraIdentity.cs','modules/camera/CameraIdentity.cs')
+        & ./target/CameraIdentityTests.exe
+        if ($LASTEXITCODE) { throw 'Camera identity tests failed' }
+        Build-ManagedModule exe 'target/SphynxTests.exe' @('/main:SphynxTests','tests/Sphynx.cs','modules/Common.cs','modules/shared/Portable.cs','modules/cat.cs')
         & ./target/SphynxTests.exe
-        if ($LASTEXITCODE) { throw 'Sphynx GLB tests failed' }
+        if ($LASTEXITCODE) { throw 'Sphynx original package tests failed' }
         Build-ManagedModule exe 'target/MonitoringTests.exe' @('tests/Monitoring.cs')
         & ./target/MonitoringTests.exe (Resolve-Path 'dist/packages').Path
         if ($LASTEXITCODE) { throw 'Monitoring tests failed' }

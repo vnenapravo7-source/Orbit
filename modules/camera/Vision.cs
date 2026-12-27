@@ -4,7 +4,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 
-enum Pose { None, Palm, Victory, Fist, Wave, Cover, Shush, Horns }
+enum Pose { None, Palm, Victory, Fist, Cover, Shush, Horns }
 
 // A small, immutable RGB copy. Never keep a pointer to a DirectShow sample on
 // the inference thread. Resample before applying any virtual background.
@@ -12,7 +12,9 @@ sealed partial class VisionImage
 {
     internal readonly int Width,Height;
     readonly byte[] rgb;
-    internal unsafe VisionImage(Bitmap image)
+    readonly BackgroundMotion.Reference backgroundReference;
+    internal VisionImage(Bitmap image):this(image,true){}
+    internal unsafe VisionImage(Bitmap image,bool track)
     {
         int w=image.Width,h=image.Height;
         double scale=Math.Min(1,448.0/Math.Max(w,h));
@@ -24,6 +26,7 @@ sealed partial class VisionImage
             if (bits.Scan0==IntPtr.Zero || bits.Stride<w*4 || w>8192 || h>8192 ||
                 (long)h*bits.Stride>Int32.MaxValue)
                 throw new InvalidOperationException("Неверная геометрия кадра.");
+            if(track)backgroundReference=new BackgroundMotion.Reference(bits);
             int i=0;
             for (int y=0;y<Height;y++)
             {
@@ -65,7 +68,7 @@ sealed partial class VisionImage
     }
     internal PersonMask Segment(float[] scores,long time,PersonMask previous)
     {
-        var result=new PersonMask(scores,time,previous);
+        var result=new PersonMask(scores,time,previous){Reference=backgroundReference};
         BackgroundGuide.Refine(result,rgb,Width,Height);
         return result;
     }
@@ -196,7 +199,7 @@ static class HandPose
         observation.UncertainRelease=!(certainty>=.78f && certainty<=1.001f);
         Pose pose=Classify(points,certainty);
         // A weak preliminary crop is admitted only after strong landmark
-        // evidence, never for a palm, fist, wave or V.
+        // evidence, never for a palm, fist or V.
         if(observation.WeakProposal && certainty<.91f)
         {
             index=false;
@@ -240,10 +243,10 @@ static class HandPose
 sealed class GestureLatch
 {
     Pose candidate,held;
-    long last,began,moved,firstTurn,cooldown,absent=-1,releaseBegan,lastRelease;
-    int direction,turns,evidence,missing,releases;
-    float anchor,anchorY,extreme,prevX,prevY,prevSpan;
-    bool startedWave;
+    long last,began,moved,cooldown,absent=-1,releaseBegan,lastRelease;
+    int evidence,missing,releases;
+    float anchor,anchorY,prevX,prevY,prevSpan;
+    internal GestureDelays Delays;
     public Pose Current {get;private set;}
     public double Progress {get;private set;}
     public bool Held {get{return held!=Pose.None && held==candidate;}}
@@ -253,9 +256,8 @@ sealed class GestureLatch
         if(switchingPrivacy && candidate==Pose.Palm)held=Pose.Palm;
         Current=candidate=Pose.None;
         Progress=0;
-        direction=turns=evidence=missing=0;
+        evidence=missing=0;
         absent=-1;
-        startedWave=false;
     }
     public void Reset() {CancelCandidate();held=Pose.None;cooldown=last=0;releases=0;}
     public Pose Observe(Pose pose,float x,long now)
@@ -302,8 +304,7 @@ sealed class GestureLatch
             return Pose.None;
         }
         absent=-1;missing=0;
-        bool canPalm=(enabled&HandActions.Palm)!=0,canWave=(enabled&HandActions.Wave)!=0;
-        if((pose==Pose.Palm && !canPalm && !canWave) ||
+        if((pose==Pose.Palm && (enabled&HandActions.Palm)==0) ||
            (pose==Pose.Victory && (enabled&HandActions.Victory)==0) ||
            (pose==Pose.Horns && (enabled&HandActions.Horns)==0) ||
            (pose==Pose.Shush && (enabled&HandActions.Shush)==0) ||
@@ -320,61 +321,25 @@ sealed class GestureLatch
         {
             CancelCandidate();
             candidate=pose;
-            anchor=extreme=x;
+            anchor=x;
             anchorY=y;
             began=moved=now;
         }
         prevX=x;prevY=y;prevSpan=hand.Span;
         last=now;
-        Current=pose==Pose.Palm && !canPalm?Pose.Wave:pose;
+        Current=pose;
         if(held==pose){Progress=1;return Pose.None;}
         if(hand.Confidence>=.77f)evidence=Math.Min(evidence+1,60);
-        if(pose==Pose.Palm)
-        {
-            double step=Math.Max(.058,Math.Min(.14,.69*hand.Span));
-            if(direction!=0 && now-firstTurn>1580)
-            {
-                extreme=x;
-                direction=turns=0;
-            }
-            if(direction==0 && Math.Abs(x-extreme)>step)
-            {
-                direction=x>extreme?1:-1;firstTurn=now;extreme=x;
-            }
-            if(direction!=0)
-            {
-                if((x-extreme)*direction>0)extreme=x;
-                else if((x-extreme)*direction < -step)
-                {
-                    direction=-direction;
-                    extreme=x;
-                    startedWave=true;
-                    turns++;
-                    if(canWave && turns>=2 && evidence>=4 && now-firstTurn>=185)
-                    {
-                        held=pose;cooldown=now+800;
-                        Progress=1;
-                        Current=Pose.Wave;
-                        return Pose.Wave;
-                    }
-                }
-            }
-            // A wave must never become a privacy toggle when the user stops.
-            if(startedWave || !canPalm)
-            {
-                Current=canWave?Pose.Wave:Pose.None;
-                Progress=canWave && direction!=0?Math.Min(.85,(turns+1)/3.0):0;
-                return Pose.None;
-            }
-        }
         if(Math.Abs(x-anchor)>.05 || Math.Abs(y-anchorY)>.09)
         {
             moved=now;
             anchor=x;anchorY=y;
         }
-        int hold=pose==Pose.Palm?925:pose==Pose.Horns?950:pose==Pose.Shush?850:pose==Pose.Victory?900:690;
-        Progress=Math.Max(0,Math.Min(1,Math.Min((now-began)/(double)hold,(now-moved)/(double)(hold-125))));
-        if(Progress<1 || evidence<5 || hand.Confidence<.77f)return Pose.None;
+        int hold=Delays.Milliseconds(pose);
+        int stable=Math.Max(200,hold-Math.Min(125,hold/5));
+        Progress=Math.Max(0,Math.Min(1,Math.Min((now-began)/(double)hold,(now-moved)/(double)stable)));
+        int required=hold<400?3:hold<600?4:5;
+        if(Progress<1 || evidence<required || hand.Confidence<(pose==Pose.Fist?.88f:.77f))return Pose.None;
         held=pose;
         cooldown=now+330;
         return pose;
@@ -383,18 +348,22 @@ sealed class GestureLatch
 
 sealed class PersonMask
 {
-    internal readonly byte[] Alpha=new byte[192*192];
+    internal readonly byte[] Alpha;
+    internal BackgroundMotion.Reference Reference;
     internal byte[] HighRes;
     internal int HighSize;
     internal int Side { get{return HighRes!=null && HighSize>=192 && HighSize<=1024 &&
         HighRes.Length==HighSize*HighSize ? HighSize:192;} }
     internal byte[] Matte { get{return Side==192?Alpha:HighRes;} }
     public readonly long Time;
-    internal PersonMask(long time){Time=time;}
-    public PersonMask(float[] scores,long time,PersonMask previous)
+    internal PersonMask(long time):this(time,new byte[192*192],null,0){}
+    internal PersonMask(long time,byte[] alpha,byte[] high,int side)
+    {
+        Time=time;Alpha=alpha;HighRes=high;HighSize=side;
+    }
+    public PersonMask(float[] scores,long time,PersonMask previous):this(time)
     {
         if(scores.Length!=Alpha.Length*2) throw new InvalidDataException("Проверьте модель фона.");
-        Time=time;
         for(int i=0;i<Alpha.Length;i++)
         {
             // Foreground probability from the two-way softmax. Short temporal
@@ -448,9 +417,9 @@ sealed class VisionWorker : IDisposable
         if (stopping || now<next || Interlocked.CompareExchange(ref busy,1,0)!=0) return;
         try
         {
-            input=new VisionImage(frame);
+            input=new VisionImage(frame,background);
             timestamp=now;
-            next=now+(background?(fullQuality?0:43):56);
+            next=now+(background?(fullQuality?0:30):56);
             ready.Set();
         }
         catch { Interlocked.Exchange(ref busy,0); throw; }
@@ -504,7 +473,7 @@ sealed class VisionWorker : IDisposable
                             if(hands)
                             {
                                 bool shush=gestures.Tracks(HandActions.Shush);
-                                if(!shush && mouth!=null){mouth.Dispose();mouth=null;}
+                                if(!shush && !gestures.Tracks(HandActions.Fist) && mouth!=null){mouth.Dispose();mouth=null;}
                                 if(timestamp-priorTime>280)prior=new HandDetection();
                                 photo.Input(square,false);
                                 HandDetection observed;
@@ -524,7 +493,18 @@ sealed class VisionWorker : IDisposable
                                         observed.UncertainRelease=!match.HasValue;
                                         if(match==true)pose=Pose.Shush;
                                     }
-                                    if(observed.WeakProposal && pose==Pose.None && !(shush && index))
+                                    if(pose==Pose.Fist)
+                                    {
+                                        bool active=gestures.Tracks(HandActions.Fist) && certainty>=.87f &&
+                                            !observed.WeakProposal && RecordingIndicator.Running();
+                                        if(active && mouth==null)mouth=new MouthLocator(folder,hardware,onMessage);
+                                        if(!active || !mouth.FistAway(photo,observed.Projection,result[0],timestamp))
+                                        {
+                                            pose=Pose.None;
+                                            observed.Suppressed=true;
+                                        }
+                                    }
+                                    if(observed.WeakProposal && pose==Pose.None && !(shush && index) && !observed.Suppressed)
                                     {
                                         found=false;
                                         observed=new HandDetection();

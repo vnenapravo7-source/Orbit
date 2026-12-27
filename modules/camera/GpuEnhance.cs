@@ -15,7 +15,8 @@ Texture2D<float4> video : register(t0);
 Texture2D<float> matte : register(t1);
 Texture2D<float4> background : register(t2);
 Texture2D<float4> history : register(t3);
-Texture2D<float4> defocus : register(t4);
+Texture2D<float4> pyramid : register(t4);
+Texture2D<float4> defocus : register(t5);
 SamplerState edgeClamp : register(s0);
 RWTexture2D<unorm float4> result : register(u0);
 RWTexture2D<unorm float4> accumulated : register(u1);
@@ -31,24 +32,56 @@ cbuffer Settings : register(b0)
 };
 // Premultiplied background samples. Generating mip levels for the raw video
 // would spread foreground colours over the wall around the subject.
-float4 backgroundTap(float2 uv)
+float4 backgroundTap(float2 uv,float2 e)
 {
-    float visibility = 1.0-matte.SampleLevel(edgeClamp,uv,0);
-    return float4(video.SampleLevel(edgeClamp,uv,0).rgb,1.0)*(visibility*visibility);
+    float a = matte.SampleLevel(edgeClamp,uv,0);
+    // A bilinear tap can cover foreground texels even if its centre is
+    // transparent. Check both diagonals before feeding the blur pyramid.
+    float hi = max(max(matte.SampleLevel(edgeClamp,uv-e,0),matte.SampleLevel(edgeClamp,uv+e,0)),
+                   max(matte.SampleLevel(edgeClamp,uv+float2(-e.x,e.y),0),
+                       matte.SampleLevel(edgeClamp,uv+float2(e.x,-e.y),0)));
+    float v = saturate(1.0-max(3.0*a,1.8*hi));
+    float support = v*v + (a<1.0 ? 1.0/16256.0 : 0.0);
+    return float4(video.SampleLevel(edgeClamp,uv,0).rgb,1.0)*support;
 }
 [numthreads(16,16,1)]
 void PrepareBackground(uint3 id : SV_DispatchThreadID)
 {
     uint width,height;
     video.GetDimensions(width,height);
-    width=(width+3)/4;
-    height=(height+3)/4;
-    if(id.x>=width || id.y>=height)return;
-    float2 dim=float2(width,height);
-    float2 uv=(float2(id.xy)+.5)/dim;
-    float2 d=.25/dim;
-    sourceBlur[id.xy]=.25*(backgroundTap(uv+d)+backgroundTap(uv-d)+
-        backgroundTap(uv+float2(d.x,-d.y))+backgroundTap(uv+float2(-d.x,d.y)));
+    // Centre every tap between a 2x2 group of camera pixels, even for
+    // odd image sizes. Rescaling the grid to the rounded dimensions here
+    // can alias a one-pixel checkerboard into broad dark/bright bands.
+    float2 d=1.0/float2(width,height);
+    float2 e=.5*d;
+    if(id.x>=(width+3)/4 || id.y>=(height+3)/4)return;
+    float2 uv=(float2(id.xy)*4.0+2.0)*d;
+    sourceBlur[id.xy]=.25*(backgroundTap(uv+d,e)+backgroundTap(uv-d,e)+
+        backgroundTap(uv+float2(d.x,-d.y),e)+backgroundTap(uv+float2(-d.x,d.y),e));
+}
+// The previous four corners produced paired edges and bright rings on
+// high-contrast backgrounds. Filter the reduced mip pyramid with a centred
+// binomial kernel. Colour and support must stay premultiplied until display.
+[numthreads(16,16,1)]
+void SmoothBackground(uint3 id : SV_DispatchThreadID)
+{
+    uint width,height;
+    video.GetDimensions(width,height);
+    uint2 grid = (uint2(width,height)+3)/4;
+    if(id.x>=grid.x || id.y>=grid.y)return;
+    float2 dim = 4.0*float2(grid);
+    float2 uv = (float2(id.xy)+.5)/float2(grid);
+    float2 d = stages.z*1.18/dim;
+    float lod = max(0.0,log2(max(1.0,stages.z*.25)));
+    float4 value = 4.0*pyramid.SampleLevel(edgeClamp,uv,lod);
+    value += 2.0*(pyramid.SampleLevel(edgeClamp,uv+float2(d.x,0),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv-float2(d.x,0),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv+float2(0,d.y),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv-float2(0,d.y),lod));
+    value += pyramid.SampleLevel(edgeClamp,uv+d,lod)+pyramid.SampleLevel(edgeClamp,uv-d,lod)+
+             pyramid.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod)+
+             pyramid.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod);
+    sourceBlur[id.xy] = value*(1.0/16.0);
 }
 float luminance(float3 c)
 {
@@ -137,7 +170,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         if(stages.y<1.5)
         {
             alpha = a;
-            if(a<.5/255.0) rgb = 0;
+            if(a<=.5/255.0){alpha=0;rgb=0;}
         }
         else if(a<1)
         {
@@ -145,15 +178,9 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             if(stages.y>2.5) bg = background.Load(int3(at,0)).rgb;
             else
             {
-                // GenerateMips filters the colour and its support together.
-                // Normalise only after accumulating the complete kernel.
-                float2 d = stages.z/dim*.48;
-                float lod = max(0.0,log2(stages.z*.25));
-                float4 value = defocus.SampleLevel(edgeClamp,uv+d,lod);
-                value += defocus.SampleLevel(edgeClamp,uv-d,lod);
-                value += defocus.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod);
-                value += defocus.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod);
-                bg = saturate(tone(value.rgb/max(.0001,value.a)));
+                float2 extent = 4.0*ceil(dim*.25);
+                float4 value = defocus.SampleLevel(edgeClamp,uv*dim/extent,0);
+                bg = saturate(tone(value.rgb/max(.000001,value.a)));
             }
             rgb = lerp(bg,rgb,a);
         }
@@ -215,6 +242,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
 
     IntPtr device, context, shader, input, output, stage, srv, uav, constants, dxgi;
     IntPtr prepare,weighted,weightedIn,weightedOut;
+    IntPtr smooth,filtered,filteredIn,filteredOut;
     int blurWidth,blurHeight;
     SetShader setShader;
     IntPtr sampler,mask,maskView,photo,photoView;
@@ -348,6 +376,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         if(mode==Backdrop.Blur)
         {
             if(prepare==IntPtr.Zero)prepare=Compile("PrepareBackground");
+            if(smooth==IntPtr.Zero)smooth=Compile("SmoothBackground");
             blurWidth=(w+3)/4;blurHeight=(h+3)/4;
             // DXGI_FORMAT_R16G16B16A16_FLOAT avoids quantisation when only
             // a small fraction of a cell contains background.
@@ -356,6 +385,10 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             Marshal.ThrowExceptionForHR(create(device,ref down,IntPtr.Zero,out weighted));
             Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,weighted,IntPtr.Zero,out weightedIn));
             Marshal.ThrowExceptionForHR(Method<MakeView>(device,8)(device,weighted,IntPtr.Zero,out weightedOut));
+            down.levels=1;down.bind=8|128;down.misc=0;
+            Marshal.ThrowExceptionForHR(create(device,ref down,IntPtr.Zero,out filtered));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,filtered,IntPtr.Zero,out filteredIn));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,8)(device,filtered,IntPtr.Zero,out filteredOut));
         }
         Marshal.ThrowExceptionForHR(create(device, ref desc, IntPtr.Zero, out input));
         desc.bind=128;desc.levels=1;desc.misc=0;
@@ -468,7 +501,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             parameters[20]=settings.ProtectSkin?1:0;
         }
         parameters[9]=(int)mode;
-        parameters[10]=Math.Max(2,Math.Min(96,blur*height/2200f));
+        parameters[10]=BackdropMixer.Sigma(blur,height);
         var values=GCHandle.Alloc(parameters,GCHandleType.Pinned);
         try { upload(context,constants,0,IntPtr.Zero,values.AddrOfPinnedObject(),0,0); }
         finally { values.Free(); }
@@ -482,12 +515,18 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             {
                 IntPtr none=IntPtr.Zero;
                 setResource(context,4,1,ref none);
+                setResource(context,5,1,ref none);
                 setShader(context,prepare,IntPtr.Zero,0);
                 setOutput(context,2,1,ref weightedOut,IntPtr.Zero);
                 dispatch(context,(blurWidth+15)/16,(blurHeight+15)/16,1);
                 setOutput(context,2,1,ref none,IntPtr.Zero);
                 generate(context,weightedIn);
                 setResource(context,4,1,ref weightedIn);
+                setShader(context,smooth,IntPtr.Zero,0);
+                setOutput(context,2,1,ref filteredOut,IntPtr.Zero);
+                dispatch(context,(blurWidth+15)/16,(blurHeight+15)/16,1);
+                setOutput(context,2,1,ref none,IntPtr.Zero);
+                setResource(context,5,1,ref filteredIn);
                 setShader(context,shader,IntPtr.Zero,0);
             }
             if(temporal)PrepareHistory();
@@ -537,6 +576,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         lastMask=null;photoPath=null;
         Release(ref maskView);Release(ref mask);
         Release(ref photoView);Release(ref photo);
+        Release(ref filteredIn);Release(ref filteredOut);Release(ref filtered);
         Release(ref weightedIn);Release(ref weightedOut);Release(ref weighted);
         Release(ref srv);
         Release(ref uav);
@@ -551,6 +591,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         Release(ref sampler);
         Release(ref dxgi);
         Release(ref constants);
+        Release(ref smooth);
         Release(ref prepare);
         Release(ref shader);
         Release(ref context);

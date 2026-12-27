@@ -243,7 +243,7 @@ impl Drop for Request {
         }
     }
 }
-fn verify(path: &Path, digest: &str) -> Status {
+fn executable_hash(path: &Path) -> Result<String, String> {
     let mut input = std::fs::File::open(path).map_err(err)?;
     if input.metadata().map_err(err)?.len() > MAX_EXE as u64 {
         return Err("Слишком большой файл".into());
@@ -253,7 +253,13 @@ fn verify(path: &Path, digest: &str) -> Status {
     input.read_exact(&mut header).map_err(err)?;
     hasher.update(header);
     let size = std::io::copy(&mut input.take(MAX_EXE as u64 - 1), &mut hasher).map_err(err)?;
-    if size + 2 > MAX_EXE as u64 || &header != b"MZ" || format!("{:x}", hasher.finalize()) != digest {
+    if size + 2 > MAX_EXE as u64 || &header != b"MZ" {
+        return Err("Повреждён исполняемый файл.".into());
+    }
+    Ok(format!("{:x}",hasher.finalize()))
+}
+fn verify(path: &Path, digest: &str) -> Status {
+    if executable_hash(path)? != digest {
         return Err("Обновление повреждено. Приложение не изменено.".into());
     }
     Ok(())
@@ -288,13 +294,13 @@ pub fn check(cancel: &AtomicBool) -> Result<Option<Update>, String> {
     let digest = std::fs::read_to_string(manifest)
         .map_err(err)?
         .lines()
-        .find_map(|s| s.strip_suffix("  sTools-Full.exe"))
+        .find_map(|s| s.strip_suffix("  sTools.exe"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or("Нет контрольной суммы полной сборки")?
         .to_owned();
     let path = dir.join(format!("sTools-{tag}.part"));
     fetch_verified(&path, &digest, || {
-        get(&format!("{base}/sTools-Full.exe"), &path, MAX_EXE, cancel)
+        get(&format!("{base}/sTools.exe"), &path, MAX_EXE, cancel)
     })?;
     Ok(Some(Update { tag, path, digest }))
 }
@@ -319,134 +325,8 @@ pub fn wait_for_previous(pid: u32) -> Status {
     }
     Ok(())
 }
-impl Update {
-    pub fn replace(&self) -> Status {
-        let target = std::env::current_exe().map_err(err)?;
-        let previous = self.swap(&target, |path| {
-            let mut child = Command::new(path);
-            child
-                .arg("--after-update")
-                .arg(std::process::id().to_string());
-            if std::env::args_os().any(|a| a == "--software") {
-                child.arg("--software");
-            }
-            child.spawn().map(|_| ()).map_err(err)
-        })?;
-        // The new instance is already starting. Cache housekeeping is best
-        // effort; never undo an update or remove other files found beside it.
-        if let Err(e) = self.keep_rollback(&previous) {
-            eprintln!("Копия прежнего приложения осталась в {}. {e}", previous.display());
-        }
-        if let Err(e) = std::fs::remove_file(&self.path) {
-            eprintln!("Не удалось очистить файл загруженного обновления. {e}");
-        }
-        Ok(())
-    }
-    fn keep_rollback(&self, previous: &Path) -> std::io::Result<()> {
-        // One rollback slot in the application's private update directory.
-        // A running image may not be movable across volumes (portable USB).
-        std::fs::rename(previous, self.path.with_file_name("sTools-previous.old"))
-    }
-    fn swap(&self, target: &Path, start: impl FnOnce(&Path) -> Status) -> Result<PathBuf,String> {
-        // Use the target volume: rename is local even for portable installations.
-        let mut token = [0; 8];
-        getrandom::fill(&mut token).map_err(err)?;
-        let slot = u64::from_le_bytes(token);
-        let staged = target.with_extension(format!("{slot}.new"));
-        let previous = target.with_extension(format!("{slot}.old"));
-        let mut out = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&staged)
-            .map_err(err)?;
-        let result = (|| -> Status {
-            std::io::copy(
-                &mut std::fs::File::open(&self.path)
-                    .map_err(err)?
-                    .take(MAX_EXE as u64 + 1),
-                &mut out,
-            )
-            .map_err(err)?;
-            out.sync_all().map_err(err)?;
-            drop(out);
-            verify(&staged, &self.digest)?;
-            if previous.exists() {
-                return Err("Предыдущая копия уже существует".into());
-            }
-            std::fs::rename(target, &previous).map_err(err)?;
-            let restore = || {
-                std::fs::rename(&previous, target).map_err(|why| {
-                    format!(
-                        "Предыдущая версия сохранена в {}. Не удалось восстановить EXE: {why}",
-                        previous.display()
-                    )
-                })
-            };
-            if let Err(e) = std::fs::rename(&staged, target) {
-                restore()?;
-                return Err(err(e));
-            }
-            if let Err(e) = start(target) {
-                std::fs::rename(target, &staged).map_err(|why| {
-                    format!(
-                        "Ошибка перезапуска: {e}. Предыдущий EXE в {}: {why}",
-                        previous.display()
-                    )
-                })?;
-                restore()?;
-                return Err(format!(
-                    "Обновление отменено, восстановлена предыдущая версия. {e}"
-                ));
-            }
-            Ok(())
-        })();
-        if result.is_err() && staged.exists() {
-            if let Err(e) = std::fs::remove_file(staged) {
-                eprintln!("Очистка обновления: {e}");
-            }
-        }
-        result.map(|()| previous)
-    }
-}
-#[test]
-fn update_launch_and_rollback() {
-    let root = std::env::temp_dir().join(format!("sTools test-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let target = root.join("sTools приложение.exe");
-    let path = root.join("next.part");
-    std::fs::write(&target, b"previous").unwrap();
-    let bytes = b"MZ updated image";
-    let update = Update {
-        tag: "1.2.3".into(),
-        path: path.clone(),
-        digest: format!("{:x}", Sha256::digest(bytes)),
-    };
-    std::fs::write(&path, b"MZ damaged").unwrap();
-    assert!(update
-        .swap(&target, |_| panic!("corrupt file executed"))
-        .is_err());
-    std::fs::write(&path, bytes).unwrap();
-    assert!(update
-        .swap(&target, |_| Err("cannot launch".into()))
-        .is_err());
-    assert_eq!(std::fs::read(&target).unwrap(), b"previous");
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
-    let previous = update
-        .swap(&target, |exe| {
-            assert_eq!(std::fs::read(exe).unwrap(), bytes);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), bytes);
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
-    let rollback=root.join("sTools-previous.old");
-    std::fs::write(&rollback, b"older owned copy").unwrap();
-    update.keep_rollback(&previous).unwrap();
-    assert!(!previous.exists());
-    assert_eq!(std::fs::read(&rollback).unwrap(), b"previous");
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
-    std::fs::remove_dir_all(root).unwrap();
-}
+mod install;
+pub use install::{apply_update, cleanup_update};
 use std::io::Read;
 #[test]
 fn valid_release() {

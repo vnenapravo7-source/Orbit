@@ -40,6 +40,13 @@ static class VirtualSetup
         }
         finally{Marshal.FreeCoTaskMem(path);}
     }
+    internal static bool IsSource(string registered,string primary)
+    {
+        return !String.IsNullOrEmpty(registered) && !String.IsNullOrEmpty(primary) &&
+            (String.Equals(registered,primary,StringComparison.Ordinal) ||
+             String.Equals(registered,Path.Combine(Path.GetDirectoryName(primary),"sTools.CameraSource.B.dll"),
+                           StringComparison.Ordinal));
+    }
     static bool Supported()
     {
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT || !Environment.Is64BitProcess)return false;
@@ -84,8 +91,12 @@ static class VirtualSetup
                 if(child==null || parent.SubKeyCount!=1 || parent.ValueCount!=1 ||
                     child.SubKeyCount!=0 || child.ValueCount!=2 ||
                     !Object.Equals(parent.GetValue(""),"sTools Camera Source 1") ||
-                    !Object.Equals(child.GetValue("ThreadingModel"),"Both") || !Object.Equals(child.GetValue(""),file))
+                    !Object.Equals(child.GetValue("ThreadingModel"),"Both") ||
+                    child.GetValueKind("")!=RegistryValueKind.String)
                     return Availability.Conflict;
+                var registered=child.GetValue("") as string;
+                if(!IsSource(registered,file))return Availability.Conflict;
+                file=registered;
             }
             if(!File.Exists(file))return Availability.Outdated;
             if((File.GetAttributes(Path.GetDirectoryName(file))&FileAttributes.ReparsePoint)!=0 ||
@@ -94,12 +105,21 @@ static class VirtualSetup
                 return input.Length<=2*1024*1024 && Hash(input)==digest?Availability.Ready:Availability.Outdated;
         }
     }
-    static string Explain(int code)
+    internal static string Explain(int code)
     {
+        switch(code)
+        {
+            case 0x5301:return "Не удалось подтвердить регистрацию sTools Camera в Windows. Код 5301.";
+            case 0x5302:return "Windows отклонила проверку владельца или прав папки sTools Camera в Program Files. Код 5302.";
+            case 0x5303:return "Содержимое или права файлов sTools Camera изменились. Посторонние файлы оставлены на месте. Код 5303.";
+            case 0x5304:return "Windows использует предыдущий источник. Закройте программы видеосвязи и повторите. Код 5304.";
+            case 0x5305:return "Windows запретила запись или проверку нового источника в Program Files. Код 5305.";
+            case 0x5306:return "Не удалось изменить регистрацию источника в Windows. Код 5306.";
+        }
         int error=code&65535;
         if(error==32 || error==33)return "Закройте приложения, которые используют виртуальную камеру, и повторите.";
         if(error==183 || error==80)return "Каталог уже занят. Удалите прежний источник через sTools.";
-        if(error==5)return "Нет прав или не удалось проверить владельца и разрешения установки.";
+        if(error==5)return "Windows отказала в доступе при установке источника. Код 0x80070005.";
         return "Не удалось изменить источник. Код 0x"+code.ToString("X8")+".";
     }
     internal static string Verb(Availability current,Action action)

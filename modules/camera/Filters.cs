@@ -255,8 +255,16 @@ sealed class BackdropMixer
                     {
                         g.Clear(Color.Black);
                         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                         float sw=(float)(w/scale),sh=(float)(h/scale);
-                        g.DrawImage(img,new Rectangle(0,0,w,h),(img.Width-sw)/2,(img.Height-sh)/2,sw,sh,GraphicsUnit.Pixel);
+                        using(var edges=new ImageAttributes())
+                        {
+                            // Clamp the reconstruction kernel to the user's
+                            // picture, not to the black cleared canvas.
+                            edges.SetWrapMode(WrapMode.TileFlipXY);
+                            g.DrawImage(img,new Rectangle(0,0,w,h),(img.Width-sw)/2,(img.Height-sh)/2,
+                                sw,sh,GraphicsUnit.Pixel,edges);
+                        }
                     }
                     return result;
                 }
@@ -309,9 +317,11 @@ sealed class BackdropMixer
         internal int B,G,R,W;
         internal void Pixel(int pixel,int alpha)
         {
-            // Foreground colour has zero weight. De-emphasise uncertain
-            // silhouette samples before spreading the background colour.
-            int weight=(255-alpha)*(255-alpha)>>8;
+            // Exclude the foreground and strongly reject mixed pixels.
+            // One unit of support keeps isolated wisps from turning black
+            // when the entire neighbourhood is partially transparent.
+            int visible=Math.Max(0,255-alpha*3);
+            int weight=alpha==255?0:1+((visible*visible+2)>>2);
             B+=(pixel&255)*weight;G+=((pixel>>8)&255)*weight;R+=((pixel>>16)&255)*weight;W+=weight;
         }
         internal int Color()
@@ -328,7 +338,8 @@ sealed class BackdropMixer
             b+=source[p].B;g+=source[p].G;r+=source[p].R;w+=source[p].W;
             if(i<radius)continue;
             int dest=start+(i-radius)*stride;
-            target[dest].B=b/size;target[dest].G=g/size;target[dest].R=r/size;
+            target[dest].B=(b+radius)/size;target[dest].G=(g+radius)/size;
+            target[dest].R=(r+radius)/size;
             target[dest].W=(w+size/2)/size;
             int leave=start+Math.Max(0,i-2*radius)*stride;
             b-=source[leave].B;g-=source[leave].G;r-=source[leave].R;w-=source[leave].W;
@@ -337,12 +348,25 @@ sealed class BackdropMixer
     Weighted[] reduced,work;
     int[] blurred;
     int sw,sh,step;
-    // Separable, background-only convolution at reduced resolution. Expand
-    // horizontal rows once, leaving a single vertical blend per output pixel.
+    // A comparable target standard deviation for the CPU kernel and the
+    // D3D11 mip filter. Keep the full-size foreground out of both kernels.
+    internal static float Sigma(int amount,int h)
+    {return Math.Max(1f,Math.Min(160f,Math.Max(0,Math.Min(100,amount))*h/1550f));}
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    int Opacity(int x,int y)
+    {
+        int i=dy[y]>>8,t=dy[y]&255;
+        int a=rows[i*width+x],b=rows[Math.Min(i+1,side-1)*width+x];
+        return a+(((b-a)*t+128)>>8);
+    }
+    // Three separable boxes approximate a Gaussian. Expand horizontal
+    // rows once, leaving a single vertical blend per output pixel.
     unsafe void Blur(BitmapData data,int amount)
     {
         int longSide=Math.Max(width,height);
+        float sigma=Sigma(amount,height);
         step=longSide>2560?16:longSide>960?8:4;
+        if(sigma<step*1.7f)step/=2;
         sw=(width+step-1)/step; sh=(height+step-1)/step;
         if(small==null || sw*sh!=small.Length)
         {
@@ -350,35 +374,43 @@ sealed class BackdropMixer
             reduced=new Weighted[sw*sh];work=new Weighted[sw*sh];
         }
         if(blurred==null || blurred.Length!=width*sh)blurred=new int[width*sh];
-        int radius=Math.Max(1,Math.Min(24,amount*sh/1550));
+        double s=sigma/step;
+        int span=Math.Max(1,Math.Min(72,(int)Math.Round(3*(Math.Sqrt(s*s+.25)-.5))));
         Parallel.For(0,sh,Pixels.Options,y=>{
             int row=y*sw;
-            int a=Math.Min(height-1,y*step+step/4),b=Math.Min(height-1,y*step+3*step/4);
+            int phase=step>2?(y&1):0;
+            int a=Math.Min(height-1,y*step+step/4-phase);
+            int b=Math.Min(height-1,y*step+3*step/4-(step>2?1-phase:0));
             int* top=(int*)((byte*)data.Scan0+a*data.Stride);
             int* bottom=(int*)((byte*)data.Scan0+b*data.Stride);
-            int lo=((dy[a]+128)>>8)*width,hi=((dy[b]+128)>>8)*width;
             for(int x=0;x<sw;x++)
             {
-                int left=Math.Min(width-1,x*step+step/4),right=Math.Min(width-1,x*step+3*step/4);
+                // Sample both pixel phases on each axis to avoid locking onto a
+                // repeating pattern in the background (blinds, clothing).
+                int alternate=step>2?((x+y)&1):0;
+                int left=Math.Min(width-1,x*step+step/4-alternate);
+                int right=Math.Min(width-1,x*step+3*step/4-(step>2?1-alternate:0));
                 var sum=new Weighted();
-                sum.Pixel(top[left],rows[lo+left]);sum.Pixel(top[right],rows[lo+right]);
-                sum.Pixel(bottom[left],rows[hi+left]);sum.Pixel(bottom[right],rows[hi+right]);
+                sum.Pixel(top[left],Opacity(left,a));sum.Pixel(top[right],Opacity(right,a));
+                sum.Pixel(bottom[left],Opacity(left,b));sum.Pixel(bottom[right],Opacity(right,b));
                 reduced[row+x]=sum;
             }
         });
-        for(int pass=0;pass<2;pass++)
+        for(int pass=0;pass<3;pass++)
         {
+            int radius=(span+pass)/3;
+            if(radius==0)continue;
             Parallel.For(0,sh,Pixels.Options,y=>BlurLine(reduced,work,y*sw,1,sw,radius));
             Parallel.For(0,sw,Pixels.Options,x=>BlurLine(work,reduced,x,sw,sh,radius));
         }
         Parallel.For(0,sh,Pixels.Options,y=>{
             int row=y*sw;
             for(int x=0;x<sw;x++)small[row+x]=reduced[row+x].Color();
-            int half=step/2;
+            int pitch=step*2;
             for(int x=0,dst=y*width;x<width;x++,dst++)
             {
-                int pos=Math.Max(0,x-half),left=pos/step,right=Math.Min(sw-1,left+1);
-                int u=(pos&(step-1))*(256/step);
+                int pos=Math.Max(0,2*x+1-step),left=pos/pitch,right=Math.Min(sw-1,left+1);
+                int u=(pos&(pitch-1))*(256/pitch);
                 blurred[dst]=Blend(small[row+left],small[row+right],u);
             }
         });
@@ -411,10 +443,10 @@ sealed class BackdropMixer
                 int top=0,bottom=0,v=0;
                 if(mode==Backdrop.Blur)
                 {
-                    int pos=Math.Max(0,y-step/2),row=pos/step;
+                    int pitch=2*step,pos=Math.Max(0,2*y+1-step),row=pos/pitch;
                     top=row*width;
                     bottom=Math.Min(sh-1,row+1)*width;
-                    v=(pos&(step-1))*(256/step);
+                    v=(pos&(pitch-1))*(256/pitch);
                 }
                 for(int x=0;x<width;x++)
                 {

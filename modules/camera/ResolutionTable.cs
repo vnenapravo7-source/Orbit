@@ -17,26 +17,13 @@ sealed class CameraTable : Orbit
     }
     internal static readonly Entry[] Features={
         new Entry(Effect.Natural,"Цвет кожи и баланс белого","Компенсация оттенка лампы или экрана"),
-        new Entry(Effect.PortraitLight,"Свет на лице","Мягкая подсветка человека отдельно от фона"),
         new Entry(Effect.Highlights,"Защита светлых участков","Смягчение ярких бликов и контрового света"),
         new Entry(Effect.Flicker,"Антимерцание","Частота ламп в настройках устройства"),
         new Entry(Effect.Temporal,"Временной шумодав","Снижает шум между кадрами с учётом движения"),
-        new Entry(Effect.Noise,"Нейрошумодав","Уменьшает зерно до увеличения изображения"),
-        new Entry(Effect.Upscale,"Сверхразрешение","Нейросети ×1,5 и ×2 для выбранного размера"),
-        new Entry(Effect.EspcnFast,"ESPCN · быстро","Увеличивает детали в цвете до ×2"),
-        new Entry(Effect.EspcnFine,"ESPCN · точно","Более сложная сеть для мелкого текста и лица"),
-        new Entry(Effect.NvidiaClean,"RTX · очистка","Убирает артефакты сжатия до увеличения"),
-        new Entry(Effect.NvidiaSuper,"RTX · Super Resolution","Восстановление деталей через NVIDIA Maxine"),
-        new Entry(Effect.NvidiaScale,"RTX · Upscale","Масштабирование с настройкой резкости"),
         new Entry(Effect.VideoMatte,"Видеомаска RVM","Стабильные края человека при движении"),
-        new Entry(Effect.Relight,"Направленный свет","Виртуальная лампа над лицом и плечами"),
-        new Entry(Effect.Raisr,"Intel RAISR","Увеличение ×1,5 или ×2 на CPU"),
-        new Entry(Effect.Dvd,"FastDVDnet","Подавление шума по пяти кадрам"),
         new Entry(Effect.MultiFrame,"Детали в движении","Совмещает соседние кадры и уменьшает рябь"),
         new Entry(Effect.Detail,"Восстановление деталей","Чётче мелкая фактура и контуры"),
-        new Entry(Effect.Deblock,"Коррекция MJPEG","Смягчает блоки после сжатия камеры"),
         new Entry(Effect.Motion,"Коррекция смаза","Компенсирует небольшой линейный смаз"),
-        new Entry(Effect.Night,"Нейроосветление","Для очень тёмных помещений"),
         new Entry(Effect.Framing,"Автокадрирование","Плавно удерживает лицо в центре"),
         new Entry(Effect.Stabilize,"Стабилизация","Компенсирует дрожание, слегка обрезает края"),
         new Entry(Effect.Lens,"Коррекция объектива","Выпрямляет края широкоугольного кадра"),
@@ -149,7 +136,7 @@ sealed class CameraTable : Orbit
     }
     internal void UpdateState(int mode,int target,string note,Func<Effect,bool> enabled,
         Func<Effect,string> status,Func<Effect,long> missing,Func<Effect,bool> busy,
-        Func<Effect,int> progress,bool flicker,Func<Effect,bool> needsSetup)
+        Func<Effect,int> progress,bool flicker)
     {
         editing=true;priority.SelectedIndex=mode;output.SelectedIndex=target;editing=false;
         MediaStyle.Status(foot,note);
@@ -159,18 +146,16 @@ sealed class CameraTable : Orbit
             line.editing=true;
             line.Toggle.Checked=enabled(id);
             string state=status(id);
-            bool nvidia=CameraAssets.Has(id,CameraAssets.Maxine);
-            bool setup=needsSetup(id);
             line.Toggle.Enabled=id!=Effect.Flicker || flicker;
             line.editing=false;
             long bytes=missing(id);
             bool loading=busy(id);
             bool loaded=bytes==0 && CameraAssets.For(id).Length>0;
-            line.SizeLabel.Text=nvidia?"NVIDIA":loaded?"На диске":CameraAssets.Size(bytes);
+            line.SizeLabel.Text=loaded?"На диске":CameraAssets.Size(bytes);
             line.Status.Text=state;
             line.Status.ForeColor=enabled(id)?MediaStyle.Accent:MediaStyle.Sub;
-            line.Fetch.Visible=setup || bytes>0 || loading;
-            line.Fetch.Text=setup?"Настроить":loading?"Стоп · "+progress(id)+"%":"Скачать";
+            line.Fetch.Visible=bytes>0 || loading;
+            line.Fetch.Text=loading?"Стоп · "+progress(id)+"%":"Скачать";
             hint.SetToolTip(line.Status,state);
             if(loaded || bytes>0)hint.SetToolTip(line.SizeLabel,
                 "Размер пакета · "+CameraAssets.Size(CameraAssets.For(id).Sum(m=>(long)m.SizeBytes)));

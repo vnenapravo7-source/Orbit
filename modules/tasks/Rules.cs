@@ -83,7 +83,7 @@ sealed class LaunchRules : IDisposable
         using(var host=Process.GetProcessById(hub))
         {
             string home=Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
-            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OrbitHub");
+            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"sTools");
             string hostPath=host.MainModule.FileName;
             if(String.IsNullOrWhiteSpace(hostPath) || String.Equals(hostPath,path,StringComparison.OrdinalIgnoreCase) ||
                 path.StartsWith(home+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase) ||

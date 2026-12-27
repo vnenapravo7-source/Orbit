@@ -186,7 +186,10 @@ sealed class PortraitEngine : IDisposable
                 ResetLocked();
             }
             if(now<next)return;
-            next=now+((mode&Video)!=0?28+tier*15:((mode&(Depth|Matte))!=0?42:75)+tier*28);
+            // Gate matting once, here. A second 60/150 ms timer on the
+            // worker used to reject every other already throttled image.
+            next=now+((mode&Video)!=0?28+tier*15:(mode&Matte)!=0?30+tier*20:
+                ((mode&Depth)!=0?42:75)+tier*28);
             // Keep at most one waiting image. Refill that slot rather than
             // queuing older frames behind an inference or GPU warm-up.
             image=pending??spare??new PortraitImage();
@@ -233,7 +236,7 @@ sealed class PortraitEngine : IDisposable
     internal static bool DepthFlag(int flags){return (flags&Depth)!=0;}
     internal static bool HairFlag(int flags){return (flags&Matte)!=0;}
     internal static bool VideoFlag(int flags){return (flags&Video)!=0;}
-    public void Apply(ref Bitmap frame)
+    public void Apply(ref Bitmap frame,int speed=50)
     {
         RectangleF current,crop;
         PointF[] points;
@@ -246,7 +249,7 @@ sealed class PortraitEngine : IDisposable
             quality=tier;version=epoch;
             current=now-faceTime<=MaxAge?face:RectangleF.Empty;
             points=current.IsEmpty?NoPoints:landmarks;
-            crop=(mode&Crop)!=0?focus.Step(current,now):PortraitFocus.Full;
+            crop=(mode&Crop)!=0?focus.Step(current,now,speed):PortraitFocus.Full;
             depth=now-depthTime<=MaxAge?distance:null;
             usedDepth=depth!=null;
         }
@@ -291,6 +294,10 @@ sealed class PortraitEngine : IDisposable
             case Video:
                 var size=image.MatteSize();
                 var matte=PortraitInference.Matte(output[0],size.Width,size.Height,image.Time,slot.Feature==Video?null:oldMask);
+                // The image slot will be reused. Transfer its reference to
+                // the immutable result before returning it to the capture thread.
+                matte.Reference=image.Reference;
+                image.Reference=null;
                 lock(gate)if(!stopped && epoch==image.Epoch){mask=matte;maskSource=slot.Feature;}
                 break;
             case Depth:
@@ -303,7 +310,8 @@ sealed class PortraitEngine : IDisposable
     {
         long now=clock.ElapsedMilliseconds;
         if(now<slot.Due || !Current(image))return;
-        slot.Due=now+(slot.Feature==Video?24+quality*15:(slot.Feature==Detect?80:slot.Feature==Matte?60:75)+quality*45);
+        slot.Due=slot.Feature==Matte || slot.Feature==Video ? now :
+            now+(slot.Feature==Detect?80:75)+quality*45;
         for(;;)
         {
             try

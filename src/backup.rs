@@ -125,7 +125,7 @@ fn random<const N: usize>() -> Res<[u8; N]> {
 }
 fn open(root: &Path) -> Res<Connection> {
     let db =
-        Connection::open_with_flags(root.join("orbit-v2.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Connection::open_with_flags(root.join("sTools.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.execute_batch("PRAGMA trusted_schema=OFF;")?;
     Ok(db)
@@ -239,6 +239,8 @@ fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
         "step" => 1..=20,
         "columns" => 3..=4,
         "battery.scale" => 75..=200,
+        "brightness.panel.scale" => 75..=175,
+        "brightness.panel.x" | "brightness.panel.y" => -100000..=100000,
         _ if key.strip_prefix("battery.icon/").is_some_and(|id| {
             clean(id, 512) && (id.starts_with("hid:") || id.starts_with("BTH"))
         }) =>
@@ -298,16 +300,13 @@ fn allowed_fields(file: &str) -> &'static [&'static str] {
             "Auto",
             "Blur",
             "CameraEffects",
-            "DvdNoise",
-            "NvidiaCleanMode",
-            "NvidiaSuperMode",
-            "NvidiaSharp",
-            "LightX",
-            "LightY",
-            "LightZ",
-            "LightPower",
-            "LightWarmth",
-            "PortraitControls",
+            "FrameSpeed",
+            "CoverHold",
+            "PalmHold",
+            "ShushHold",
+            "VictoryHold",
+            "HornsHold",
+            "FistHold",
             "TargetHeight",
             "OutputSelected",
             "Strength",
@@ -379,19 +378,8 @@ fn valid_field(file: &str, key: &str, v: &Value) -> bool {
         "Countdown" => -1..=3,
         "Resolution" | "Turns" => 0..=3,
         "Vision" | "QualityVersion" => 0..=1,
-        "NvidiaCleanMode" | "NvidiaSuperMode" => 0..=1,
-        "DvdNoise" => 1..=55,
-        "NvidiaSharp" | "LightZ" | "LightPower" => 0..=100,
-        "LightX" | "LightY" | "LightWarmth" => -100..=100,
-        "PortraitControls" => {
-            return v.as_array().is_some_and(|settings| {
-                settings.len() == 14
-                    && settings.iter().enumerate().all(|(i, s)| {
-                        let allowed = if i < 10 { 0..=100 } else { 25..=200 };
-                        s.as_i64().is_some_and(|n| allowed.contains(&n))
-                    })
-            })
-        }
+        "FrameSpeed" => 1..=100,
+        "CoverHold" | "PalmHold" | "ShushHold" | "VictoryHold" | "HornsHold" | "FistHold" => 250..=2500,
         "Engine" | "Mix" => 0..=2,
         "Curve" => return valid_curve(v),
         "Preset" => 0..=6,
@@ -847,7 +835,7 @@ mod tests {
         ));
         fs::create_dir(&root)?;
         let dir = Example(root);
-        let db = Connection::open(dir.0.join("orbit-v2.db"))?;
+        let db = Connection::open(dir.0.join("sTools.db"))?;
         db.execute_batch(
             "CREATE TABLE settings(id TEXT PRIMARY KEY,value INTEGER);
  CREATE TABLE preferred(flow TEXT PRIMARY KEY,device TEXT);
@@ -948,7 +936,7 @@ mod tests {
         let root = &dir.0;
         let camera = root.join("camera.json");
         let studio = root.join("studio.json");
-        fs::write(&camera,br#"{"DeviceId":"secret","Photos":["secret"],"KeepTray":true,"ShareStudio":true,"Clap":true,"Mode":3,"Preset":6,"CameraEffects":8589934592,"LightPower":88,"LightX":-65,"DvdNoise":19,"PortraitControls":[45,60,55,50,45,20,60,10,40,65,125,155,100,120],"TargetHeight":2160,"QualityFirst":true,"Barrel":-30,"Rate":1,"Temporal":92,"Exposure":-24,"QualityVersion":1,"Controls":{"secret":{"Value":3}}}"#)?;
+        fs::write(&camera,br#"{"DeviceId":"secret","Photos":["secret"],"KeepTray":true,"ShareStudio":true,"Clap":true,"Mode":3,"Preset":6,"CameraEffects":4194304,"FrameSpeed":88,"CoverHold":450,"ShushHold":1200,"FistHold":1000,"TargetHeight":2160,"QualityFirst":true,"Barrel":-30,"Rate":1,"Temporal":92,"Exposure":-24,"QualityVersion":1,"Controls":{"secret":{"Value":3}}}"#)?;
         fs::write(&studio,br#"{"Rate":3,"Resolution":2,"Countdown":0,"Delay":false,"TrayOnly":true,"Camera":"secret","Mic":true,"SystemAudio":true,"Folder":"secret"}"#)?;
         let db = open(root)?;
         db.execute_batch("INSERT INTO hotkeys VALUES('studio.Z',3,90),('studio.F8',0,116)")?;
@@ -968,15 +956,13 @@ mod tests {
         assert_eq!(restored.hotkeys["studio.F8"], (0, 116));
         let c = fields("camera.json", &fs::read(camera)?)?;
         assert_eq!(c["TargetHeight"], 2160);
-        assert_eq!(c["CameraEffects"], 8589934592_i64);
-        assert_eq!(c["LightPower"], 88);
-        assert_eq!(c["DvdNoise"], 19);
-        assert_eq!(c["PortraitControls"][13], 120);
-        assert!(!valid_field(
-            "camera.json",
-            "PortraitControls",
-            &serde_json::json!([101, 3])
-        ));
+        assert_eq!(c["CameraEffects"], 4194304_i64);
+        assert_eq!(c["FrameSpeed"], 88);
+        assert_eq!(c["CoverHold"], 450);
+        assert_eq!(c["ShushHold"], 1200);
+        assert_eq!(c["FistHold"], 1000);
+        assert!(!valid_field("camera.json","ShushHold",&serde_json::json!(249)));
+        assert!(!valid_field("camera.json","FistHold",&serde_json::json!(2501)));
         assert_eq!(c["QualityFirst"], true);
         assert_eq!(c["Mode"], 2);
         assert_eq!(c["ShareStudio"], false);
@@ -1005,7 +991,7 @@ mod tests {
         let root = &dir.0;
         let camera = root.join(presets::CAMERA);
         let cooling = root.join(presets::COOLING);
-        fs::write(&camera,br#"[{"Name":"Studio","Values":{"NvidiaSharp":77,"Mode":3,"Photos":["private.jpg"],"Controls":{"private":{"Value":1}},"Clap":true,"KeepTray":true,"ShareStudio":true}},{"Name":"4K","Values":{"TargetHeight":2160,"PortraitControls":null,"CameraEffects":8589934592}}]"#)?;
+        fs::write(&camera,br#"[{"Name":"Studio","Values":{"FrameSpeed":77,"Mode":3,"Photos":["private.jpg"],"Controls":{"private":{"Value":1}},"Clap":true,"KeepTray":true,"ShareStudio":true}},{"Name":"4K","Values":{"TargetHeight":2160,"CameraEffects":4194304}}]"#)?;
         fs::write(&cooling,br#"{"Quiet":{"Low":25,"Middle":50,"High":100,"Delay":3,"Hysteresis":4,"Sensors":["private"],"Curve":[40,25,80,100]}}"#)?;
         let snapshot = Snapshot::capture(root, &open(root)?)?;
         let raw = serde_json::to_string(&snapshot)?;
@@ -1020,23 +1006,23 @@ mod tests {
             assert!(!raw.contains(secret));
         }
         let key = save(root)?;
-        fs::write(&camera,br#"[{"Name":"studio","Values":{"NvidiaSharp":10,"Device":"this-pc"}},{"Name":"local","Values":{"Blur":45}}]"#)?;
+        fs::write(&camera,br#"[{"Name":"studio","Values":{"FrameSpeed":10,"Device":"this-pc"}},{"Name":"local","Values":{"Blur":45}}]"#)?;
         fs::write(&cooling, br#"{"QUIET":{"Sensors":["local"]}}"#)?;
         load(root, &key)?;
         let views: Value = serde_json::from_slice(&fs::read(camera)?)?;
         let curves: Value = serde_json::from_slice(&fs::read(cooling)?)?;
         assert_eq!(views[0]["Values"]["Mode"], 2);
-        assert_eq!(views[0]["Values"]["NvidiaSharp"], 77);
+        assert_eq!(views[0]["Values"]["FrameSpeed"], 77);
         assert_eq!(views[0]["Values"]["Device"], "this-pc");
         assert_eq!(views[1]["Name"], "local");
-        assert_eq!(views[2]["Values"]["CameraEffects"], 8589934592_i64);
+        assert_eq!(views[2]["Values"]["CameraEffects"], 4194304_i64);
         assert_eq!(curves["QUIET"]["Curve"][3], 100);
         assert_eq!(curves["QUIET"]["Sensors"][0], "local");
         for (file, entry) in [
             (presets::CAMERA, serde_json::json!({"KeepTray":true})),
             (presets::CAMERA, serde_json::json!({"Mode":3})),
             (presets::CAMERA, serde_json::json!({"Photos":["path"]})),
-            (presets::CAMERA, serde_json::json!({"NvidiaSharp":101})),
+            (presets::CAMERA, serde_json::json!({"FrameSpeed":101})),
             (
                 presets::COOLING,
                 serde_json::json!({"Low":80,"Middle":35,"High":90,"Delay":0,"Hysteresis":0}),

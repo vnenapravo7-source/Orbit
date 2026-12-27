@@ -33,19 +33,16 @@ static class ResolutionTests
                 Test(resized.GetPixel(37,42).R>=248,"do not mix with transparent black");
             }
         }
-        using(var canvas=new Bitmap(69,51))
-        using(var patch=new Bitmap(33,24))
+        using(var frame=new Bitmap(85,67))
         {
-            using(var g=Graphics.FromImage(canvas))g.Clear(Color.FromArgb(255,17,17,17));
-            using(var g=Graphics.FromImage(patch))g.Clear(Color.White);
-            canvas.SetPixel(33,23,Color.Transparent);
-            SuperResolution.Feather(canvas,patch,17,13);
-            Test(canvas.GetPixel(18,14).G>17 && canvas.GetPixel(18,14).G<255,"no sharp seam around neural region");
-            Test(canvas.GetPixel(32,24).G==255 && canvas.GetPixel(17,14).G==17,"inference in centre, original boundary");
-            Test(canvas.GetPixel(33,23).ToArgb()==0,"no resurrection outside a privacy mask");
+            using(var g=Graphics.FromImage(frame))g.Clear(Color.FromArgb(0,255,190,17));
+            frame.SetPixel(20,29,Color.DarkCyan);
+            FrameOps.ClearHidden(frame);
+            Test(frame.GetPixel(10,26).ToArgb()==0 && frame.GetPixel(20,29).G!=0,"removed background is private");
         }
-        foreach(int k in new[]{2,3,4})
-        using(var model=new ResolutionKernel(k==2?Effect.Detail:Effect.Upscale,k,645,399))
+        foreach(var effect in new[]{Effect.Detail,Effect.Motion})
+        foreach(int k in new[]{2})
+        using(var model=new ResolutionKernel(effect,k,645,399))
         using(var frame=new Bitmap(645,399))
         {
             using(var g=Graphics.FromImage(frame))
@@ -87,19 +84,20 @@ static class ResolutionTests
         Test(FrameOps.Fit(new Size(1280,720),1440)==new Size(2560,1440),"2K");
         Test(FrameOps.Fit(new Size(1920,1080),2160)==new Size(3840,2160),"4K");
         Test(FrameOps.Fit(new Size(480,640),1080)==new Size(1080,1440),"portrait");
-        Test(CameraAssets.Factor(Effect.Upscale,720,1080)==3 && CameraAssets.Factor(Effect.Upscale,720,1440)==4,"factor");
-        Test(CameraAssets.Factor(Effect.Upscale,1080,720)==2,"downscale");
         var options=new CameraOptions{FrameBudgetMs=16.67,QualityTier=0};
         Test(SuperResolution.Allow(options,10,5,false) && !SuperResolution.Allow(options,15,5,false),"frame budget");
         options.PrioritizeQuality=true;options.QualityTier=3;
         Test(SuperResolution.Allow(options,1100,1500,false),"priority overrides preset and budget");
-        var mask=CameraAssets.Toggle(Effect.Night|Effect.Detail,Effect.Motion,true);
-        Test(mask==(Effect.Night|Effect.Detail|Effect.Motion) && CameraAssets.Toggle(mask,Effect.Night,false)==(Effect.Detail|Effect.Motion),"independent switches");
-        Test(CameraTable.Features.Select(f=>f.Flag).Distinct().Count()==27,"27 live switches, no file jobs or retouch");
-        foreach(int n in new[]{16,18,19,20,25,30,33})
-            Test(!CameraAssets.Has(CameraAssets.Saved,(Effect)(1L<<n)),"retired bit ignored in legacy profiles");
-        var exclusive=CameraAssets.Toggle(Effect.Upscale|Effect.EspcnFast|Effect.Motion,Effect.NvidiaSuper,true);
-        Test(exclusive==(Effect.NvidiaSuper|Effect.Motion),"only one live scaler runs");
+        var mask=CameraAssets.Toggle(Effect.Framing|Effect.Detail,Effect.Motion,true);
+        Test(mask==(Effect.Framing|Effect.Detail|Effect.Motion) &&
+            CameraAssets.Toggle(mask,Effect.Framing,false)==(Effect.Detail|Effect.Motion),"independent switches");
+        var flags=CameraTable.Features.Select(f=>f.Flag).ToArray();
+        Test(flags.Length==14 && flags.Distinct().Count()==14,"one switch per supported effect");
+        var supported=CameraAssets.BuiltIn|CameraAssets.Saved;
+        Test(flags.Aggregate(Effect.None,(a,b)=>a|b)==supported,"table matches available effects");
+        foreach(int n in new[]{1,5,6,8,10,16,18,19,20,23,24,25,26,27,28,29,30,31,32,33})
+            Test(!CameraAssets.Has(supported,(Effect)(1L<<n)),"retired bit "+n);
+        Test(CameraAssets.Toggle((Effect)(-1L),Effect.Motion,true)==supported,"retired effects never become active");
         foreach(var f in CameraTable.Features)
         {
             Test(CameraAssets.Has(CameraAssets.Saved|CameraAssets.BuiltIn,f.Flag),"persisted");

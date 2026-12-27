@@ -29,6 +29,16 @@ static class MediaCamera
         Check(VideoInput.RequestedInterval(1000000,166666,1000000,60)==166667,"60 Hz negotiation");
         Check(VideoInput.CameraName(2,()=>{throw new System.Runtime.InteropServices.COMException();})=="2 · Камера","missing camera metadata");
         Check(VideoInput.CameraName(3,()=>" USB ")=="3 · USB","unshifted camera index");
+        const string usb=@"\\?\usb#vid_046d&pid_085e&mi_00#7&235ee88&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}";
+        const string instance=@"USB\vid_046d&pid_085e&mi_00\7&235ee88&0&0000";
+        Check(VideoInput.Instance(usb)==instance && VideoInput.Instance(@"@device:pnp:"+usb+@"\global")==instance,"only the selected BRIO interface");
+        foreach(string bad in new[]{null,"",usb+"*",usb.Replace("usb","ROOT"),usb.Replace("mi_00","*"),
+            usb.Replace("mi_00",".."),usb.Replace("mi_00","\" /remove-device \"")})
+            Check(VideoInput.Instance(bad)==null,"no virtual paths or command switches");
+        Check(!VideoInput.IsCameraClass("{36fc9e60-c465-11cf-8056-444553540000}") &&
+            VideoInput.IsCameraClass("{CA3E7AB9-B4C3-4AE6-8251-579EF933890F}"),"never restart a USB controller");
+        Check(Tool.RetryHeight(1440,0)==1440 && Tool.RetryHeight(1440,1)==1080 &&
+            Tool.RetryHeight(1440,2)==720 && Tool.RetryHeight(720,1)==720,"bounded recovery retains preference");
         Check(VideoInput.FormatError(unchecked((int)0x80040217)) && !VideoInput.FormatError(unchecked((int)0x80070005)),"format-only retry");
         Check(VideoInput.RequestedInterval(1000000,333333,1000000,60)==333333,"30 Hz hardware cap");
         Check(VideoInput.RequestedInterval(555555,0,1000000,60)==555555,"missing interval");
@@ -71,10 +81,9 @@ static class MediaCamera
     static void Gestures()
     {
         var latch=new GestureLatch();
-        var wave=new[]{.3f,.52f,.67f,.54f,.33f,.51f};
-        for(int i=0;i<wave.Length;i++)
-            Check(latch.Observe(Pose.Palm,wave[i],100*i)==(i==5?Pose.Wave:Pose.None),"wave direction "+i);
-        Check(latch.Observe(Pose.Palm,.4f,850)==Pose.None,"wave cooldown");
+        // Moving an open hand must not fire either a shot or privacy mode.
+        for(int i=0;i<60;i++)
+            Check(latch.Observe(Pose.Palm,i%2==0?.34f:.57f,100*i)==Pose.None,"moving palm "+i);
         foreach(var pose in new[]{Pose.Palm,Pose.Victory,Pose.Fist,Pose.Horns,Pose.Shush})
         {
             latch=new GestureLatch();int count=0;
@@ -729,7 +738,9 @@ partial class Tool
             form.PhotoList(1);
             form.mode.SelectedIndex=(int)Backdrop.Picture;
             form.blur.Value=79;
-            form.cover.Checked=form.palm.Checked=form.wave.Checked=form.fist.Checked=form.victory.Checked=form.shush.Checked=form.horns.Checked=true;
+            form.cover.Checked=form.palm.Checked=form.fist.Checked=form.victory.Checked=form.shush.Checked=form.horns.Checked=true;
+            form.waitCover.Value=5;form.waitPalm.Value=50;form.waitShush.Value=26;
+            form.waitVictory.Value=8;form.waitHorns.Value=37;form.waitFist.Value=27;
             form.exposure.Value=-10;form.saturation.Value=12;form.auto.Checked=false;
             var shutter=new VideoInput.Setting{Index=VideoInput.Setting.Exposure,Min=-14,Max=0,Step=1,Current=-7,
                 Name="Test control",Default=-6,SupportsAuto=true,SupportsManual=true};
@@ -745,14 +756,15 @@ partial class Tool
                 Name="Насыщенность",SupportsManual=true};
             var focus=new VideoInput.Setting{Index=16,Min=0,Max=8,Step=1,Current=0,
                 Name="Фокус",SupportsManual=true};
+            form.SelectTab(0);
             form.HardwarePanel(new[]{shutter,power,sat,focus,focus,sat},60);
-            expect(form.hardware.Count==4 && !form.pages[4].Visible && form.saturation.Visible,"only software correction visible");
+            expect(form.hardware.Count==4 && !form.pages[4].Expanded && form.saturation.Visible,"only software correction visible");
             form.SelectTab(4);
-            expect(!form.saturation.Visible && form.pages[4].Visible &&
+            expect(!form.saturation.Visible && form.pages[4].Expanded &&
                 form.pages[4].Body.Controls.OfType<MediaSlider>().Count(x=>x.Text==sat.Name)==1 &&
                 form.pages[4].Body.Controls.OfType<MediaSlider>().Count(x=>x.Text==focus.Name)==1,"one slider per sensor control");
             form.SelectTab(0);
-            expect(form.saturation.Visible && form.saturation.Value==12 && !form.pages[4].Visible,"back to corrections preserves color");
+            expect(form.saturation.Visible && form.saturation.Value==12 && !form.pages[4].Expanded,"back to corrections preserves color");
             expect(form.AntiFlickerMode==0 && writes==0,"no implicit hardware edits");
             form.SetAntiFlicker(1);expect(form.AntiFlickerMode==1 && writes==1,"50 Hz");
             form.SetAntiFlicker(2);expect(form.AntiFlickerMode==2 && writes==2,"60 Hz");
@@ -777,8 +789,10 @@ partial class Tool
                 form.orientation.SelectedIndex==2 && form.zoom.SelectedIndex==3,"geometry and backend");
             expect(form.mode.SelectedIndex==(int)Backdrop.Picture && form.photos.SelectedIndex==1 &&
                 form.config.Photos.SequenceEqual(new[]{one,two}) && form.blur.Value==79,"background and path order");
-            expect(form.cover.Checked && form.palm.Checked && form.wave.Checked && form.fist.Checked &&
-                form.victory.Checked && form.shush.Checked && form.horns.Checked,"seven visual gesture switches");
+            expect(form.cover.Checked && form.palm.Checked && form.fist.Checked &&
+                form.victory.Checked && form.shush.Checked && form.horns.Checked,"six visual gesture switches");
+            expect(form.waitCover.Value==5 && form.waitPalm.Value==50 && form.waitShush.Value==26 &&
+                form.waitVictory.Value==8 && form.waitHorns.Value==37 && form.waitFist.Value==27,"independent delays after reopening");
             expect(form.exposure.Value==-10 && form.saturation.Value==12 && !form.auto.Checked &&
                 form.improve.Checked && form.preset.SelectedIndex==6,"manual controls");
             expect(form.config.Controls["Test camera / Test control"].Auto,"hardware setting");

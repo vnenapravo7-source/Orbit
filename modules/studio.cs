@@ -47,6 +47,7 @@ partial class Tool : Orbit
     StudioEditor editor;
     StudioFeed feed;
     Recording recording;
+    System.Threading.EventWaitHandle recordingIndicator;
     NotifyIcon tray;
     ContextMenuStrip trayMenu;
     ToolStripLabel trayStats;
@@ -459,6 +460,8 @@ partial class Tool : Orbit
                 overlay.LocationChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
                 overlay.SizeChanged+=delegate{if(recording!=null)recording.Exclude(overlay.Bounds);};
             }
+            try{recordingIndicator=RecordingIndicator.Start();}
+            catch(Exception e){warning="Жест остановки недоступен. "+e.GetBaseException().Message;}
             ResetStats();
             ticker.Start();
             Text="sTools · Идёт запись";
@@ -566,13 +569,22 @@ partial class Tool : Orbit
     {
         if (recording==null || draining) return;
         draining=true;
+        CloseIndicator();
         recording.Stop();
         Available();
         if (overlay!=null) overlay.SetStats("Готово","Запись…",false,recording.Muted,"Сохранение проекта");
         State("Сохраняю запись…");
     }
+    void CloseIndicator()
+    {
+        if(recordingIndicator==null)return;
+        recordingIndicator.Reset();
+        recordingIndicator.Dispose();
+        recordingIndicator=null;
+    }
     void ReleaseSession()
     {
+        CloseIndicator();
         var current=recording;recording=null;
         if (current!=null) current.Dispose();
         if (feed!=null)

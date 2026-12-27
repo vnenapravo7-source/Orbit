@@ -417,7 +417,7 @@ fn brightness(req: &Request) -> Output {
         names::enrich(&mut all, panel_end)
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let folder = std::path::PathBuf::from(local).join("OrbitHub/duplicate-edid");
+        let folder = std::path::PathBuf::from(local).join("sTools/duplicate-edid");
         if let Err(e) = remember_duplicates(&mut all, &folder) {
             eprintln!("Не удалось проверить повторяющиеся EDID: {e}");
             for screen in &mut all {

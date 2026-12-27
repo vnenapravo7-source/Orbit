@@ -22,7 +22,12 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("capture.W", "Снимок · окно", (3, 87)),
     ("capture.M", "Снимок · монитор под курсором", (3, 77)),
     ("capture.F", "Снимок · все мониторы", (3, 70)),
-    ("camera.F9", "Камера · чёрный кадр", (0, 120)),
+    ("camera.F9", "Камера · ладонь · чёрный кадр", (0, 120)),
+    ("camera.F13", "Камера · объектив · чёрный кадр", (0, 0)),
+    ("camera.F14", "Камера · тшш · микрофон", (0, 0)),
+    ("camera.F15", "Камера · два пальца · снимок", (0, 0)),
+    ("camera.F16", "Камера · коза · начать запись", (0, 0)),
+    ("camera.F17", "Камера · кулак · завершить запись", (0, 0)),
     ("studio.F10", "Студия · начать или остановить", (0, 121)),
     ("studio.F8", "Студия · пауза или продолжение", (0, 0)),
     ("studio.Z", "Студия · маркер приближения", (3, 90)),
@@ -200,6 +205,16 @@ impl State {
                 if module == "audio" {
                     unregister(ui);
                     register(&self.db, ui);
+                } else if module=="camera" {
+                    if let Some(camera)=self.workers.get("camera") {
+                        if let Err(e)=packages::update_camera_keys(camera.id(),&env(&self.db,"camera")) {
+                            self.db.0.execute(
+                                "INSERT OR REPLACE INTO hotkeys(action,mods,vk) VALUES (?,?,?)",
+                                rusqlite::params![id,current.0,current.1],
+                            ).map_err(err)?;
+                            return Err(format!("Не удалось обновить сочетания камеры. {e}"));
+                        }
+                    }
                 } else if let Some(c) = self.workers.remove(module) {
                     packages::stop(c);
                     self.launch(ui, module)?;

@@ -46,7 +46,7 @@ sealed class GestureTests
         {
             for(int i=0;i<count;i++)Move(pose,.42f+(i%3)*.008f,0,step);
         }
-        internal void Wave()
+        internal void MoveOpenHand()
         {
             foreach(float x in new[]{.33f,.43f,.57f,.66f,.55f,.4f,.3f,.45f,.56f})Move(Pose.Palm,x);
         }
@@ -59,61 +59,73 @@ sealed class GestureTests
         }
     }
 
-    static void Guide()
+    static void Timing()
     {
-        float x,progress;
-        Check(GestureGuide.Motion(0,out x,out progress)==0 && x==1 && progress==0,"wave starts on the right");
-        Check(GestureGuide.Motion(440,out x,out progress)==1 && x==0,"wave turns left");
-        Check(GestureGuide.Motion(880,out x,out progress)==2 && x==1,"wave turns right");
-        Check(GestureGuide.Motion(1320,out x,out progress)==3 && x==0 && progress==1,"wave ends on the left");
-        Check(GestureGuide.Motion(2440,out x,out progress)==0 && x==1 && progress==0,"demo repeats");
-        foreach(int delay in new[]{33,80,121,194,225})
-        foreach(int direction in new[]{-1,1})
+        foreach(int delay in new[]{250,500,950,1450,2500})
+        foreach(Pose pose in new[]{Pose.Palm,Pose.Shush,Pose.Fist,Pose.Victory,Pose.Horns})
         {
             var feed=new Feed(HandActions.All);
-            int count=0;
-            while(feed.Now<2400)
-            {
-                GestureGuide.Motion(feed.Now,out x,out progress);
-                feed.Move(Pose.Palm,.5f+direction*.3f*(x-.5f),0,delay);
-                if(feed.Queue.Count>0){feed.Take(Pose.Wave);count++;}
-            }
-            Check(count==1,"demo matches detector at "+delay+" ms, direction "+direction);
+            var custom=new GestureDelays{Palm=delay,Fist=delay,Victory=delay,Shush=delay,Horns=delay};
+            feed.Track.Configure(feed.Mask,false,false,0,custom);
+            feed.Hold(pose,delay/50,50);
+            Check(feed.Queue.Count==0,"premature "+pose+" "+delay);
+            feed.Move(pose,step:50);
+            feed.Take(pose);
+            feed.Hold(pose,60,50);
+            Check(feed.Queue.Count==0,"held "+pose+" "+delay);
         }
+        var pick=new GestureDelays{Palm=0,Fist=5000,Victory=39,Horns=750,Cover=1600,Shush=1950};
+        Check(pick.Milliseconds(Pose.Palm)>0 && pick.Milliseconds(Pose.Fist)==2500 &&
+            pick.Milliseconds(Pose.Victory)==250 && pick.Milliseconds(Pose.Horns)==750 &&
+            pick.Milliseconds(Pose.Cover)==1600 && pick.Milliseconds(Pose.Shush)==1950,"bound each hold independently");
+        var waiting=new Feed(HandActions.Fist);
+        waiting.Hold(Pose.Fist,10);
+        waiting.Track.Configure(waiting.Mask,false,false,waiting.Now,pick);
+        waiting.Hold(Pose.Fist,14);
+        Check(waiting.Queue.Count==0,"retiming restarts hold");
     }
-
-    // Optional interactive check with a synthetic window and no camera.
-    // Suitable for Windows and a Wine desktop. No system settings change.
+    static void FistZone()
+    {
+        var size=new Size(1280,720);
+        var face=new RectangleF(.4f,.24f,.2f,.4f);
+        var points=new float[63];
+        for(int i=0;i<21;i++){points[3*i]=86+(i%5)*12;points[3*i+1]=80+(i/5)*15;}
+        foreach(int x in new[]{620,408,846})
+            Check(!PoseGeometry.FistOutside(points,new HandProjection(x,340,0,-1,224),size,face),
+                "fist at face or near cheek "+x);
+        var away=new HandProjection(260,340,0,-1,224);
+        Check(PoseGeometry.FistOutside(points,away,size,face),"fist clear of face");
+        Check(!PoseGeometry.FistOutside(points,away,size,RectangleF.Empty),"require a face before stop");
+        points[9]=Single.NaN;
+        Check(!PoseGeometry.FistOutside(points,away,size,face),"all joints must be located");
+        var feed=new Feed(HandActions.Fist);
+        var hand=Hand();hand.Suppressed=true;
+        feed.Hold(Pose.Fist,11);
+        feed.Feedback.Clear();
+        for(int i=0;i<45;i++)
+        {
+            feed.Track.Observe(Pose.Fist,hand,true,feed.Now,feed.Now);
+            feed.Now+=75;
+        }
+        Check(feed.Feedback.TrueForAll(f=>f.Progress==0 && !f.Fired),"no candidate next to face");
+        feed.Hold(Pose.Fist,8);
+        Check(feed.Queue.Count==0,"fist must hold again after leaving face");
+        feed.Hold(Pose.Fist,8);
+        feed.Take(Pose.Fist);
+    }
     static void GuideVisibility()
     {
-        Application.EnableVisualStyles();
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-        using(var form=new Form{Size=new Size(500,400),BackColor=MediaStyle.Surface})
+        using(var guide=new GesturePairGuide(342))
+        using(var bitmap=new Bitmap(guide.Width,guide.Height))
         {
-            var guide=new GestureGuide(342){Location=new Point(16,16)};
-            form.Controls.Add(guide);
-            form.Show();Application.DoEvents();
-            bool running=guide.Animating;
-            if(SystemInformation.HighContrast)Check(!running,"high contrast");
-            form.Hide();Application.DoEvents();
-            Check(!guide.Animating,"hidden window stops guide");
-            form.Show();Application.DoEvents();
-            if(running && Form.ActiveForm==form)Check(guide.Animating,"visible window resumes guide");
-            guide.Visible=false;Application.DoEvents();
-            Check(!guide.Animating,"hidden guide stops");
-            guide.Visible=true;Application.DoEvents();
-            form.WindowState=FormWindowState.Minimized;
-            for(int i=0;i<5;i++){Application.DoEvents();System.Threading.Thread.Sleep(35);}
-            Check(!guide.Animating,"minimized guide stops");
-            form.Close();Application.DoEvents();
-            Check(!guide.Animating,"closed guide stops");
-            Console.WriteLine("Guide animation when visible: "+running);
+            guide.DrawToBitmap(bitmap,guide.ClientRectangle);
+            Check(guide.AccessibleDescription.Contains("мизинец") &&
+                guide.AccessibleDescription.Contains("губ"),"accessible gesture guide");
         }
     }
-
     static void Actions()
     {
-        foreach(var mask in new[]{HandActions.Palm,HandActions.Wave,HandActions.Victory,HandActions.Horns})
+        foreach(var mask in new[]{HandActions.Palm,HandActions.Victory,HandActions.Horns})
         {
             var cue=new Feed(mask);
             var hand=Hand();hand.Upright=0;
@@ -154,33 +166,15 @@ sealed class GestureTests
         feed.Hold(Pose.Palm);
         feed.Take(Pose.Palm);
 
-        feed=new Feed(HandActions.Wave);
-        feed.Hold(Pose.Palm,24);
-        Check(feed.Queue.Count==0,"still palm cannot take a photo");
-        feed.Wave();
-        feed.Take(Pose.Wave);
-        feed.Hold(Pose.Palm,35);
-        Check(feed.Queue.Count==0,"one snapshot per wave");
-
-        feed=new Feed(HandActions.Palm);
-        feed.Wave();
-        feed.Hold(Pose.Palm,28);
-        Check(feed.Queue.Count==0,"no palm command after a disabled wave");
-        feed.Hold(Pose.None,7);
-        feed.Hold(Pose.Palm);
-        feed.Take(Pose.Palm);
-
         feed=new Feed(HandActions.All);
-        feed.Wave();
-        feed.Take(Pose.Wave);
-        feed.Hold(Pose.Palm,28);
-        Check(feed.Queue.Count==0,"a completed wave never becomes a privacy command");
+        for(int i=0;i<6;i++)feed.MoveOpenHand();
+        Check(feed.Queue.Count==0,"moving a palm is never a command");
 
         feed=new Feed(HandActions.Fist|HandActions.Palm,true);
-        feed.Wave();
+        feed.MoveOpenHand();
         feed.Hold(Pose.Victory,23);
         Check(feed.Queue.Count==0,"no photo or recording in privacy mode");
-        feed.Hold(Pose.Fist,13);
+        feed.Hold(Pose.Fist,17);
         feed.Take(Pose.Fist);
 
         feed=new Feed(HandActions.All);
@@ -206,14 +200,13 @@ sealed class GestureTests
         foreach(HandActions m in Enum.GetValues(typeof(HandActions)))
         {
             if(m==HandActions.None || m==HandActions.All)continue;
-            Pose wanted=m==HandActions.Wave?Pose.Wave:m==HandActions.Victory?Pose.Victory:
+            Pose wanted=m==HandActions.Victory?Pose.Victory:
                         m==HandActions.Fist?Pose.Fist:m==HandActions.Shush?Pose.Shush:
                         m==HandActions.Horns?Pose.Horns:Pose.Palm;
             foreach(int step in new[]{56,81,135,205})
             {
                 feed=new Feed(m);
-                if(wanted==Pose.Wave)feed.Wave();
-                else feed.Hold(wanted,(1250+step-1)/step,step);
+                feed.Hold(wanted,(1250+step-1)/step,step);
                 feed.Take(wanted);
             }
         }
@@ -226,8 +219,8 @@ sealed class GestureTests
             feed.Hold(Pose.Fist,19);
             Check(feed.Queue.Count==((mask&4)!=0?1:0),"fist independent, mask "+mask);
             feed=new Feed((HandActions)mask);
-            feed.Wave();
-            Check(feed.Queue.Count==((mask&8)!=0?1:0),"wave independent, mask "+mask);
+            feed.MoveOpenHand();
+            Check(feed.Queue.Count==0,"no motion action, mask "+mask);
             feed=new Feed((HandActions)mask);
             feed.Hold(Pose.Palm,19);
             Check(feed.Queue.Count==((mask&1)!=0?1:0),"palm independent, mask "+mask);
@@ -277,7 +270,7 @@ sealed class GestureTests
             Check(feed.Queue.Count==0,"disabled command ignored");
         }
         feed=new Feed(HandActions.All,true);
-        feed.Hold(Pose.Horns);feed.Hold(Pose.None,9);feed.Hold(Pose.Victory);feed.Wave();
+        feed.Hold(Pose.Horns);feed.Hold(Pose.None,9);feed.Hold(Pose.Victory);feed.MoveOpenHand();
         Check(feed.Queue.Count==0,"black output rejects recording and pictures even with all flags");
         feed.Hold(Pose.Fist);feed.Take(Pose.Fist);
         feed=new Feed(HandActions.Horns);
@@ -527,7 +520,7 @@ sealed class GestureTests
     {
         if(args.Length==1 && args[0]=="--samples"){Samples();return;}
         if(args.Length==1 && args[0]=="--guide")GuideVisibility();
-        Guide();Actions();Hands();Lips();Lens();Microphone();
+        Timing();FistZone();Actions();Hands();Lips();Lens();Microphone();
         Console.WriteLine("GestureTests OK · "+checks+" checks");
     }
 }

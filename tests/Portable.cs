@@ -68,6 +68,22 @@ static class PortableTests {
                         Check(package.CheckedHash(sample)==reference,"streaming SHA-256 "+size);
                     }
                 }
+                string copy=Path.Combine(root,"copy.zip");
+                File.Copy(archive,copy);
+                blocked=false;
+                try{package.RemoveArchive(root,"copy.zip","TaskTimer",sha+"0",false);}
+                catch(InvalidDataException){blocked=true;}
+                Check(blocked&&File.Exists(copy)&&File.Exists(script),"cleanup rejects mismatched archive");
+                File.WriteAllText(script,"modified");
+                package.RemoveArchive(root,"copy.zip","TaskTimer",sha,false);
+                Check(!File.Exists(copy)&&File.ReadAllText(script)=="modified"&&File.Exists(state),"cleanup keeps edited and extra files");
+                File.Copy(archive,copy);
+                package.Extract(copy,sha,home,20);
+                package.RemoveArchive(root,"copy.zip","TaskTimer",sha,false);
+                Check(!File.Exists(copy)&&!File.Exists(script)&&File.ReadAllText(state)=="local","cleanup removes only matching payload");
+                Check(!Directory.Exists(Path.Combine(home,"www")),"remove only empty directories");
+                package.RemoveArchive(root,"copy.zip","TaskTimer",sha,false);
+                Check(File.Exists(state),"second cleanup safe");
                 using(var stream=new CancelStream(package))
                 {
                     CheckCancelled(()=>package.CheckedHash(stream),"stop during cache validation");

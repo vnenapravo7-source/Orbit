@@ -41,7 +41,7 @@ partial class Tool
             Help("Размер выхода и приоритет сохраняются отдельно от пресетов. Для сравнения перетащите границу «До / после» или включите лупу ×2 и ×4.")});
         CreateInspector();
         hint.SetToolTip(qualityMode,"«Качество» обрабатывает все эффекты.\n«Кадры» сокращает нагрузку для плавности.");
-        hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.\nВыберите алгоритм увеличения в настройках.");
+        hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.");
         qualityMode.SelectedIndexChanged+=delegate{SyncOutput();};
         targetMode.SelectedIndexChanged+=delegate{SyncOutput(true);};
         targetMode.SelectionRepeated+=delegate{SyncOutput(true);};
@@ -55,13 +55,7 @@ partial class Tool
     {
         syncQuality=true;
         requested=(Effect)config.CameraEffects&CameraAssets.Saved;
-        // A restored or hand-edited profile may name multiple alternatives.
-        // Exactly one of each family can define the size of the next frame.
-        {
-            var family=CameraAssets.LiveScale;
-            long bits=(long)(requested&family);
-            if(bits!=0)requested=(requested&~family)|(Effect)(bits&-bits);
-        }
+        config.CameraEffects=(long)requested;
         targetMode.SelectedIndex=Math.Max(0,Array.IndexOf(Heights,config.TargetHeight));
         qualityMode.SelectedIndex=config.QualityFirst?1:0;
         strength.Value=config.Strength;barrel.Value=config.Barrel;
@@ -164,10 +158,7 @@ partial class Tool
     }
     void SetEffect(Effect id,bool on)
     {
-        if(on && NeedsNvidia(id))
-        {
-            GoNvidia(id);return;
-        }
+        if((id&(CameraAssets.Saved|CameraAssets.BuiltIn))!=id)return;
         if(id==Effect.Telemetry)
         {
             requested=CameraAssets.Toggle(requested,id,on);
@@ -190,15 +181,7 @@ partial class Tool
         else
         {
             requested=CameraAssets.Toggle(requested,id,on);
-            if(on && CameraAssets.Has(id,CameraAssets.LiveScale) && !config.OutputSelected && ResolutionHeight==0 &&
-                CaptureHeight<2160)
-            {
-                syncQuality=true;
-                targetMode.SelectedIndex=CaptureHeight<=720 ? 2:3;
-                syncQuality=false;
-            }
-            if(on && CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0 &&
-                !Selected(Effect.PortraitLight) && !Selected(Effect.Relight))
+            if(on && CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0)
             {
                 applying=true;mode.SelectedIndex=(int)Backdrop.Blur;applying=false;
             }
@@ -209,7 +192,6 @@ partial class Tool
     }
     async void ToggleDownload(Effect id)
     {
-        if(CameraAssets.Has(id,CameraAssets.Maxine)){GoNvidia(id);return;}
         CancellationTokenSource existing;
         if(fetching.TryGetValue(id,out existing)){existing.Cancel();return;}
         var list=CameraAssets.For(id).Where(x=>!ModelOnDisk(x)).ToArray();
@@ -263,24 +245,17 @@ partial class Tool
     string EffectStatus(Effect id)
     {
         if(fetching.ContainsKey(id))return "Загружается";
-        if(CameraAssets.Has(id,CameraAssets.Maxine) && !vfx.Supports(id))
-            return vfx.Folder==null?"Нет пакета":"Нет модели";
         if(id==Effect.Flicker)
         {
             int k=AntiFlickerMode;
             return k<0?"Недоступно":k==1?"50 Гц":k==2?"60 Гц":k==3?"Авто":"Выкл";
         }
-        if(CameraAssets.Has(id,CameraAssets.Maxine) && engine.SelectedIndex==1)return "Выбран CPU";
         if(!Selected(id))return "Выкл";
         if(Missing(id)>0)return "Нужны файлы";
-        if(CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0 &&
-            !Selected(Effect.PortraitLight) && !Selected(Effect.Relight))return "Нужен фон";
+        if(CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0)return "Нужен фон";
         if(id==Effect.Depth && mode.SelectedIndex!=0)return "Фон выбран";
-        if(CameraAssets.Has(id,CameraAssets.LiveScale) &&
-            ResolutionHeight<=(session==null?CaptureHeight:session.Input.Size.Height))return "Увеличьте выход";
-        if((CameraAssets.Has(id,CameraAssets.Compact|CameraAssets.Espcn|Effect.PortraitLight|
-            Effect.Dvd|Effect.Raisr|Effect.MultiFrame) && strength.Value==0) ||
-            (id==Effect.Relight && power.Value==0) || (id==Effect.Lens && barrel.Value==0))return "Сила 0";
+        if((CameraAssets.Has(id,CameraAssets.Compact|Effect.MultiFrame) && strength.Value==0) ||
+            (id==Effect.Lens && barrel.Value==0))return "Сила 0";
         if(session==null)return "Выбрано";
         if(hidden)return "Скрыто";
         if(id==Effect.Telemetry)return "Включено";
@@ -292,13 +267,11 @@ partial class Tool
             if(CameraAssets.Has(sample.Paused,id))return "Лимит FPS";
             if(CameraAssets.Has(sample.Waiting,id))
             {
-                if(CameraAssets.Has(id,CameraAssets.LiveScale))return "Уже крупнее";
                 if(CameraAssets.Has(id,Effect.Framing))return sample.Face.IsEmpty?"Поиск лица":"Анализ лица";
-                return id==Effect.Dvd?"Сбор кадров":"Ожидание";
+                return "Ожидание";
             }
             if(CameraAssets.Has(sample.Applied,id))
             {
-                if(CameraAssets.Has(sample.Region,id))return sample.Face.IsEmpty?"Центр кадра":"Область лица";
                 if(CameraAssets.Has(sample.Reduced,id))return "Быстрый режим";
                 int change;
                 if(sample.Changes!=null && sample.Changes.TryGetValue(id,out change))
@@ -318,9 +291,8 @@ partial class Tool
         barrel.Visible=Selected(Effect.Lens);
         var sample=report.Current;
         string actual=session==null || sample==null?"":sample.Width+" × "+sample.Height+"   ·   "+sample.Ms.ToString("0.#")+" мс";
-        var zoom=CameraTable.Features.FirstOrDefault(e=>CameraAssets.Has(CameraAssets.LiveScale,e.Flag) && Selected(e.Flag));
         MediaStyle.Status(qualitySize,actual==""?(ResolutionHeight==0?"Исходное разрешение":
-            zoom==null?"Обычное масштабирование":ShortName(zoom)+" · "+EffectStatus(zoom.Flag)):actual+" на улучшения");
+            "Выход · "+ResolutionHeight+"p"):actual+" на обработку");
         int n=CameraTable.Features.Count(e=>Selected(e.Flag));
         string selected="Выбрано "+n+" из "+CameraTable.Features.Length+".";
         if(sample!=null && sample.Paused!=0 && !quality)selected+=" Часть эффектов временно ограничена.";
@@ -332,12 +304,11 @@ partial class Tool
         if(table!=null && !table.IsDisposed && table.Visible)
             table.UpdateState(qualityMode.SelectedIndex,targetMode.SelectedIndex,
                 selected+" "+note,Selected,EffectStatus,Missing,fetching.ContainsKey,
-                id=>percentages.ContainsKey(id)?percentages[id]:0,AntiFlickerMode>=0,NeedsNvidia);
+                id=>percentages.ContainsKey(id)?percentages[id]:0,AntiFlickerMode>=0);
     }
     Effect AvailableEffects()
     {
-        var mask=requested;
-        mask&=~CameraAssets.Maxine | (engine.SelectedIndex==1?Effect.None:vfx.Ready);
+        var mask=requested&CameraAssets.Saved;
         foreach(var item in CameraTable.Features)
             if(CameraAssets.Has(mask,item.Flag) && Missing(item.Flag)>0)mask&=~item.Flag;
         return mask;
@@ -346,7 +317,6 @@ partial class Tool
     {
         options.PrioritizeQuality=qualityMode.SelectedIndex==1;
         options.Features=AvailableEffects();
-        options.LightPerson=CameraAssets.Has(options.Features,Effect.PortraitLight|Effect.Relight) && !options.CompareOriginal;
         options.Strength=strength.Value;
         options.Lens=barrel.Value;
         options.TargetHeight=ResolutionHeight;
@@ -358,7 +328,6 @@ partial class Tool
     {
         if(qualityClosed)return;
         qualityClosed=true;
-        if(nvidiaCheck!=null)nvidiaCheck.Cancel();
         foreach(var token in fetching.Values.ToArray())token.Cancel();
         if(table!=null)table.Dispose();
     }

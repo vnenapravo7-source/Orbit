@@ -205,6 +205,106 @@ internal sealed class Portable : IDisposable
             }
         }
     }
+    // Only installed, byte-identical members of a trusted archive are ours.
+    // The path, extraction root and digest come from a build resource, never the UI.
+    static string Existing(string home,string relative)
+    {
+        CheckLink(home);
+        string current=home;
+        foreach(var part in Members(relative).Split('/'))
+        {
+            current=Path.Combine(current,part);
+            try { CheckLink(current); }
+            catch(FileNotFoundException){return null;}
+            catch(DirectoryNotFoundException){return null;}
+        }
+        return current;
+    }
+    internal void RemoveArchive(string home,string archiveName,string folder,string digest,bool cat)
+    {
+        string archive=Existing(home,archiveName);
+        if(archive==null)return;
+        var matched=new List<string>();
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasCat=false;
+        using(var file=File.OpenRead(archive))
+        {
+            if(CheckedHash(file)!=digest)throw new InvalidDataException("Содержимое архива изменилось. Файлы сохранены.");
+            file.Position=0;
+            using(var zip=new ZipArchive(file,ZipArchiveMode.Read,true))
+            {
+                if(zip.Entries.Count>8192)throw new InvalidDataException("Слишком много файлов.");
+                foreach(var entry in zip.Entries)
+                {
+                    stop.Token.ThrowIfCancellationRequested();
+                    if(entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\"))continue;
+                    string key=Members(entry.FullName);
+                    // The KuroCat adapter extracts only the original executable.
+                    // Its profile and imported wardrobe remain user data.
+                    if(cat)
+                    {
+                        if(!Path.GetFileName(key).Equals("KuroCat.exe",StringComparison.OrdinalIgnoreCase))continue;
+                        key="KuroCat.exe";
+                        hasCat=true;
+                    }
+                    string name=Members(folder)+"/"+key;
+                    if(!paths.Add(name))throw new InvalidDataException("Повтор пути в архиве.");
+                    string path=Existing(home,name);
+                    if(path==null||!File.Exists(path))continue;
+                    using(var current=File.OpenRead(path))
+                    {
+                        if(current.Length!=entry.Length)continue;
+                        using(var source=entry.Open())
+                            if(CheckedHash(current)!=CheckedHash(source))continue;
+                    }
+                    matched.Add(name);
+                }
+            }
+            if(cat&&!hasCat)throw new InvalidDataException("В архиве отсутствует KuroCat.");
+            // Remove the archive last. An interrupted clean can resume using it.
+            foreach(string name in matched)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                string path=Existing(home,name);
+                if(path==null)continue;
+                File.Delete(path);
+                for(string dir=Path.GetDirectoryName(name);!String.IsNullOrEmpty(dir);dir=Path.GetDirectoryName(dir))
+                    directories.Add(dir);
+            }
+        }
+        archive=Existing(home,archiveName);
+        if(archive!=null) File.Delete(archive);
+        for(string dir=Path.GetDirectoryName(archiveName);!String.IsNullOrEmpty(dir);dir=Path.GetDirectoryName(dir))
+            directories.Add(dir);
+        var ordered=new List<string>(directories);
+        ordered.Sort((a,b)=>b.Length.CompareTo(a.Length));
+        foreach(string name in ordered)
+        {
+            string dir=Existing(home,name);
+            if(dir!=null && Directory.GetFileSystemEntries(dir).Length==0)
+                Directory.Delete(dir,false);
+        }
+    }
+#if CLEAN_ARCHIVE
+    internal void RemoveContent(string home,string id)
+    {
+        using(var stream=typeof(Portable).Assembly.GetManifestResourceStream("sTools.Components.tsv"))
+        using(var rows=new StreamReader(stream))
+        {
+            bool known=false;
+            for(string line;(line=rows.ReadLine())!=null;)
+            {
+                string[] fields=line.Split('\t');
+                if(fields.Length!=7)throw new InvalidDataException("Ошибка списка компонентов.");
+                if(fields[0]!=id||fields[6]=="-")continue;
+                known=true;
+                RemoveArchive(home,fields[3],fields[6],fields[5],id=="cat");
+            }
+            if(!known)throw new InvalidOperationException("Неизвестный модуль.");
+        }
+    }
+#endif
     internal static Process Start(ProcessStartInfo info,string digest)
     {
         using(var file=File.Open(info.FileName,FileMode.Open,FileAccess.Read,FileShare.Read))

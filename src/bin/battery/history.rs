@@ -9,7 +9,7 @@ pub fn update(items: &mut Vec<Item>) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .as_secs() as i64;
     let mut db =
-        Connection::open(std::path::PathBuf::from(path).join("OrbitHub/battery-history.sqlite"))
+        Connection::open(std::path::PathBuf::from(path).join("sTools/battery-history.sqlite"))
             .map_err(|e| e.to_string())?;
     merge(&mut db, items, now).map_err(|e| e.to_string())
 }

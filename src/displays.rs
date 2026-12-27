@@ -1,5 +1,5 @@
 use super::*;
-use slint::{LogicalSize, PhysicalPosition};
+use slint::{PhysicalPosition, PhysicalSize};
 use windows::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::*,
@@ -56,88 +56,170 @@ pub fn names(db: &Store, items: &mut [Item]) {
         }
     }
 }
-// Keep the panel inside the taskbar monitor's work area at its own DPI.
-fn anchored(
-    work: RECT,
-    cursor: POINT,
-    scale: f32,
-    count: usize,
-    warning: bool,
-) -> (PhysicalPosition, LogicalSize) {
-    let margin = (12. * scale).round() as i32;
-    let width = ((372. * scale).round() as i32)
-        .min(work.right - work.left - 2 * margin)
-        .max(1);
-    let extra=if warning && count>0 {25.} else {0.};
-    let height = (((62. + count.clamp(1, 5) as f32 * 94. + extra) * scale).round() as i32)
-        .min(work.bottom - work.top - 2 * margin)
-        .max(1);
-    let x = if cursor.x < work.left {
-        work.left + margin
-    } else {
-        (cursor.x - width / 2)
-            .min(work.right - width - margin)
-            .max(work.left + margin)
-    };
-    let y = if cursor.y < work.top {
-        work.top + margin
-    } else if cursor.x < work.left || cursor.x >= work.right {
-        (cursor.y - height / 2)
-            .min(work.bottom - height - margin)
-            .max(work.top + margin)
-    } else {
-        work.bottom - height - margin
-    };
-    (
-        PhysicalPosition::new(x, y),
-        LogicalSize::new(width as f32 / scale, height as f32 / scale),
-    )
+// The zoom preference is independent of the current monitor's system DPI.
+// All coordinates saved in settings and supplied by GetCursorPos are physical.
+const ZOOM: &str = "brightness.panel.scale";
+const LEFT: &str = "brightness.panel.x";
+const TOP: &str = "brightness.panel.y";
+const WIDTH: f32 = 372.;
+const ROW: f32 = 84.;
+const SHELL: f32 = 98.;
+const WARNING: f32 = 27.;
+
+#[derive(Default)]
+pub struct Placement {
+    tray: POINT,
+    saved: Option<POINT>,
+    grab: Option<Grab>,
 }
 
-fn retained_anchor(work:RECT,old:RECT,scale:f32)->POINT {
-    let mut p=POINT{x:old.left+(old.right-old.left)/2,y:old.top+(old.bottom-old.top)/2};
-    let margin=(12.*scale).round() as i32+2;
-    if old.top<=work.top+margin {p.y=work.top-1;}
-    else if old.bottom>=work.bottom-margin {p.y=work.bottom;}
-    else if old.left<=work.left+margin {p.x=work.left-1;}
-    else if old.right>=work.right-margin {p.x=work.right;}
-    p
+#[derive(Clone, Copy)]
+struct Grab {
+    start: POINT,
+    // Both header dimensions scale with panel width. Don't use the overall
+    // height as it changes when the inventory finishes in mid-drag.
+    x: f32,
+    y: f32,
+    moved: bool,
 }
-fn geometry(count: usize, old: Option<RECT>, warning:bool) -> (PhysicalPosition, LogicalSize) {
-    unsafe {
-        let mut p = POINT::default();
-        if let Some(area)=old {
-            p.x=area.left+(area.right-area.left)/2;
-            p.y=area.top+(area.bottom-area.top)/2;
-        }else{let _ = GetCursorPos(&mut p);}
-        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let mut x = 96;
-        let mut y = 96;
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-        let scale = x.max(48) as f32 / 96.;
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return (
-                PhysicalPosition::new(p.x, p.y),
-                LogicalSize::new(372., 156.),
-        );
-        db.0.execute_batch("INSERT INTO names VALUES('shade:old|ddc:3','Запасной');").unwrap();
-        assert_eq!(alias(&db,"ddc:3").unwrap().as_deref(),Some("Запасной"));
-        assert_eq!(alias(&db,"shade:new|ddc:3").unwrap().as_deref(),Some("Запасной"));
-        assert_eq!(alias(&db,"ddc:33").unwrap(),None);
-        db.0.execute_batch("INSERT INTO names VALUES('shade:other|ddc:3','Работа');").unwrap();
-        assert_eq!(alias(&db,"ddc:3").unwrap(),None);
-        assert_eq!(alias(&db,"shade:old|ddc:3").unwrap().as_deref(),Some("Запасной"));
-    }
-        if let Some(area) = old {
-            p = retained_anchor(info.rcWork, area, scale);
+impl Grab {
+    fn new(start: POINT, pos: PhysicalPosition, width: u32) -> Self {
+        let span = width.max(1) as f32;
+        Self {
+            start,
+            x: ((start.x - pos.x) as f32 / span).clamp(0., 1.),
+            y: ((start.y - pos.y) as f32 / span).clamp(0., 1.),
+            moved: false,
         }
-        anchored(info.rcWork, p, scale, count,warning)
+    }
+
+    fn advanced(&mut self, cursor: POINT) -> bool {
+        self.moved |= cursor.x.abs_diff(self.start.x) >= 3 || cursor.y.abs_diff(self.start.y) >= 3;
+        self.moved
     }
 }
+
+#[derive(Clone, Copy)]
+enum Anchor {
+    Tray(POINT),
+    Manual(POINT),
+    Drag(POINT, Grab),
+}
+
+struct Frame {
+    pos: PhysicalPosition,
+    size: PhysicalSize,
+    factor: f32,
+}
+
+fn zoom(value: i32) -> i32 {
+    (value.clamp(75, 175) + 12) / 25 * 25
+}
+
+fn saved(x: i32, y: i32) -> Option<POINT> {
+    ((-100_000..=100_000).contains(&x) && (-100_000..=100_000).contains(&y))
+        .then_some(POINT { x, y })
+}
+
+fn save_position(db: &Store, point: POINT) -> Status {
+    db.0.execute(
+        "INSERT OR REPLACE INTO settings(id,value) VALUES(?1,?2),(?3,?4)",
+        rusqlite::params![LEFT, point.x, TOP, point.y],
+    ).map_err(err)?;
+    Ok(())
+}
+
+fn forget_position(db: &Store) -> Status {
+    db.0.execute("DELETE FROM settings WHERE id IN (?1,?2,?3)", [LEFT, TOP, ZOOM])
+        .map_err(err)?;
+    Ok(())
+}
+
+fn cursor() -> Option<POINT> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).ok()? };
+    Some(point)
+}
+
+fn monitor(point: POINT) -> Option<(MONITORINFO, f32)> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let screen = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(screen, &mut info).as_bool()
+            || info.rcWork.left >= info.rcWork.right || info.rcWork.top >= info.rcWork.bottom
+        {
+            return None;
+        }
+        let (mut x, mut y) = (96, 96);
+        let dpi = match GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut x, &mut y) {
+            Ok(()) => x.clamp(48, 768) as f32 / 96.,
+            Err(_) => 1.,
+        };
+        Some((info, dpi))
+    }
+}
+
+fn contains(area: RECT, p: POINT) -> bool {
+    p.x >= area.left && p.x < area.right && p.y >= area.top && p.y < area.bottom
+}
+
+impl Placement {
+    fn destination(&self) -> Option<(RECT, f32, Anchor)> {
+        if let Some(p) = self.saved {
+            if let Some((info, dpi)) = monitor(p) {
+                if contains(info.rcMonitor, p) {
+                    return Some((info.rcWork, dpi, Anchor::Manual(p)));
+                }
+            }
+        }
+        // A disconnected display must not strand the controls or erase the
+        // saved position. Restore that position when the display returns.
+        let (info, dpi) = monitor(self.tray)?;
+        Some((info.rcWork, dpi, Anchor::Tray(self.tray)))
+    }
+}
+
+fn geometry(work: RECT, anchor: Anchor, dpi: f32, percent: i32, count: usize, warning: bool) -> Frame {
+    let work_width = (work.right - work.left).max(1);
+    let work_height = (work.bottom - work.top).max(1);
+    let margin = ((12. * dpi).round() as i32).min((work_width.min(work_height) - 1) / 4);
+    let available_w = work_width - 2 * margin;
+    let available_h = work_height - 2 * margin;
+    let shell = SHELL + if warning && count != 0 { WARNING } else { 0. };
+    // Always keep both toolbars and at least one full row. More monitors
+    // scroll, rather than pushing the bottom actions under the taskbar.
+    let factor = (zoom(percent) as f32 / 100.)
+        .min(available_w as f32 / (WIDTH * dpi))
+        .min(available_h as f32 / ((shell + ROW) * dpi));
+    let px = factor * dpi;
+    let width = ((WIDTH * px).round() as i32).clamp(1, available_w);
+    let rows = count.clamp(1, 5) as f32;
+    let height = (((shell + ROW * rows) * px).ceil() as i32).clamp(1, available_h);
+    let left = work.left + margin;
+    let top = work.top + margin;
+    let right = work.right - width - margin;
+    let bottom = work.bottom - height - margin;
+    let (x, y) = match anchor {
+        Anchor::Tray(p) if p.y < work.top => (p.x - width / 2, top),
+        Anchor::Tray(p) if p.x < work.left => (left, p.y - height / 2),
+        Anchor::Tray(p) if p.x >= work.right => (right, p.y - height / 2),
+        Anchor::Tray(p) => (p.x - width / 2, bottom),
+        Anchor::Manual(p) => (p.x, p.y),
+        Anchor::Drag(p, grab) => (
+            p.x - (grab.x * width as f32).round() as i32,
+            p.y - (grab.y * width as f32).round() as i32,
+        ),
+    };
+    Frame {
+        pos: PhysicalPosition::new(x.clamp(left, right), y.clamp(top, bottom)),
+        size: PhysicalSize::new(width as u32, height as u32),
+        factor,
+    }
+}
+
 fn pending_level(item:&Item, pending:&VecDeque<Request>)->i32 {
     if item.2<0 || item.0.starts_with("shade:"){return item.2;}
     pending.iter().rev().find(|r|r.action=="set" && r.key==item.0)
@@ -146,6 +228,7 @@ fn pending_level(item:&Item, pending:&VecDeque<Request>)->i32 {
 impl State {
     pub fn panel(&mut self, ui: &Hub) -> Status {
         if self.fly.window().is_visible() {
+            self.panel_layout.grab = None;
             return self.fly.hide().map_err(err);
         }
         if !self.active("brightness") {
@@ -153,33 +236,117 @@ impl State {
             ui.window().set_minimized(false);
             return Ok(());
         }
+        self.panel_layout = Placement {
+            tray: platform::tray_center().or_else(cursor).unwrap_or_default(),
+            saved: saved(self.pref(LEFT, i32::MIN), self.pref(TOP, i32::MIN)),
+            grab: None,
+        };
+        self.fly.set_panel_zoom(zoom(self.pref(ZOOM, 100)));
         self.fly.set_night(ui.get_dark());
         self.fly.set_sync(ui.get_sync());
         self.fly.set_step(ui.get_step());
         self.fly.set_message("Поиск экранов…".into());
         self.fly.set_warning(false);
         self.update_panel();
+        self.refresh_panel();
         self.fly.show().map_err(err)?;
         chrome::popup(&self.fly, 19);
-        self.position(false);
+        self.refresh_panel();
         self.request(ui, "brightness", Request::default());
         Ok(())
     }
-    fn position(&self,preserve:bool) {
-        let previous=preserve.then(||{
-            let pos=self.fly.window().position();
-            let size=self.fly.window().size();
-            RECT {left:pos.x,top:pos.y,right:pos.x+size.width as i32,bottom:pos.y+size.height as i32}
-        });
-        let (p, size) = geometry(self.fly.get_screens().row_count(), previous, self.fly.get_warning());
-        self.fly.window().set_position(p);
-        self.fly.window().set_size(size);
+
+    fn arrange_panel(&self, work: RECT, dpi: f32, anchor: Anchor) -> PhysicalPosition {
+        let f = geometry(
+            work, anchor, dpi, self.fly.get_panel_zoom(),
+            self.fly.get_screens().row_count(), self.fly.get_warning(),
+        );
+        let window = self.fly.window();
+        if self.fly.get_factor() != f.factor {
+            self.fly.set_factor(f.factor);
+        }
+        if window.position() != f.pos {
+            window.set_position(f.pos);
+        }
+        // Use the DPI of the destination monitor, not the previous winit
+        // scale factor while Windows is still processing WM_DPICHANGED.
+        if window.size() != f.size {
+            window.set_size(f.size);
+        }
+        f.pos
     }
+
+    pub fn refresh_panel(&self) {
+        if self.panel_layout.grab.is_none() {
+            if let Some((work, dpi, anchor)) = self.panel_layout.destination() {
+                self.arrange_panel(work, dpi, anchor);
+            }
+        }
+    }
+
+    pub fn adjust_panel(&mut self, direction: i32) -> Status {
+        self.panel_layout.grab = None;
+        let percent = if direction == 0 {
+            forget_position(&self.db)?;
+            self.panel_layout.saved = None;
+            if let Some(point) = platform::tray_center() {
+                self.panel_layout.tray = point;
+            }
+            100
+        } else {
+            let percent = zoom(self.fly.get_panel_zoom() + direction.signum() * 25);
+            self.save(ZOOM, percent)?;
+            percent
+        };
+        self.fly.set_panel_zoom(percent);
+        self.refresh_panel();
+        Ok(())
+    }
+
+    pub fn drag_panel(&mut self, phase: i32) -> Status {
+        if phase == 3 || !self.fly.window().is_visible() {
+            self.panel_layout.grab = None;
+            if self.fly.window().is_visible() {
+                self.refresh_panel();
+            }
+            return Ok(());
+        }
+        let Some(point) = cursor() else {
+            self.panel_layout.grab = None;
+            self.refresh_panel();
+            return Ok(());
+        };
+        if phase == 0 {
+            let w = self.fly.window();
+            self.panel_layout.grab = Some(Grab::new(point, w.position(), w.size().width));
+            return Ok(());
+        }
+        let Some(mut grab) = self.panel_layout.grab.take() else { return Ok(()) };
+        let moved = grab.advanced(point);
+        if phase == 1 {
+            self.panel_layout.grab = Some(grab);
+        }
+        if moved {
+            if let Some((info, dpi)) = monitor(point) {
+                let pos = self.arrange_panel(info.rcWork, dpi, Anchor::Drag(point, grab));
+                if phase == 2 {
+                    let target = POINT { x: pos.x, y: pos.y };
+                    self.panel_layout.saved = Some(target);
+                    save_position(&self.db, target)?;
+                }
+            }
+        }
+        if phase == 2 {
+            self.refresh_panel();
+        }
+        Ok(())
+    }
+
     pub fn panel_warning(&self, warning:bool) {
         if self.fly.get_warning()!=warning {
             self.fly.set_warning(warning);
             if self.fly.window().is_visible() {
-                self.position(true);
+                self.refresh_panel();
             }
         }
     }
@@ -211,7 +378,7 @@ impl State {
         } else {
             self.fly.set_screens(Rc::new(VecModel::from(data)).into());
             if self.fly.window().is_visible() {
-                self.position(true);
+                self.refresh_panel();
             }
         }
     }
@@ -347,6 +514,18 @@ pub fn connect(ui: &Hub, panel: &BrightPanel) {
         EventResult::Propagate
     });
     let weak = ui.as_weak();
+    panel.on_drag(move |phase| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_action("panel-drag".into(), "".into(), phase)
+        }
+    });
+    let weak = ui.as_weak();
+    panel.on_adjust(move |direction| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_action("panel-scale".into(), "".into(), direction)
+        }
+    });
+    let weak = ui.as_weak();
     panel.on_change(move |id, v| {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_action("screen".into(), id, v)
@@ -433,45 +612,109 @@ mod tests {
         assert_eq!(items[0].1,"Стол · Экран 3");
         assert_eq!(alias(&db,"shade:one|gdi").unwrap(),None);
         assert_eq!(alias(&db,"shade:one|ddc:1").unwrap().as_deref(),Some("Стол"));
+        db.0.execute_batch("INSERT INTO names VALUES('shade:old|ddc:3','Запасной');").unwrap();
+        assert_eq!(alias(&db,"ddc:3").unwrap().as_deref(),Some("Запасной"));
+        assert_eq!(alias(&db,"shade:new|ddc:3").unwrap().as_deref(),Some("Запасной"));
+        assert_eq!(alias(&db,"ddc:33").unwrap(),None);
+        db.0.execute_batch("INSERT INTO names VALUES('shade:other|ddc:3','Работа');").unwrap();
+        assert_eq!(alias(&db,"ddc:3").unwrap(),None);
+        assert_eq!(alias(&db,"shade:old|ddc:3").unwrap().as_deref(),Some("Запасной"));
     }
+
     #[test]
     fn popup_remains_at_the_same_taskbar_when_inventory_finishes() {
-        let work=RECT{left:-1600,right:0,top:0,bottom:1000};
+        let work = RECT { left: -1600, right: 0, top: 0, bottom: 1000 };
         for click in [
             POINT { x: -64, y: -10 },
             POINT { x: -66, y: 1100 },
             POINT { x: -1620, y: 500 },
             POINT { x: 12, y: 600 },
         ] {
-            let (origin, size) = anchored(work, click, 1.25, 1,false);
-            let old = RECT {
-                left: origin.x,
-                top: origin.y,
-                right: origin.x + (size.width * 1.25).round() as i32,
-                bottom: origin.y + (size.height * 1.25).round() as i32,
-            };
-            let after = anchored(work, retained_anchor(work, old, 1.25), 1.25, 4,true);
-            let expected = anchored(work, click, 1.25, 4,true);
-            assert!((after.0.x - expected.0.x).abs() <= 1 && (after.0.y - expected.0.y).abs() <= 1);
+            let before = geometry(work, Anchor::Tray(click), 1.25, 100, 1, false);
+            let after = geometry(work, Anchor::Tray(click), 1.25, 100, 4, true);
+            assert!(after.size.height > before.size.height);
+            assert_eq!(before.pos.x, after.pos.x);
+            if click.y < work.top {
+                assert_eq!(before.pos.y, after.pos.y);
+            } else if click.y >= work.bottom {
+                assert_eq!(
+                    before.pos.y + before.size.height as i32,
+                    after.pos.y + after.size.height as i32,
+                );
+            } else {
+                let center = after.pos.y + after.size.height as i32 / 2;
+                assert!((center - click.y).abs() <= 1);
+            }
         }
     }
+
     #[test]
     fn panel_fits_taskbar_monitor_at_high_dpi() {
-        let work = RECT {
-            left: -1280,
-            right: 0,
-            top: 60,
-            bottom: 720,
-        };
-        for cursor in [
-            POINT { x: -1250, y: 24 },
-            POINT { x: -60, y: 742 },
-            POINT { x: -1290, y: 120 },
+        for work in [
+            RECT { left: -1280, right: 0, top: 60, bottom: 720 },
+            RECT { left: 1920, right: 2880, top: -640, bottom: -40 },
+            RECT { left: 0, right: 3840, top: 0, bottom: 2120 },
         ] {
-            let (origin, size) = anchored(work, cursor, 2., 5,true);
-            assert!(origin.x >= work.left && origin.y >= work.top);
-            assert!(origin.x + (size.width * 2.).round() as i32 <= work.right);
-            assert!(origin.y + (size.height * 2.).round() as i32 <= work.bottom);
+            for dpi in [1., 1.25, 1.5, 2., 3.] {
+                for percent in [75, 100, 125, 150, 175] {
+                    for count in [0, 1, 3, 5, 8] {
+                        for warning in [false, true] {
+                            for anchor in [
+                                Anchor::Manual(POINT { x: work.right - 1, y: work.bottom - 1 }),
+                                Anchor::Tray(POINT { x: work.left - 10, y: work.top + 10 }),
+                                Anchor::Tray(POINT { x: work.right - 10, y: work.bottom + 5 }),
+                            ] {
+                                let f = geometry(work, anchor, dpi, percent, count, warning);
+                                assert!(f.pos.x >= work.left && f.pos.y >= work.top);
+                                assert!(f.pos.x + f.size.width as i32 <= work.right);
+                                assert!(f.pos.y + f.size.height as i32 <= work.bottom);
+                                assert!(f.factor > 0. && f.factor <= percent as f32 / 100.);
+                                let min = SHELL + ROW + if count > 0 && warning { WARNING } else { 0. };
+                                assert!(f.size.height as f32 + 1. >= min * f.factor * dpi);
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn drag_keeps_the_grab_point_across_dpi_and_inventory_changes() {
+        let work = RECT { left: -1600, right: 0, top: 0, bottom: 1600 };
+        let mut grab = Grab::new(POINT { x: 170, y: 120 }, PhysicalPosition::new(100, 100), 372);
+        assert!(!grab.advanced(POINT { x: 171, y: 118 }));
+        let cursor = POINT { x: -800, y: 130 };
+        assert!(grab.advanced(cursor));
+        let f = geometry(work, Anchor::Drag(cursor, grab), 2., 100, 1, false);
+        assert_eq!(f.pos, PhysicalPosition::new(-940, 90));
+        let at = POINT { x: f.pos.x, y: f.pos.y };
+        let after = geometry(work, Anchor::Manual(at), 2., 100, 4, true);
+        assert_eq!(f.pos, after.pos);
+        assert!(contains(work, at));
+        assert!(!contains(RECT { left: 0, right: 1920, top: 0, bottom: 1000 }, at));
+        assert!(!contains(work, POINT { x: 0, y: 400 }));
+    }
+
+    #[test]
+    fn panel_settings_are_paired_bounded_and_reset_together() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.execute_batch(
+            "CREATE TABLE settings(id TEXT PRIMARY KEY,value INTEGER NOT NULL);
+             INSERT INTO settings VALUES ('sync',1),('brightness.panel.scale',175);"
+        ).unwrap();
+        assert_eq!([60, 75, 87, 100, 139, 175, 300].map(zoom), [75, 75, 75, 100, 150, 175, 175]);
+        assert!(saved(i32::MIN, 30).is_none());
+        assert!(saved(-300, i32::MAX).is_none());
+        save_position(&db, POINT { x: -920, y: 50 }).unwrap();
+        let read = |key: &str| db.0.query_row(
+            "SELECT value FROM settings WHERE id=?", [key], |r| r.get::<_, i32>(0)
+        ).ok();
+        assert_eq!(read(LEFT), Some(-920));
+        assert_eq!(read(TOP), Some(50));
+        assert_eq!(read(ZOOM), Some(175));
+        forget_position(&db).unwrap();
+        assert_eq!((read(LEFT), read(TOP), read(ZOOM)), (None, None, None));
+        assert_eq!(read("sync"), Some(1));
     }
 }

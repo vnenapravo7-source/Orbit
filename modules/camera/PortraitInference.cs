@@ -11,6 +11,7 @@ sealed class PortraitImage
     internal long Time;
     int[] pixels,columns,mattePixels,depthPixels;
     Size matteSize;
+    internal BackgroundMotion.Reference Reference;
 
     unsafe void Copy(BitmapData bits,int width,int height,ref int[] plane)
     {
@@ -48,8 +49,13 @@ sealed class PortraitImage
             // resample the 512 px hair mask or the 256 px depth input.
             if(limit==640 || !matte && !depth)Copy(bits,Width,Height,ref pixels);
             else pixels=null;
-            if(matte)Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels);
-            else mattePixels=null;
+            if(matte)
+            {
+                if(Reference==null)Reference=new BackgroundMotion.Reference(bits);
+                else Reference.Refresh(bits);
+                Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels);
+            }
+            else {mattePixels=null;Reference=null;}
             if(depth)Copy(bits,256,256,ref depthPixels);
             else depthPixels=null;
         }
@@ -242,6 +248,12 @@ static class PortraitInference
                 mask.HighRes[p]=(byte)value;
             }
         }
+        RefreshAlpha(mask);
+        return mask;
+    }
+    internal static void RefreshAlpha(PersonMask mask)
+    {
+        int side=mask.HighSize;
         for(int y=0,p=0;y<192;y++)
         {
             int y0=Coordinate(y,side,192),a=(y0>>8)*side,b=Math.Min(a+side,(side-1)*side);
@@ -254,7 +266,6 @@ static class PortraitInference
                 mask.Alpha[p]=(byte)((top*(256-v)+bottom*v+32768)>>16);
             }
         }
-        return mask;
     }
 
     static int Quantile(int[] histogram,int count,int percentile)

@@ -17,11 +17,13 @@ sealed class PortraitFocus
         double movement=(target-current)*(1-Math.Exp(-time/seconds));
         return current+PortraitInference.Bound(movement,-.55*time,.55*time);
     }
-    internal RectangleF Step(RectangleF face,long now)
+    internal RectangleF Step(RectangleF face,long now,int speed=50)
     {
         if(last>now || (last>=0 && now-last>900))Reset();
         double dt=last<0?.016:Math.Min(.075,(now-last)*.001);
         last=now;
+        // Bounded exponential response, independent of input frame rate.
+        dt*=Math.Pow(3,(Math.Max(1,Math.Min(100,speed))-50)/50.0);
         if(!face.IsEmpty)
         {
             seen=now;

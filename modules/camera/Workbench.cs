@@ -11,16 +11,39 @@ using System.Web.Script.Serialization;
 sealed class CameraGroup : Panel
 {
     internal readonly FlowLayoutPanel Body=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=Padding.Empty};
-    readonly Label caption;
+    readonly Button caption;
+    bool expanded;
+    internal bool Expanded {get{return expanded;}}
+    internal event Action<bool> ExpansionChanged;
     bool arranging;
     internal CameraGroup(string text,int width)
     {
         Margin=new Padding(1,0,1,8);
         Width=width;
-        caption=new Label{Dock=DockStyle.Top,Text=text,Height=41,ForeColor=MediaStyle.Text,
-            Padding=new Padding(5,5,0,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false};
+        caption=new Button{Dock=DockStyle.Top,Text=text,Height=41,ForeColor=MediaStyle.Text,
+            Padding=new Padding(5,0,29,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,
+            Cursor=Cursors.Hand,TabStop=true,FlatStyle=FlatStyle.Flat,AccessibleName=text,
+            AccessibleDescription="Свернуто. Нажмите для раскрытия."};
+        caption.FlatAppearance.BorderSize=0;
+        caption.FlatAppearance.MouseOverBackColor=MediaStyle.Field;
+        caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
         caption.Paint+=delegate(object sender,PaintEventArgs e){
-            using(var pen=new Pen(MediaStyle.Edge))e.Graphics.DrawLine(pen,4,1,caption.Width-10,1);
+            var g=e.Graphics;
+            using(var pen=new Pen(MediaStyle.Edge))g.DrawLine(pen,4,0,caption.Width-10,0);
+            float x=caption.Width-caption.Height*.47f,y=caption.Height*.52f,r=caption.Height*.12f;
+            float sign=expanded?-1:1;
+            var old=g.SmoothingMode;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using(var pen=new Pen(expanded?MediaStyle.Accent:MediaStyle.Sub,Math.Max(1.5f,r*.35f)))
+                g.DrawLines(pen,new[]{new PointF(x-r,y-sign*r*.5f),new PointF(x,y+sign*r*.5f),new PointF(x+r,y-sign*r*.5f)});
+            g.SmoothingMode=old;
+        };
+        Body.Visible=false;
+        Height=caption.Height+3;
+        caption.Click+=delegate{SetExpanded(!expanded);};
+        caption.KeyDown+=delegate(object sender,KeyEventArgs e){
+            if(e.KeyCode!=Keys.Left && e.KeyCode!=Keys.Right)return;
+            SetExpanded(e.KeyCode==Keys.Right);e.SuppressKeyPress=true;
         };
         Controls.Add(Body);Controls.Add(caption);
         Body.ControlAdded+=(s,e)=>{e.Control.VisibleChanged+=delegate{Measure();};};
@@ -43,13 +66,24 @@ sealed class CameraGroup : Panel
         base.Dispose(disposing);
         if(disposing && emphasis!=null){emphasis.Dispose();emphasis=null;}
     }
+    internal void SetExpanded(bool value)
+    {
+        if(expanded==value)return;
+        expanded=value;
+        if(!value && Body.ContainsFocus)caption.Focus();
+        Body.Visible=value;
+        caption.AccessibleDescription=value?"Развёрнуто. Нажмите, чтобы свернуть.":"Свернуто. Нажмите для раскрытия.";
+        caption.Invalidate();
+        Measure();
+        if(ExpansionChanged!=null)ExpansionChanged(value);
+    }
     internal void Measure()
     {
         if(arranging || !Visible || Body.Width<24 || Disposing || IsDisposed)return;
         arranging=true;
         try
         {
-            int height=caption.Height+Body.GetPreferredSize(new Size(Body.Width,0)).Height+3;
+            int height=caption.Height+(expanded?Body.GetPreferredSize(new Size(Body.Width,0)).Height:0)+3;
             if(Height!=height)Height=height;
         }
         finally{arranging=false;}
@@ -60,9 +94,9 @@ partial class Tool
 {
     readonly MediaPage rail=new MediaPage();
     readonly MediaChoice navigate=new MediaChoice("К настройке",FieldWidth);
-    readonly int[] navigation={0,4,5,8,6,7,1,2,3};
+    readonly int[] navigation={0,4,5,6,7,1,2,3};
     readonly string[] headings={"Изображение","Фон","Жесты","Передача в приложения","Датчик и объектив",
-        "Разрешение и скорость","Чистота и движение","Лицо и освещение","Увеличение и детализация"};
+        "Разрешение и скорость","Чистота и движение","Автокадрирование"};
     readonly Label insight=new Label{Dock=DockStyle.Bottom,Height=34,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,3,0),
         TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly FlowLayoutPanel profileForm=MediaStyle.Row();
@@ -85,6 +119,14 @@ partial class Tool
             pages[i]=new CameraGroup(headings[i],FieldWidth+13);
             rail.Body.Controls.Add(pages[i]);
             var section=pages[i];
+            section.ExpansionChanged+=delegate(bool open){
+                // The sensor and software corrections can expose the same controls.
+                // Keep both headings reachable without showing duplicate sliders.
+                if(open && (i==0 || i==4))pages[4-i].SetExpanded(false);
+                if(open && i==4)ReadHardware();
+                if(open && i==3 && !changing)InspectComponent();
+                Reflow();
+            };
             section.Body.ControlAdded+=(s,e)=>{
                 var control=e.Control;
                 control.Enter+=delegate{
@@ -141,6 +183,7 @@ partial class Tool
         try
         {
             navigate.SelectedIndex=0;
+            pages[index].SetExpanded(true);
             Reflow();
             rail.ScrollToChild(pages[index]);
         }
@@ -239,7 +282,7 @@ partial class Tool
             }
             // Never save microphone selection or a grant to start sharing.
             c.Shush=c.Horns=c.KeepTray=c.ShareStudio=false;
-            c.Cover=c.Palm=c.Victory=c.Fist=c.Wave=false;
+            c.Cover=c.Palm=c.Victory=c.Fist=false;
             c.Photos=c.Photo>=0 && c.Photo<c.Photos.Count?new List<string>{c.Photos[c.Photo]}:new List<string>();
             c.Photo=0;
             var next=views.ToList();
@@ -275,7 +318,8 @@ partial class Tool
         if(locked || missing){c.Mode=old.Mode;c.Photo=old.Photo;}
         c.DeviceId=old.DeviceId;c.Device=old.Device;
         c.Cover=old.Cover;c.Shush=old.Shush;c.Horns=old.Horns;c.Palm=old.Palm;
-        c.Victory=old.Victory;c.Fist=old.Fist;c.Wave=old.Wave;
+        c.Victory=old.Victory;c.Fist=old.Fist;
+        c.CopyDelays(old);
         c.ShareStudio=old.ShareStudio;c.KeepTray=old.KeepTray;
         // A look must never change the user's requested delivery format.
         c.QualityFirst=old.QualityFirst;

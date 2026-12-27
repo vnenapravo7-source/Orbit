@@ -1,4 +1,5 @@
 import { ComboBox, AboutSlint } from "std-widgets.slint";
+export struct StorageRow {key:string,title:string,size:string,blocked:bool,whole:bool}
 export struct Shortcut {title:string,binding:string}
 export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,stopping:bool,installing:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool}
@@ -224,6 +225,10 @@ export component Hub inherits Window {
  in-out property<bool> confirm;
  in-out property<int> tab;
  in property<[Shortcut]> bindings;
+ in property<[StorageRow]> storage-rows;
+ in-out property<string> data-folder;
+ in-out property<string> removal;
+ in-out property<bool> cleaning;
  in property<[string]> choices;
  in-out property<int> key-choice;
  in-out property<int> selected-key:-1;
@@ -273,7 +278,6 @@ export component Hub inherits Window {
  in-out property<bool> guarded;
  in-out property<bool> audio-key;
  in-out property<bool> downloading;
- in property<bool> offline;
  in-out property<bool> mixer;
  in-out property<bool> sync;
  in-out property<int> step:5;
@@ -338,7 +342,7 @@ export component Hub inherits Window {
  if root.query=="" && !find.has-focus:Txt{x:43px;width:parent.width - 50px;text:"Найти модуль";color:Theme.sub;}
  find:=TextInput{x:43px;width:parent.width - 56px;vertical-alignment:center;color:Theme.ink;single-line:true;text<=>root.query;edited=>{root.action("filter","",0);}}
  }
- Btn{width:176px;primary:true;label:root.downloading ? "Установка…" : root.offline ? "Установить все" : "Скачать все";hit=>{root.action("install","all",0);}}
+ Btn{width:176px;primary:true;label:root.cleaning ? "Удаление…" : root.downloading ? "Установка…" : "Скачать все";hit=>{root.action("install","all",0);}}
  }
  if root.cards.length==0:Txt{text:"Здесь пока пусто. Откройте каталог или измените поиск.";height:80px;}
  grid:=ScrollPane{
@@ -352,16 +356,20 @@ export component Hub inherits Window {
     VerticalLayout{padding:11px;spacing:1px;
      HorizontalLayout{height:34px;spacing:10px;Icon{code:m.id;inset:m.active;}
       Txt{text:m.title;font-weight:600;font-size:15px;wrap:word-wrap;horizontal-stretch:1;}}
-     Txt{text:m.info;color:Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
-     if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : "Установка…";}
-     if !m.stopping && !m.installing:HorizontalLayout{spacing:8px;height:28px;
+     Txt{text:root.removal==m.id ? "Удалить все данные модуля?" : m.info;color:root.removal==m.id ? Theme.accent : Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
+     if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : root.cleaning ? "Удаление…" : "Установка…";}
+     if !m.stopping && !m.installing && root.removal==m.id:HorizontalLayout{spacing:6px;height:28px;
+      FlatButton{label:"Отмена";hit=>{root.removal="";}}
+      FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("remove",m.id,0);}}
+     }
+     if !m.stopping && !m.installing && root.removal!=m.id:HorizontalLayout{spacing:8px;height:28px;
       if !m.installed:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
-      if m.installed && !m.active:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{root.action("remove",m.id,0);}}
+      if m.installed && !m.active:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{if !root.downloading {root.removal=m.id;}}}
       if m.active && m.id!="desktop":FlatButton{label:"Открыть";hit=>{root.nav(m.id);}}
       if m.active && m.id=="desktop":Txt{text:"Работает";color:Theme.sub;font-size:13px;}
       if m.installed && !m.active:Rectangle{horizontal-stretch:1;}
       if m.ready && m.installed:Switch{on:m.active;label:(m.active ? "Выключить " : "Включить ")+m.title;hit=>{root.action("toggle",m.id,0);}}
-      if m.ready && !m.installed:FlatButton{label:root.offline && m.id!="pets" && m.id!="desktop" && m.id!="timer" ? "Установить" : "Скачать";width:87px;accent:true;hit=>{root.action("install",m.id,0);}}
+      if m.ready && !m.installed:FlatButton{label:"Скачать";width:87px;accent:true;hit=>{root.action("install",m.id,0);}}
      }
     }
    }
@@ -372,6 +380,7 @@ export component Hub inherits Window {
     Btn{label:"Общие";selected:root.tab==0;hit=>{root.scroll-y=0px;root.tab=0;root.confirm=false;root.passkey="";}}
     Btn{label:"Горячие клавиши";selected:root.tab==1;hit=>{root.scroll-y=0px;root.tab=1;root.confirm=false;root.passkey="";}}
     Btn{label:"Резервная копия";selected:root.tab==2;hit=>{root.scroll-y=0px;root.tab=2;}}
+    Btn{label:"Хранилище";selected:root.tab==3;hit=>{root.scroll-y=0px;root.tab=3;root.confirm=false;root.passkey="";root.action("storage","",0);}}
    }
    if root.tab==0:options:=ScrollPane{viewport-height:535px;position<=>root.scroll-y;
     VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:515px;spacing:12px;
@@ -395,7 +404,7 @@ export component Hub inherits Window {
      }
      Rectangle{height:1px;background:Theme.low;}
      Txt{text:"Обновление sTools";font-size:19px;font-weight:600;height:30px;}
-     Txt{text:"Полная сборка с GitHub, включая предварительные версии. Проверяем SHA-256. Установка и перезапуск по кнопке, настройки сохранятся.";height:49px;wrap:word-wrap;color:Theme.sub;}
+     Txt{text:"Лёгкая версия с GitHub. Проверка SHA-256 перед установкой. Обновление заменит EXE без резервной копии.";height:49px;wrap:word-wrap;color:Theme.sub;}
      HorizontalLayout{height:36px;spacing:14px;
       Txt{text:"Загружать обновления в фоне раз в сутки";horizontal-stretch:1;wrap:word-wrap;}
       Switch{label:"Загружать обновления в фоне";on:root.background-updates;hit=>{root.action("background-updates","",0);}}
@@ -431,6 +440,35 @@ export component Hub inherits Window {
      Btn{label:"Применить";primary:true;hit=>{root.action("key-save","",root.selected-key);}}
     }
     Rectangle{vertical-stretch:1;}
+   }
+   if root.tab==3:VerticalLayout{spacing:12px;
+    HorizontalLayout{height:44px;spacing:16px;
+     VerticalLayout{Txt{text:"Данные sTools";font-weight:600;}Txt{text:root.data-folder;color:Theme.sub;font-size:13px;}}
+     Btn{width:149px;label:"Открыть папку";hit=>{root.action("data-folder","",0);}}
+    }
+    Rectangle{height:1px;background:Theme.low;}
+    HorizontalLayout{height:38px;spacing:10px;
+     Txt{text:"Загруженные компоненты";font-weight:600;font-size:18px;horizontal-stretch:1;}
+     FlatButton{width:104px;label:"Обновить";hit=>{root.removal="";root.action("storage","",0);}}
+    }
+    Txt{text:"Выключите модуль перед удалением. Указан размер загрузки. Удаление модуля стирает также его настройки. Можно удалить отдельную модель, сохранив настройки.";wrap:word-wrap;color:Theme.sub;font-size:14px;height:60px;}
+    if root.storage-rows.length==0:Txt{text:"Загруженных компонентов нет.";height:44px;color:Theme.sub;}
+    store-list:=ScrollPane{viewport-height:root.storage-rows.length * 62px;position<=>root.scroll-y;
+     for item[i] in root.storage-rows:Rectangle{
+      y:i * 62px;width:store-list.visible-width;height:62px;
+      Rectangle{y:parent.height - 1px;height:1px;background:Theme.sub.with-alpha(0.16);}
+      HorizontalLayout{padding-left:4px;padding-right:6px;spacing:10px;
+       Txt{text:item.title;wrap:word-wrap;font-size:14px;horizontal-stretch:1;}
+       Txt{text:item.size;width:92px;color:Theme.sub;font-size:13px;horizontal-alignment:right;}
+       if item.blocked || root.downloading:Txt{width:163px;color:Theme.sub;font-size:13px;horizontal-alignment:center;text:item.blocked ? "Модуль включён" : root.cleaning ? "Удаление…" : "Идёт установка";}
+       if !item.blocked && !root.downloading && root.removal!=item.key:FlatButton{width:163px;label:item.whole ? "Удалить модуль" : "Удалить компонент";hit=>{root.removal=item.key;}}
+       if !item.blocked && !root.downloading && root.removal==item.key:HorizontalLayout{width:163px;spacing:6px;
+        FlatButton{label:"Отмена";hit=>{root.removal="";}}
+        FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("purge",item.key,0);}}
+       }
+      }
+     }
+    }
    }
    if root.tab==2:VerticalLayout{spacing:16px;
     Txt{text:"Локальная копия настроек";height:34px;font-size:20px;font-weight:600;}
@@ -729,7 +767,7 @@ export component Hub inherits Window {
  if root.page=="audio" && !d.output && !d.session:FlatButton{label:"Шумодав";width:85px;hit=>{root.action("eq",d.key,1);}}
  if root.page=="audio" && d.level>=0:FlatButton{width:46px;icon-only:true;glyph:d.muted ? @image-url("../assets/muted.svg") : @image-url("../assets/speaker.svg");label:d.muted ? "Включить звук" : "Заглушить";accent:d.muted;hit=>{root.action("mute",d.key,0);}}
  }}}}}
- Txt{text:root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? (root.bus-ready ? "Нажмите «Авто», чтобы перейти на ручную громкость приложения. Общий порог Gaming и Chat сохранится." : "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца сеанса. Ручной уровень может превышать порог.") : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
+ Txt{text:root.removal!="" && (root.page=="" || root.page=="active") ? "Удалятся программа, её загрузки, настройки и история. Сохранённые снимки и записи останутся." : root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? (root.bus-ready ? "Нажмите «Авто», чтобы перейти на ручную громкость приложения. Общий порог Gaming и Chat сохранится." : "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца сеанса. Ручной уровень может превышать порог.") : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
  }}
  TouchArea{x:0;y:0;height:root.compact ? 59px:86px;width:root.width - 233px;
  pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {root.action("drag","",0);}}}
@@ -738,55 +776,261 @@ export component Hub inherits Window {
 
 }
 
+// Brightness uses its own palette because a tray window has a separate
+// instance of the Slint globals. Its zoom never changes the hub's metrics.
+component BrightAction inherits Rectangle {
+    in property<string> label;
+    in property<string> description: label;
+    in property<float> factor: 1;
+    in property<bool> night;
+    in property<bool> large;
+    in property<bool> selected;
+    in property<bool> available: true;
+    callback hit();
+    private property<color> accent: night ? #ff794e : #d63b10;
+    private property<color> ink: night ? #f5f6f8 : #18191c;
+    border-radius: 9px * factor;
+    border-width: 1px;
+    border-color: focus.has-focus || (tap.has-hover && available) ? accent : ink.with-alpha(0.13);
+    background: tap.pressed || selected ? accent.with-alpha(0.15)
+        : tap.has-hover && available ? ink.with-alpha(0.12) : ink.with-alpha(0.055);
+    accessible-role: button;
+    accessible-label: description;
+    accessible-enabled: available;
+    accessible-action-default => { if root.available { root.hit(); } }
+    Text {
+        text: root.label;
+        color: !root.available ? root.ink.with-alpha(0.38) : root.selected ? root.accent : root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: (root.large ? 20px : 13px) * root.factor;
+        font-weight: 600;
+    }
+    focus := FocusScope {
+        enabled: root.available;
+        key-pressed(e) => {
+            if root.available && (e.text == Key.Return || e.text == " ") { root.hit(); return accept; }
+            return reject;
+        }
+    }
+    tap := TouchArea { enabled: root.available; mouse-cursor: pointer; clicked => { root.hit(); } }
+}
+
 export component BrightPanel inherits Window {
-    title:"sTools · Яркость";no-frame:true;always-on-top:true;
+    title: "sTools · Яркость";
+    no-frame: true;
+    always-on-top: true;
     in property<bool> night;
     in property<[Device]> screens;
     in property<string> message;
     in property<bool> warning;
     in property<bool> sync;
     in property<int> step;
-    callback change(string,int);
+    in property<int> panel-zoom: 100;
+    in property<float> factor: 1;
+    callback change(string, int);
     callback close-panel();
     callback open-app();
     callback toggle-sync();
-    background:night ? #191a1d : #f6f5f3;
-    preferred-width:372px;preferred-height:min(5,max(1,screens.length))*94px + 55px;
-    private property<color> fg:night ? #f5f6f8 : #18191c;
-    private property<color> muted:night ? #b3b7be : #62656b;
-    private property<color> orange:night ? #ff794e : #d63b10;
-    VerticalLayout{padding:14px;spacing:5px;
-        if root.screens.length==0:Text{text:root.message;color:root.fg;wrap:word-wrap;vertical-alignment:center;}
-        if root.warning && root.screens.length>0:Text{text:"Монитор не подтвердил яркость";height:20px;vertical-alignment:center;color:root.orange;font-size:13px;font-weight:600;overflow:elide;}
-        if root.screens.length>0:screens-list:=ScrollPane{viewport-height:root.screens.length*94px;dark:root.night;
-         for d[i] in root.screens:Rectangle{height:94px;y:i*94px;width:screens-list.visible-width;
-            VerticalLayout{padding-left:3px;padding-right:6px;spacing:4px;
-                Text{text:d.title;overflow:elide;color:root.fg;font-size:16px;vertical-alignment:center;height:28px;}
-                if d.level<0:Text{text:"Регулировка недоступна · проверьте DDC/CI";height:50px;color:root.muted;wrap:word-wrap;}
-                if d.level>=0:Rectangle{height:50px;
-                    bar:=Rectangle{x:0;width:parent.width - 49px;height:50px;
-                        property<float> fraction:touch.pressed ? max(0,min(1,(touch.mouse-x - 6px)/max(1px,touch.width - 12px))) : d.level/100;
-                        Rectangle{height:4px;border-radius:2px;background:root.muted;}
-                        Rectangle{x:0;height:4px;width:bar.width * bar.fraction;background:root.orange;}
-                        Rectangle{x:(bar.width - 12px)*bar.fraction;width:12px;height:40px;border-radius:4px;background:root.orange;}
-                        touch:=TouchArea{mouse-cursor:pointer;
-                            pointer-event(event)=>{if event.kind==PointerEventKind.up && event.button==PointerEventButton.left{
-                                root.change(d.key,round(100*max(0,min(1,(self.mouse-x - 6px)/max(1px,self.width - 12px)))));
-                            }}
-                            scroll-event(e)=>{if e.delta-y!=0px{root.change(d.key,min(100,max(0,d.level + (e.delta-y>0px ? root.step : -root.step))));return accept;}return reject;}
-                        }
+    callback drag(int);
+    callback adjust(int);
+    background: night ? #191a1d : #f6f5f3;
+    private property<color> fg: night ? #f5f6f8 : #18191c;
+    private property<color> muted: night ? #b3b7be : #62656b;
+    private property<color> orange: night ? #ff794e : #d63b10;
+    private property<length> row-height: 84px * factor;
+    preferred-width: 372px * factor;
+    preferred-height: ((warning && screens.length > 0) ? 125px : 98px) * factor
+        + min(5, max(1, screens.length)) * row-height;
+
+    VerticalLayout {
+        padding: 12px * root.factor;
+        spacing: 6px * root.factor;
+        HorizontalLayout {
+            height: 34px * root.factor;
+            spacing: 4px * root.factor;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Rectangle { x: 2px * root.factor; width: 2px * root.factor; height: 14px * root.factor;
+                    border-radius: 1px; background: root.muted.with-alpha(0.6); }
+                Rectangle { x: 7px * root.factor; width: 2px * root.factor; height: 14px * root.factor;
+                    border-radius: 1px; background: root.muted.with-alpha(0.6); }
+                Text {
+                    x: 16px * root.factor;
+                    width: parent.width - self.x;
+                    text: "Яркость";
+                    color: root.fg;
+                    vertical-alignment: center;
+                    font-size: 15px * root.factor;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: grab;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.cancel { root.drag(3); }
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.drag(0); }
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.drag(2); }
                     }
-                    Text{x:parent.width - 36px;text:round(bar.fraction*100);font-size:17px;width:36px;color:root.fg;horizontal-alignment:right;vertical-alignment:center;}
+                    moved => { if self.pressed { root.drag(1); } }
                 }
             }
-        }}
-        HorizontalLayout{height:26px;spacing:15px;
-            Text{text:root.sync ? "Вместе  ·  Вкл" : "Вместе  ·  Выкл";color:root.sync ? root.orange : root.muted;font-size:13px;vertical-alignment:center;
-                TouchArea{mouse-cursor:pointer;clicked=>{root.toggle-sync();}}}
-            Text{text:"Открыть sTools";color:root.fg;horizontal-alignment:right;vertical-alignment:center;font-size:13px;
-                TouchArea{mouse-cursor:pointer;clicked=>{root.open-app();}}}
-            Text{text:"×";width:24px;color:root.muted;font-size:21px;vertical-alignment:center;horizontal-alignment:center;
-                TouchArea{mouse-cursor:pointer;clicked=>{root.close-panel();}}}
+            BrightAction {
+                night: root.night; factor: root.factor; width: 30px * root.factor;
+                label: "−"; description: "Уменьшить панель"; large: true;
+                available: root.panel-zoom > 75;
+                hit => { root.adjust(-1); }
+            }
+            Text {
+                width: 48px * root.factor;
+                text: root.panel-zoom + "%";
+                font-size: 13px * root.factor;
+                font-weight: 600;
+                color: root.fg;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            BrightAction {
+                night: root.night; factor: root.factor; width: 30px * root.factor;
+                label: "+"; description: "Увеличить панель"; large: true;
+                available: root.panel-zoom < 175;
+                hit => { root.adjust(1); }
+            }
+            BrightAction {
+                night: root.night; factor: root.factor; width: 66px * root.factor;
+                label: "К трею"; description: "Вернуть к трею и сбросить масштаб до 100%";
+                hit => { root.adjust(0); }
+            }
+            BrightAction {
+                night: root.night; factor: root.factor; width: 30px * root.factor;
+                label: "×"; description: "Закрыть панель"; large: true;
+                hit => { root.close-panel(); }
+            }
+        }
+        if root.screens.length == 0: Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            Text {
+                text: root.message;
+                color: root.fg;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                font-size: 14px * root.factor;
+            }
+        }
+        if root.warning && root.screens.length > 0: Text {
+            text: "Монитор не подтвердил яркость";
+            height: 21px * root.factor;
+            vertical-alignment: center;
+            color: root.orange;
+            font-size: 13px * root.factor;
+            font-weight: 600;
+            overflow: elide;
+        }
+        if root.screens.length > 0: screens-list := ScrollPane {
+            viewport-height: root.screens.length * root.row-height;
+            dark: root.night;
+            changed viewport-height => {
+                self.position = clamp(self.position, min(0px, self.visible-height - self.viewport-height), 0px);
+            }
+            changed visible-height => {
+                self.position = clamp(self.position, min(0px, self.visible-height - self.viewport-height), 0px);
+            }
+            for d[i] in root.screens: Rectangle {
+                height: root.row-height;
+                y: i * root.row-height;
+                width: screens-list.visible-width;
+                VerticalLayout {
+                    padding-left: 3px * root.factor;
+                    padding-right: 6px * root.factor;
+                    spacing: 4px * root.factor;
+                    Text {
+                        text: d.title;
+                        overflow: elide;
+                        color: root.fg;
+                        font-size: 16px * root.factor;
+                        vertical-alignment: center;
+                        height: 28px * root.factor;
+                    }
+                    if d.level < 0: Text {
+                        text: "Регулировка недоступна · проверьте DDC/CI";
+                        height: 50px * root.factor;
+                        color: root.muted;
+                        font-size: 14px * root.factor;
+                        wrap: word-wrap;
+                    }
+                    if d.level >= 0: Rectangle {
+                        height: 50px * root.factor;
+                        bar := Rectangle {
+                            x: 0px;
+                            width: parent.width - 49px * root.factor;
+                            height: 50px * root.factor;
+                            private property<length> thumb: 12px * root.factor;
+                            private property<float> ratio: clamp((touch.mouse-x - self.thumb / 2) / max(1px, touch.width - self.thumb), 0, 1);
+                            property<float> fraction: touch.pressed ? self.ratio : d.level / 100;
+                            accessible-role: slider;
+                            accessible-label: d.title;
+                            accessible-value: d.level;
+                            accessible-value-minimum: 0;
+                            accessible-value-maximum: 100;
+                            accessible-value-step: root.step;
+                            accessible-action-increment => { root.change(d.key, min(100, d.level + root.step)); }
+                            accessible-action-decrement => { root.change(d.key, max(0, d.level - root.step)); }
+                            Rectangle { height: 4px * root.factor; border-radius: 2px * root.factor; background: root.muted; }
+                            Rectangle { x: 0px; height: 4px * root.factor; width: bar.width * bar.fraction; background: root.orange; }
+                            Rectangle {
+                                x: (bar.width - bar.thumb) * bar.fraction;
+                                width: bar.thumb;
+                                height: 38px * root.factor;
+                                border-radius: 4px * root.factor;
+                                background: root.orange;
+                            }
+                            touch := TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                        root.change(d.key, round(100 * bar.ratio));
+                                    }
+                                }
+                                scroll-event(e) => {
+                                    if e.delta-y != 0px {
+                                        root.change(d.key, clamp(d.level + (e.delta-y > 0px ? root.step : -root.step), 0, 100));
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+                        Text {
+                            x: parent.width - 39px * root.factor;
+                            width: 39px * root.factor;
+                            text: round(bar.fraction * 100);
+                            font-size: 17px * root.factor;
+                            color: root.fg;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 28px * root.factor;
+            spacing: 8px * root.factor;
+            BrightAction {
+                night: root.night; factor: root.factor; horizontal-stretch: 1;
+                label: root.sync ? "Вместе  ·  Вкл" : "Вместе  ·  Выкл";
+                description: "Регулировать все экраны вместе";
+                selected: root.sync;
+                hit => { root.toggle-sync(); }
+            }
+            BrightAction {
+                night: root.night; factor: root.factor; horizontal-stretch: 1;
+                label: "Открыть sTools";
+                hit => { root.open-app(); }
+            }
         }
     }
 }

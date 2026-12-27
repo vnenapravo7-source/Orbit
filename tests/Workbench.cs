@@ -15,7 +15,6 @@ static class WorkbenchTests
     }
     [STAThread] static int Main(string[] args)
     {
-        if(args.SequenceEqual(new[]{"--check-rtx"}))return NvidiaProbe.Worker();
         Application.EnableVisualStyles();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         string root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
@@ -40,70 +39,31 @@ partial class Tool
             Action<bool,string> check=WorkbenchTests.Check;
             ui.Show();
             Application.DoEvents();
-            if(ui.vfx.Ready==Effect.None)
+            check(ui.pages.All(group=>group.Visible && !group.Expanded && !group.Body.Visible),
+                "all settings start folded under reachable headings");
+            foreach(int index in ui.navigation)
             {
-                ui.SetBoards(new[]{"NVIDIA GeForce RTX 5080"});
-                var super=ui.items.Single(x=>x.Item.Flag==Effect.NvidiaSuper);
-                check(ui.rtxInfo.Text.Contains("5080") && ui.rtxInfo.Text.Contains("747") &&
-                    ui.installRuntime.Visible && !ui.probeRuntime.Visible,"select the Blackwell package");
-                check(super.Switch.Enabled && super.Install.Visible && super.Install.Text=="Настроить",
-                    "RTX setup must remain accessible without the SDK");
-                super.Switch.Checked=true;
-                Application.DoEvents();
-                check(!ui.Selected(Effect.NvidiaSuper) && !super.Switch.Checked &&
-                    (ui.AvailableEffects()&CameraAssets.Maxine)==0,"missing SDK never claims an enabled effect");
-                ui.OpenTable();
-                Application.DoEvents();
-                ui.SetEffect(Effect.NvidiaClean,true);
-                check(!ui.table.Visible && !ui.Selected(Effect.NvidiaClean),"effect table opens setup in the inspector");
-                ui.SetBoards(new[]{"NVIDIA GeForce RTX 5070","NVIDIA GeForce RTX 3090"});
-                check(ui.package==null,"explicit generation on multi-GPU systems");
-                ui.SetBoards(new string[0]);
-                check(ui.package==null && ui.installRuntime.Visible,"no guess when adapter detection is unavailable");
-                ui.SelectTab(0);
+                ui.SelectTab(index);Application.DoEvents();
+                var group=ui.pages[index];
+                check(group.Expanded && group.Body.Visible,"unfold "+index);
+                group.SetExpanded(false);Application.DoEvents();
+                check(!group.Body.Visible && group.Height<group.Font.Height*5,"fold "+index);
             }
-            if(ui.vfx.Supports(CameraAssets.Maxine))
-            {
-                int engine=ui.engine.SelectedIndex;
-                ui.engine.SelectedIndex=1;
-                ui.SetEffect(Effect.NvidiaSuper,true);
-                check(!ui.Selected(Effect.NvidiaSuper) && ui.gpuRuntime.Visible && ui.probeRuntime.Enabled,
-                    "CPU mode offers an explicit GPU switch");
-                ui.gpuRuntime.PerformClick();
-                ui.SetEffect(Effect.NvidiaSuper,true);
-                check(ui.engine.SelectedIndex==0 && ui.sharpRtx.Visible && !ui.gpuRuntime.Visible &&
-                    (ui.AvailableEffects()&CameraAssets.Maxine)==Effect.NvidiaSuper,"manual GPU activation");
-                var controls=ui.pages[8].Body.Controls;
-                check(controls.GetChildIndex(ui.sharpRtx)==controls.GetChildIndex(ui.superMode)+1,
-                    "strength follows the super resolution mode");
-                ui.SetEffect(Effect.NvidiaScale,true);
-                var description=ui.items.Single(x=>x.Item.Flag==Effect.NvidiaScale).Description;
-                check(controls.GetChildIndex(ui.sharpRtx)==controls.GetChildIndex(description)+1 &&
-                    !ui.Selected(Effect.NvidiaSuper),"strength follows Upscale after replacing SuperRes");
-                ui.SetEffect(Effect.NvidiaSuper,true);
-                ui.engine.SelectedIndex=1;
-                check(ui.Selected(Effect.NvidiaSuper) && (ui.AvailableEffects()&CameraAssets.Maxine)==0,
-                    "CPU blocks execution, remembers choice");
-                ui.SetEffect(Effect.NvidiaSuper,false);
-                ui.engine.SelectedIndex=engine;
-                ui.SelectTab(0);
-            }
+            ui.SelectTab(0);
             ui.devices.Set(new[]{"USB Camera"},0);
             ui.start.Enabled=true;
             ui.rate.SelectedIndex=1;
             ui.detail.Value=77;
             ui.qualityMode.SelectedIndex=1;
             ui.SetEffect(Effect.Lens,true);
-            ui.lampX.Value=50;
-            ui.lampY.Value=-63;
+            ui.frameSpeed.Value=88;
             ui.sigma.Value=28;
-            ui.sharpRtx.Value=72;
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1 && File.Exists(ui.ProfileFile),"save named view");
             ui.qualityMode.SelectedIndex=0;
             ui.targetMode.SelectedIndex=3;
             ui.detail.Value=8;
-            ui.lampX.Value=-75;ui.lampY.Value=85;ui.sharpRtx.Value=14;
+            ui.frameSpeed.Value=14;ui.waitHorns.Value=32;
             ui.sigma.Value=8;
             ui.SetEffect(Effect.Lens,false);
             // Click the very same menu item that was just saved. Switching
@@ -121,7 +81,7 @@ partial class Tool
             Application.DoEvents();
             check(ui.ResolutionHeight==2160,"preset must keep the manually selected output");
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
-            check(ui.lampX.Value==50 && ui.lampY.Value==-63 && ui.sharpRtx.Value==72,"restore lighting and RTX");
+            check(ui.frameSpeed.Value==88 && ui.waitHorns.Value==32,"restore framing speed independently of gesture delays");
             check(ui.sigma.Value==28,"restore temporal strength");
             check(ui.items.Count==CameraTable.Features.Length-4,"all effects and four base controls in same inspector");
             check(ui.items.Select(x=>x.Item.Flag).Distinct().Count()==ui.items.Count,"unique switches");
@@ -140,11 +100,13 @@ partial class Tool
             Application.DoEvents();
             check(ui.stats.Width==ui.preview.Width && ui.stats.Height>=ui.stats.Font.Height*2,"two-line telemetry at minimum width");
             ui.Reflow();
+            foreach(int index in ui.navigation)ui.pages[index].SetExpanded(true);
+            ui.SelectTab(0);Application.DoEvents();ui.Reflow();
             int last=0;
             foreach(int i in ui.navigation)
             {
                 var page=ui.pages[i];
-                if(i==4){check(!page.Visible,"sensor controls are hidden while editing software corrections");continue;}
+                if(i==4)check(!page.Expanded,"sensor sliders are folded while editing software corrections");
                 check(page.Visible && page.Top>=last && page.Width<=ui.rail.Body.Width,"one visible rail at "+i);
                 last=page.Bottom;
                 foreach(Control item in page.Body.Controls)if(item.Visible)
@@ -166,8 +128,8 @@ partial class Tool
             check(ui.rail.Body.Top>=-6,"jump to top");
             ui.InputFailure("Test device busy");
             Application.DoEvents();
-            check(ui.recovery.Visible && ui.recovery.Controls.Count==2 && ui.session==null,"driver failure offers release and Windows access");
-            check(ui.recovery.Controls.Cast<Control>().All(button=>button.Visible && button.Right<=ui.recovery.Width),"recovery actions fit");
+            check(ui.recovery.Visible==(ui.DeviceId!=null) && ui.recovery.Controls.Count==1 && ui.session==null,"driver failure has a single recovery button");
+            check(!ui.recovery.Visible || ui.recovery.Controls.Cast<Control>().All(button=>button.Visible && button.Right<=ui.recovery.Width),"recovery actions fit");
             ui.recovery.Visible=false;
             using(var first=new Bitmap(320,180))
             using(var second=new Bitmap(320,180))
@@ -175,7 +137,7 @@ partial class Tool
                 using(var g=Graphics.FromImage(first))g.Clear(Color.DarkRed);
                 using(var g=Graphics.FromImage(second))g.Clear(Color.LimeGreen);
                 ui.preview.Pair((Bitmap)second.Clone(),(Bitmap)first.Clone());
-                ui.preview.Feedback(new GestureInfo(Pose.Wave,.65,.82,false,"Двигайте ладонью влево и вправо"));
+                ui.preview.Feedback(new GestureInfo(Pose.Victory,.65,.82,false,"Покажите два пальца"));
                 Application.DoEvents();
                 check(ui.preview.Frame.GetPixel(10,10).G>100,"snapshot unaffected by comparison");
                 bool editorOpened=false;
@@ -198,9 +160,17 @@ partial class Tool
                     ui.ShowShot(ui.preview.Frame);
                 }
                 check(editorOpened && ui.preview.Frame.GetPixel(10,10).G>100,"camera opens a windowed editor with the processed frame and keeps the preview alive");
+                Point center=new Point(ui.preview.Width/2,ui.preview.Height/2);
+                check(ui.preview.ZoomAt(center,60) && ui.preview.ZoomLevel==1,"partial wheel tick");
+                check(ui.preview.ZoomAt(center,60) && ui.preview.ZoomLevel==2 && ui.inspect.SelectedIndex==1,"precision wheel");
+                check(ui.preview.ZoomAt(center,120) && ui.preview.ZoomLevel==4 && ui.inspect.SelectedIndex==2,"wheel zoom");
+                check(!ui.preview.ZoomAt(new Point(-1,-1),-120),"ignore wheel outside preview");
+                check(ui.preview.ZoomAt(center,-240) && ui.preview.ZoomLevel==1 &&
+                    ui.ResolutionHeight==2160 && ui.preview.Frame.Size==second.Size,"zoom is local");
                 ui.inspect.SelectedIndex=1;
                 check(ui.preview.ZoomLevel==2,"local zoom");
                 ui.preview.Black=true;
+                check(!ui.preview.ZoomAt(center,120),"ignore wheel while private");
                 using(var result=new Bitmap(ui.preview.Width,ui.preview.Height))
                 {
                     ui.preview.DrawToBitmap(result,ui.preview.ClientRectangle);
@@ -227,12 +197,12 @@ partial class Tool
                         Exposure=ui.exposure.Value,Detail=ui.detail.Value,AutoWhite=ui.balance.Checked};
                     new CpuEnhance().Apply(after,correction,0);
                     var folder=Path.GetDirectoryName(args[1]);
-                    if(CameraAssets.X2.Installed(folder))
+                    if(CameraAssets.Detail.Installed(folder))
                     {
-                        using(var model=new ResolutionKernel(Effect.Upscale,4,after.Width,after.Height,folder,false))
+                        using(var model=new ResolutionKernel(Effect.Detail,2,after.Width,after.Height,folder,false))
                             FrameOps.Replace(ref after,model.Apply(after,ui.strength.Value,()=>false));
-                        ui.requested=CameraAssets.Toggle(ui.requested,Effect.Upscale,true);
-                        ui.readyModels.Add(CameraAssets.X15.FileName);ui.readyModels.Add(CameraAssets.X2.FileName);
+                        ui.requested=CameraAssets.Toggle(ui.requested,Effect.Detail,true);
+                        ui.readyModels.Add(CameraAssets.Detail.FileName);
                         ui.RefreshResolutionPanel();
                     }
                     ui.devices.Set(new[]{"Тестовый кадр"},0);
@@ -254,12 +224,6 @@ partial class Tool
                 }
                 if(args.Contains("--table"))ui.OpenTable();
                 if(args.Contains("--error"))ui.InputFailure("Камера недоступна · 0x80070020. Устройство занято.");
-                if(args.Contains("--rtx"))
-                {
-                    ui.SetBoards(new[]{"NVIDIA GeForce RTX 5080"});
-                    if(args.Contains("--cpu"))ui.engine.SelectedIndex=1;
-                    ui.GoNvidia(Effect.NvidiaSuper);
-                }
                 Application.DoEvents();
                 check(ui.stats.Width==ui.preview.Width,"restore telemetry width");
                 using(var timeout=new Timer{Interval=230000})

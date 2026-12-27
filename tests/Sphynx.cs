@@ -1,55 +1,206 @@
 using System;
-using System.IO;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
-using System.Linq;
-using Map = System.Collections.Generic.Dictionary<string, object>;
-using System.Drawing;
-using System.Drawing.Imaging;
+using System.Windows.Forms;
 
-class SphynxTests
+// Default run is offline. The optional release ZIP is inspected, never run.
+// --window uses a hidden test peer with unique event names on an isolated desktop.
+internal static class SphynxTests
 {
-    static bool HasHead(Bitmap bmp){
-        int visible=0;
-        for(int y=0;y<bmp.Height/2;y+=3)
-        for(int x=0;x<bmp.Width;x+=3)
-            if(bmp.GetPixel(x,y).A>100)visible++;
-        return visible>bmp.Width*bmp.Height/150;
-    }
-    static void Main(string[] args)
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+    static void Check(bool ok, string detail)
     {
-        var area=new Rectangle(-1440,0,1440,960);
-        var tall=new Rectangle(-340,330,310,630);
-        var portrait=SphynxPlacement.Fit(area,tall,new Size(310,347),true);
-        if(portrait.Bottom!=area.Bottom || portrait.Left!=tall.Left ||
-            SphynxPlacement.Fit(area,portrait,tall.Size,true)!=tall)throw new Exception("Model drift");
-        var restored=SphynxPlacement.Fit(area,new Rectangle(-310,120,0,0),portrait.Size,false);
-        if(restored.Top!=120 || restored.Right!=area.Right)throw new Exception("Saved position");
-        var large=SphynxPlacement.Fit(area,restored,new Size(400,680),true);
-        if(large.Top!=0 || large.Right!=0 || !area.Contains(large))throw new Exception("Screen edges");
-        var parser=new JavaScriptSerializer {MaxJsonLength=12000000,RecursionLimit=32};
-        foreach(string value in new[]{"Portrait","Upright"}){
-            string name="modules/sphynx/Sphynx-"+value+".json";
-            Map pack=(Map)parser.DeserializeObject(File.ReadAllText(name));
-            string data=(string)((Map)pack["glb3d"])["dataUrl"];
-            var bytes=Convert.FromBase64String(data.Split(',')[1]);
-            using(var m=new Model(bytes,parser,()=>false)){
-                var hashes=new HashSet<string>();
-                for(int state=0;state<8;state++){
-                    var image=m.Frame((state&1)>0,(state&2)>0,(state&4)>0);
-                    if(!HasHead(image) || image.GetPixel(0,0).A!=0)throw new Exception("Invalid pose");
-                    using(var stream=new MemoryStream()){
-                        image.Save(stream,ImageFormat.Png);
-                        using(var hash=System.Security.Cryptography.SHA256.Create()){
-                            if(!hashes.Add(BitConverter.ToString(hash.ComputeHash(stream.ToArray()))))throw new Exception("Pose missing");
-                        }
-                        if(args.Length>0)File.WriteAllBytes(Path.Combine(args[0],value+state+".png"),stream.ToArray());
-                    }
-                }
-                Console.WriteLine(value+" · 8 distinct transparent poses with a visible head");
-            }
+        if (!ok) throw new Exception("Sphynx: " + detail);
+    }
+    static void Refuses<T>(Action action, string detail) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return; }
+        throw new Exception("Sphynx accepted " + detail);
+    }
+    static string Hash(string path)
+    {
+        using (var file = File.OpenRead(path)) return Portable.Hash(file);
+    }
+    static void Entry(ZipArchive zip, string key, string text)
+    {
+        using (var stream = zip.CreateEntry(key).Open())
+        using (var output = new StreamWriter(stream, Utf8)) output.Write(text);
+    }
+    static string Pack(string id, bool model, bool active)
+    {
+        return "{\"kind\":\"kurocat_skin_package\",\"id\":\"" + id + "\",\"sprite2d\":{}" +
+            (model ? ",\"glb3d\":{\"dataUrl\":\"untouched\"}" : "") +
+            ",\"activateOnImport\": " + (active ? "true" : "false") + "}";
+    }
+    static string Sample(string root, string bad)
+    {
+        string path = Path.Combine(root, "sample-" + bad + ".zip");
+        using (var output = File.Create(path))
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            Entry(zip, @"release\KuroCat.exe", "dummy bytes");
+            Entry(zip, "release/Sphynx-Portrait.json", Pack("sphynx-real-2d", true, true));
+            Entry(zip, "release/Backup/02-Sphynx-Backup.json", Pack("sphynx-spare-2d", false, false));
+            if (bad != "missing") Entry(zip, "release/Sphynx-Upright.json", Pack("sphynx-upright-2d", bad != "glb", false));
+            if (bad == "duplicate") Entry(zip, "extra/kurocat.EXE", "other");
+            if (bad == "traversal") Entry(zip, "../other.exe", "other");
         }
-        try{new Model(new byte[50],parser,()=>false);throw new Exception("Invalid header accepted");}
-        catch(InvalidDataException){}
+        return path;
+    }
+    static Dictionary<string, object> Read(string json)
+    {
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+    }
+    static void Migration(string root)
+    {
+        string legacy = Path.Combine(root, "sphynx-settings.json");
+        var defaults = Read(Sphynx.Seed(root));
+        Check((string)defaults["catBreed"] == "sphynx-real-2d" && (string)defaults["renderMode"] == "2d", "default skin");
+        Check(defaults["x"] == null && defaults["y"] == null, "native initial position");
+        foreach (var name in new[] {"autostart", "autostartAdmin", "mcpEnabled", "obsEnabled", "liveCaptureEnabled"})
+            Check(!(bool)defaults[name], name);
+        string[] hashes = { "A5D98453A8D8063F", "1A09F0859ABB9427", "2CB67E65C43952F3" };
+        string[] breeds = { "sphynx-real-2d", "sphynx-spare-2d", "sphynx-upright-2d" };
+        for (int i = 0; i < hashes.Length; i++)
+            foreach (bool model in new[] {false, true})
+            {
+                string raw = new JavaScriptSerializer().Serialize(new {
+                    X = -120, Y = 77, Width = 315, Alpha = 80, Through = true, Keyboard = true,
+                    Preset = "sphynx-" + hashes[i] + ".json", Model = model
+                });
+                File.WriteAllText(legacy, raw);
+                var state = Read(Sphynx.Seed(root));
+                Check((string)state["catBreed"] == breeds[i], "migrate " + hashes[i]);
+                Check((string)state["renderMode"] == (i != 1 && model ? "3d" : "2d"), "mode");
+                Check((int)state["x"] == -120 && (int)state["y"] == 77 && (bool)state["clickThroughLocked"], "placement");
+                Check(Convert.ToDouble(state["scale"], CultureInfo.InvariantCulture) == 0.75 &&
+                      Convert.ToDouble(state["opacity"], CultureInfo.InvariantCulture) == 0.8, "appearance");
+                Check(File.ReadAllText(legacy) == raw, "legacy file changed");
+            }
+    }
+    static void Install(Portable p, string root, string zip, string digest, bool migrated)
+    {
+        string prior = Environment.GetEnvironmentVariable("APPDATA");
+        string profile = Path.Combine(root, "KuroCat", "Profile");
+        string data = Path.Combine(profile, "kuro-cat-pet");
+        string folder = Path.Combine(data, "dropin-packs");
+        string config = Path.Combine(data, "settings.json");
+        var ticket = Sphynx.Prepare(p, root, zip, digest);
+        string exe = Path.Combine(root, "KuroCat", Sphynx.Version, "app", "KuroCat.exe");
+        Check(ticket.Info.FileName == exe && ticket.Info.WorkingDirectory == Path.GetDirectoryName(exe) &&
+            !ticket.Info.UseShellExecute && ticket.Info.Arguments == "", "launch command");
+        Check(ticket.Info.EnvironmentVariables["APPDATA"] == profile &&
+            ticket.Info.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] == Path.Combine(profile, "WebView2") &&
+            Environment.GetEnvironmentVariable("APPDATA") == prior, "environment isolation");
+        Check(Hash(exe) == ticket.Hash && Hash(zip) == digest, "verified executable");
+        string[] packs = Directory.GetFiles(folder, "*.json");
+        Array.Sort(packs, StringComparer.Ordinal);
+        Check(packs.Length == 3 && packs[2].EndsWith(migrated ? "Upright.json" : "Portrait.json"), "active skin imported last");
+        int variants = 0;
+        foreach (string path in packs)
+        {
+            string json = File.ReadAllText(path);
+            variants += json.Contains("\"glb3d\"") ? 2 : 1;
+            if (migrated && path.EndsWith("Portrait.json"))
+                Check(!(bool)Read(json)["activateOnImport"] && json.Contains("untouched"), "preserve selected 3D loadout");
+            File.Move(path, path + ".imported");
+        }
+        Check(variants == 5, "five variants");
+        string custom = "{\"catBreed\":\"custom\",\"renderMode\":\"2d\",\"scale\":0.6}";
+        File.WriteAllText(config, custom);
+        File.WriteAllText(exe, "broken file"); // same size as synthetic EXE
+        var repaired = Sphynx.Prepare(p, root, zip, digest);
+        Check(Hash(exe) == ticket.Hash && repaired.Hash == ticket.Hash, "repair damaged executable");
+        Check(File.ReadAllText(config) == custom && Directory.GetFiles(folder, "*.json").Length == 0,
+            "preserve settings and skip repeated import");
+        Console.WriteLine("KuroCat.exe SHA-256 " + ticket.Hash);
+    }
+
+    static int Peer(string name)
+    {
+        using (var mutex = new Mutex(false, name + "-mutex"))
+        using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-wake"))
+        using (var ready = EventWaitHandle.OpenExisting(name + "-ready"))
+        using (var form = new Form { Text = "KuroCat", ShowInTaskbar = false, Opacity = 0 })
+        {
+            form.Shown += delegate { ready.Set(); };
+            Application.Run(form);
+            return wake.WaitOne(0) ? 0 : 7;
+        }
+    }
+
+    static void Window()
+    {
+        string name = @"Local\sTools-SphynxTest-" + Guid.NewGuid().ToString("N");
+        Tool.RequireAvailable(name + "-mutex");
+        using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-ready"))
+        using (var peer = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--peer " + name)
+            { UseShellExecute = false, CreateNoWindow = true }))
+        {
+            try
+            {
+                Check(ready.WaitOne(10000), "peer startup");
+                Refuses<IOException>(delegate { Tool.RequireAvailable(name + "-mutex"); }, "second instance");
+                Check(Tool.Wake(peer, name + "-wake"), "wake owned peer");
+                Tool.StopPet(peer);
+                Check(peer.HasExited && peer.ExitCode == 0, "graceful exit");
+            }
+            finally { if (!peer.HasExited) { peer.Kill(); peer.WaitForExit(1000); } }
+        }
+        Tool.RequireAvailable(name + "-mutex");
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if (args.Length == 2 && args[0] == "--peer") return Peer(args[1]);
+        string root = Path.Combine(Path.GetTempPath(), "sTools-Sphynx-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using (var p = new Portable())
+            {
+                Migration(root);
+                string zip = Sample(root, "");
+                string digest = Hash(zip);
+                Refuses<InvalidDataException>(delegate { Sphynx.Prepare(p, root, zip, "invalid"); }, "changed archive");
+                Check(!Directory.Exists(Path.Combine(root, "KuroCat")), "unverified file unpacked");
+                Install(p, root, zip, digest, true);
+                string fresh = Directory.CreateDirectory(Path.Combine(root, "fresh")).FullName;
+                Install(p, fresh, zip, digest, false);
+                foreach (string bad in new[] {"missing", "duplicate", "traversal", "glb"})
+                {
+                    string malformed = Sample(root, bad);
+                    string isolated = Directory.CreateDirectory(Path.Combine(root, bad)).FullName;
+                    Refuses<InvalidDataException>(delegate { Sphynx.Prepare(p, isolated, malformed, Hash(malformed)); }, bad);
+                }
+                Check(!File.Exists(Path.Combine(root, "other.exe")), "unsafe path");
+                foreach (string arg in args)
+                {
+                    if (arg == "--window") { Window(); continue; }
+                    Check(new FileInfo(arg).Length == Sphynx.Size && Hash(arg) == Sphynx.Digest, "wrong upstream ZIP");
+                    string release = Directory.CreateDirectory(Path.Combine(root, "release")).FullName;
+                    string cache = Directory.CreateDirectory(Path.Combine(release, "KuroCat", Sphynx.Version)).FullName;
+                    string archive = Path.Combine(cache, Sphynx.Archive);
+                    File.Copy(arg, archive);
+                    Check(Sphynx.Download(p, release) == archive, "reuse pinned preload");
+                    Check(!Directory.Exists(Path.Combine(release, "KuroCat", "Profile")), "preload created profile");
+                    Install(p, release, archive, Sphynx.Digest, false);
+                }
+                p.Dispose();
+                Refuses<OperationCanceledException>(delegate { Sphynx.Prepare(p, root, zip, digest); }, "cancelled installation");
+                Refuses<OperationCanceledException>(delegate { Sphynx.Download(p, root); }, "cancelled fetch");
+            }
+            Console.WriteLine("Sphynx OK");
+            return 0;
+        }
+        finally { Directory.Delete(root, true); }
     }
 }

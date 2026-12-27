@@ -13,21 +13,27 @@ internal sealed class ShotEditor : Form
     readonly Color surface, ink, muted, accent, panel, well, edge;
     readonly Color[] palette = { Color.FromArgb(229,68,24), Color.FromArgb(245,190,43),
         Color.FromArgb(32,166,109), Color.FromArgb(41,117,232), Color.White, Color.FromArgb(29,30,34) };
-    readonly string[] labels = { "Стрелка", "Номер", "Выделить", "Обрезать", "Блюр", "Текст", "Кисть", "Рамка", "Лупа" };
+    readonly string[] labels = { "Стрелка", "Номер", "Выделить", "Обрезать", "Блюр", "Текст", "Кисть", "Рамка", "Лупа", "Указатель" };
     readonly string[] help = { "Протяните от начала стрелки к цели", "Щёлкните для следующего номера",
         "Обведите нужный фрагмент", "Протяните рамку нового кадра", "Выделите область для размытия",
         "Щёлкните и введите надпись", "Рисуйте левой кнопкой мыши",
-        "Обведите фрагмент прямоугольником", "Протяните рамку лупы" };
+        "Обведите фрагмент прямоугольником", "Выделите фрагмент для увеличения", "Выберите и перетащите объект" };
     readonly Dictionary<int, Rectangle> buttons = new Dictionary<int, Rectangle>();
     const int UndoId=10, RedoId=11, CopyId=12, SaveId=13, CloseId=14, FitId=15, ColorId=20, ThinId=30, ThickId=31;
     const int FolderId=32, FillId=33, ShapeId=34, PowerId=35, AutoId=36, ZoomId=40, HandleId=64;
+    const int EditId=37, RemoveId=38, BoldId=39, AcceptId=56, CancelId=57;
+    [DllImport("user32.dll")] static extern uint GetCaretBlinkTime();
+    readonly Timer blink=new Timer();
+    int active=-1, editing=-1, outputPercent=100;
+    bool dragging, movingSample, caret=true, bold;
+    Mark preview;
     const int LeftGrip=1, RightGrip=2, TopGrip=4, BottomGrip=8;
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int id, ref int value,int length);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
-    Instrument selected;
+    Instrument selected=Instrument.Pointer;
     int grip, lensPower=2;
     Rectangle extension;
-    bool mirror, roundLens=true, zoomMenu;
+    bool fillEdges, roundLens=true, zoomMenu;
     readonly Action<IWin32Window> selectFolder;
     readonly Func<Bitmap,bool,Task> deliver;
     readonly Action<string> warning;
@@ -52,10 +58,15 @@ internal sealed class ShotEditor : Form
         Func<Bitmap,bool,Task> output=null,Action<string> showError=null)
     {
         doc = new ShotDocument(image);
+        while(outputPercent>25 && doc.OutputSize(outputPercent).IsEmpty)outputPercent-=25;
         selectFolder=folderPicker;
         deliver=output;
         warning=showError;
         noticeTime.Tick+=delegate { notice=null; noticeTime.Stop(); Invalidate(); };
+        blink.Tick+=delegate {
+            if(input!=null && Visible && ContainsFocus && input.SelectionLength==0)
+            {caret=!caret;Invalidate(stage);}
+        };
         surface=dark ? Color.FromArgb(27,29,33) : Color.FromArgb(233,230,226);
         ink=dark ? Color.WhiteSmoke : Color.FromArgb(38,37,40);
         muted=dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
@@ -70,6 +81,7 @@ internal sealed class ShotEditor : Form
         AutoScaleMode=AutoScaleMode.None;
         DoubleBuffered=true;
         KeyPreview=true;
+        SetStyle(ControlStyles.StandardClick|ControlStyles.StandardDoubleClick,true);
         Bounds=bounds;
         MinimumSize=Size.Empty;
         Shown+=delegate {
@@ -86,12 +98,13 @@ internal sealed class ShotEditor : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !IsDisposed) { doc.Dispose(); noticeTime.Dispose(); }
+        if (disposing && !IsDisposed) { blink.Dispose(); doc.Dispose(); noticeTime.Dispose(); }
         base.Dispose(disposing);
     }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if(submitting && e.CloseReason==CloseReason.UserClosing) e.Cancel=true;
+        if(!e.Cancel && dragging)EndMove(false);
         base.OnFormClosing(e);
     }
     int D(float v) { return (int)Math.Round(v*scale); }
@@ -175,6 +188,9 @@ internal sealed class ShotEditor : Form
         {
             switch ((Instrument)id)
             {
+                case Instrument.Pointer:
+                    g.DrawPolygon(p,new[]{new Point(2,1),new Point(3,16),new Point(7,12),
+                        new Point(11,18),new Point(14,16),new Point(10,10),new Point(17,9)});break;
                 case Instrument.Arrow:
                     g.DrawLine(p,2,16,16,2); g.DrawLines(p,new[] {new Point(6,2),new Point(16,2),new Point(16,12)}); break;
                 case Instrument.Number:
@@ -209,25 +225,27 @@ internal sealed class ShotEditor : Form
         zoomBounds=Rect(x,y,286,rows*38+50);
         Pill(g,Rectangle.Inflate(zoomBounds,D(2),D(2)),edge,16);
         Pill(g,zoomBounds,panel,16);
-        Command(g,AutoId,Rect(x+8,y+7,270,33),"По размеру окна",true,zoom==0);
+        Command(g,AutoId,Rect(x+8,y+7,270,33),"Размер PNG и копии  ·  100 %",true,outputPercent==100);
         for(int i=0;i<rows*4;i++)
         {
             int pct=(i+1)*25;
             var cell=Rect(x+8+(i%4)*68,y+44+(i/4)*38,64,32);
-            buttons[ZoomId+i]=cell;
-            bool active=Math.Abs(zoom*100-pct)<.01f;
-            if (active || hover==ZoomId+i) Pill(g,cell,active ? surface : well,12);
-            Label(g,pct+"%",cell,active?accent:ink,13,true);
+            bool allowed=!doc.OutputSize(pct).IsEmpty;
+            if(allowed)buttons[ZoomId+i]=cell;
+            bool on=outputPercent==pct;
+            if(on || hover==ZoomId+i)Pill(g,cell,on?surface:well,12);
+            Label(g,pct+"%",cell,on?accent:allowed?ink:muted,13,allowed);
         }
     }
     string Hint()
     {
+        if(hover==(int)Instrument.Pointer)return "Указатель  ·  V  ·  Выбрать и переместить";
         if (hover>=0 && hover<labels.Length) return labels[hover]+"   ·   "+(hover+1);
         if (hover>=HandleId) return "Потяните наружу, чтобы расширить холст";
         if (hover==FolderId) return "Изменить папку сохранения снимков";
-        if (hover==FillId) return "Новые поля при растягивании холста";
-        if (hover==FitId || zoomMenu) return "Масштаб просмотра    0 — вписать в окно";
-        if (hover==ThickId || hover==ThinId) return selected==Instrument.Text?"Размер текста":"Толщина линии";
+        if(hover==FillId)return "Белые поля или продолжение фона и линий";
+        if(hover==FitId || zoomMenu)return "Размер PNG и копии  ·  просмотр колесом";
+        if(hover==ThickId || hover==ThinId)return ActiveKind()==Instrument.Text?"Размер текста":"Толщина линии";
         if (hover==SaveId) return "Сохранить PNG   ·   Ctrl + S";
         if (hover==CopyId) return "Скопировать без сохранения   ·   Ctrl + C";
         if (hover==UndoId) return "Отменить   ·   Ctrl + Z";
@@ -239,7 +257,16 @@ internal sealed class ShotEditor : Form
     {
         int w=(int)(ClientSize.Width/scale), h=(int)(ClientSize.Height/scale);
         using (var dot=new SolidBrush(accent)) g.FillEllipse(dot,Rect(20,25,9,9));
-        Label(g,"Снимок",Rect(39,0,124,58),ink,18,true,false);
+        Label(g,"Снимок",Rect(39,0,110,58),ink,18,true,false);
+        if(w>=1010)
+        {
+            string tip=input!=null?"Shift + Enter  ·  новая строка":ActiveKind()==Instrument.Lens?
+                active<0?"Обведите участок для увеличения":"Shift + сдвиг  ·  сменить источник":
+                active>=0 && ActiveKind()==Instrument.Text?"Двойной щелчок  ·  правка текста":
+                active>=0?"Alt + щелчок  ·  объект под ним":
+                "V  ·  указатель     0  ·  в окно";
+            Label(g,tip,Rect(144,0,w-724,58),muted,12,false,false);
+        }
         Command(g,UndoId,Rect(w-567,12,90,34),"Отменить",doc.CanUndo || input!=null);
         Command(g,RedoId,Rect(w-470,12,96,34),"Повторить",doc.CanRedo && input==null);
         Command(g,CopyId,Rect(w-360,12,112,34),"Копировать");
@@ -255,27 +282,29 @@ internal sealed class ShotEditor : Form
             g.Restore(state);
         }
         Command(g,CloseId,Rect(w-53,12,34,34),"×");
-        int[] widths={98,86,114,106,82,80,80,84,77};
+        int[] widths={98,86,114,106,82,80,80,84,77,118};
         int strip=213;
-        foreach(int width in widths) strip+=width;
+        foreach(int width in widths)strip+=width;
         bool compact=w<strip+20;
         if(compact)
         {
             int width=Math.Min(68,(w-240)/labels.Length);
-            for(int i=0;i<labels.Length;i++) widths[i]=width;
+            for(int i=0;i<labels.Length;i++)widths[i]=width;
             strip=width*labels.Length+213;
         }
         int x=(w-strip)/2,y=h-107;
         Pill(g,Rect(x,y,strip,55),panel,23);
         x+=8;
-        for(int i=0;i<labels.Length;i++)
+        // Put the pointer first while preserving all numeric shortcuts.
+        for(int slot=0;slot<labels.Length;slot++)
         {
+            int i=slot==0?(int)Instrument.Pointer:slot-1;
             var r=Rect(x,y+7,widths[i]-3,41);
             buttons[i]=r;
             bool on=(int)selected==i;
-            if (on || hover==i) Pill(g,r,on ? surface:well,17);
-            Glyph(g,i,D(x+(compact?(widths[i]-21)/2:9)),D(y+18),on ? accent:ink);
-            if(!compact) Label(g,labels[i],Rect(x+29,y+7,widths[i]-29,41),on?accent:ink,12,true,false);
+            if(on || hover==i)Pill(g,r,on?surface:well,17);
+            Glyph(g,i,D(x+(compact?(widths[i]-21)/2:9)),D(y+18),on?accent:ink);
+            if(!compact)Label(g,labels[i],Rect(x+29,y+7,widths[i]-29,41),on?accent:ink,12,true,false);
             x+=widths[i];
         }
         x+=7;
@@ -292,20 +321,40 @@ internal sealed class ShotEditor : Form
         }
         x+=74;
         Command(g,ThinId,Rect(x,y+12,30,31),"−",weight>1);
-        int pixels=selected==Instrument.Text?Mark.LabelPixels(weight):weight;
+        var kind=ActiveKind();
+        int pixels=kind==Instrument.Text?Mark.LabelPixels(weight):weight;
         Label(g,pixels+" px",Rect(x+30,y+12,52,31),ink,13,true);
         Command(g,ThickId,Rect(x+82,y+12,30,31),"+",weight<12);
-        var v=doc.View;
-        Command(g,FitId,Rect(15,h-41,90,30),Math.Round(100.0*picture.Width/v.Width)+" %  ▾");
-        Label(g,v.Width+" × "+v.Height,Rect(114,h-47,120,40),muted,13,false,false);
-        if (selected==Instrument.Lens && notice==null)
+        var size=doc.OutputSize(outputPercent);
+        Command(g,FitId,Rect(15,h-41,96,30),outputPercent+" %  ▾");
+        Label(g,size.Width+" × "+size.Height,Rect(121,h-47,120,40),muted,13,false,false);
+        int middle=(w+38)/2;
+        if(notice!=null)Label(g,notice,Rect(241,h-47,w-448,40),accent,13);
+        else if(input!=null)
         {
-            int left=(w-197)/2;
-            Command(g,ShapeId,Rect(left,h-41,128,30),roundLens ? "Круглая" : "Квадратная");
-            Command(g,PowerId,Rect(left+137,h-41,60,30),"× "+lensPower);
+            Command(g,BoldId,Rect(middle-147,h-41,94,30),"Жирный",true,bold);
+            Command(g,AcceptId,Rect(middle-45,h-41,88,30),"Готово",true,true);
+            Command(g,CancelId,Rect(middle+51,h-41,96,30),"Отмена");
         }
-        else Label(g,notice ?? Hint(),Rect(220,h-47,w-420,40),notice==null?muted:accent,13);
-        Command(g,FillId,Rect(w-198,h-41,182,30),mirror ? "Края  ·  Отражение" : "Края  ·  Белые");
+        else if(kind==Instrument.Lens)
+        {
+            int left=middle-(active<0?98:150);
+            Command(g,ShapeId,Rect(left,h-41,128,30),roundLens?"Круглая":"Квадратная");
+            Command(g,PowerId,Rect(left+136,h-41,60,30),"× "+lensPower);
+            if(active>=0)Command(g,RemoveId,Rect(left+204,h-41,96,30),"Удалить");
+        }
+        else if(active>=0)
+        {
+            if(kind==Instrument.Text)
+            {
+                Command(g,BoldId,Rect(middle-157,h-41,90,30),"Жирный",true,bold);
+                Command(g,EditId,Rect(middle-59,h-41,110,30),"Изменить");
+            }
+            else Label(g,labels[(int)kind]+"   ·   Сдвиг ← ↑ ↓ →",Rect(middle-157,h-47,208,40),muted,12);
+            Command(g,RemoveId,Rect(middle+59,h-41,96,30),"Удалить");
+        }
+        else Label(g,Hint(),Rect(241,h-47,w-448,40),muted,13);
+        Command(g,FillId,Rect(w-198,h-41,182,30),fillEdges?"Дорисовать края":"Белые края");
         if(zoomMenu) DrawZoomMenu(g,h);
     }
     void Grips(Graphics g)
@@ -348,6 +397,116 @@ internal sealed class ShotEditor : Form
         }
         g.Restore(clip);
     }
+    Instrument ActiveKind()
+    {
+        if(input!=null)return Instrument.Text;
+        return active<0?selected:doc.At(active).Kind;
+    }
+    void SelectObject(int index)
+    {
+        active=index;
+        if(index<0)return;
+        var item=doc.At(index);
+        int colour=Array.IndexOf(palette,item.Color);
+        if(colour>=0)colorIndex=colour;
+        weight=item.Weight;
+        if(item.Kind==Instrument.Text)bold=item.Bold;
+        if(item.Kind==Instrument.Lens){roundLens=item.RoundLens;lensPower=item.Power;}
+    }
+    void Restyle()
+    {
+        if(active<0)return;
+        var old=doc.At(active);
+        var value=old.Copy();
+        value.Color=palette[colorIndex];
+        value.Weight=weight;
+        if(value.Kind==Instrument.Text)value.Bold=bold;
+        if(value.Kind==Instrument.Lens)
+        {
+            value.Power=lensPower;value.RoundLens=roundLens;
+            if(old.Power!=lensPower)
+            {
+                var box=old.Box;
+                value.ResizeLens(doc.View,new Point(box.X+box.Width/2,box.Y+box.Height/2));
+            }
+        }
+        if(value.Weight!=old.Weight || value.Color!=old.Color || value.Bold!=old.Bold ||
+           value.Power!=old.Power || value.RoundLens!=old.RoundLens)doc.Replace(active,value);
+    }
+    static void Guide(Graphics g,Rectangle bounds,float pixel,Color colour)
+    {
+        if(bounds.Width<1 || bounds.Height<1)return;
+        using(var line=new Pen(Color.FromArgb(176,0,0,0),2.6f*pixel))
+        using(var light=new Pen(colour,1.35f*pixel){DashStyle=DashStyle.Dash})
+        {
+            g.DrawRectangle(line,bounds);
+            g.DrawRectangle(light,bounds);
+        }
+    }
+    void PaintSelection(Graphics g,float pixel)
+    {
+        if(input!=null)return;
+        var item=preview??(active<0?pending:doc.At(active));
+        if(item==null)return;
+        if(item.Kind==Instrument.Lens)
+        {
+            var sample=item.Source(doc.View);
+            Guide(g,sample,pixel,Color.White);
+            float x=sample.X+sample.Width/2f,y=sample.Y+sample.Height/2f;
+            using(var target=new Pen(accent,1.6f*pixel))
+            {
+                g.DrawLine(target,x-4*pixel,y,x+4*pixel,y);
+                g.DrawLine(target,x,y-4*pixel,x,y+4*pixel);
+            }
+        }
+        if(active<0)return;
+        var bounds=preview==null?doc.Bounds(active):Rectangle.Intersect(item.Bounds(g),item.Limit(doc.View));
+        int pad=Math.Max(1,(int)Math.Ceiling(3*pixel));
+        Guide(g,Rectangle.Inflate(bounds,pad,pad),pixel,accent);
+    }
+    void MoveObject(Point at)
+    {
+        var next=doc.Moved(active,at.X-anchor.X,at.Y-anchor.Y,movingSample);
+        if(next==doc.At(active) && preview==null)return;
+        if(preview==null)doc.Render(active);
+        preview=next;
+        Invalidate(stage);
+    }
+    void EndMove(bool keep)
+    {
+        dragging=false;
+        if(preview!=null)
+        {
+            var value=preview;
+            preview=null;
+            if(keep && value!=doc.At(active))doc.Replace(active,value);
+            else doc.Render();
+        }
+        movingSample=false;
+        Invalidate();
+    }
+    void BeginEdit()
+    {
+        if(active<0 || doc.At(active).Kind!=Instrument.Text)return;
+        editing=active;
+        pending=doc.At(active).Copy();
+        doc.Render(active);
+        EnterText(new Point(picture.X+(int)((pending.A.X-doc.View.X)*(double)picture.Width/doc.View.Width),
+                            picture.Y+(int)((pending.A.Y-doc.View.Y)*(double)picture.Height/doc.View.Height)));
+    }
+    void Nudge(int dx,int dy)
+    {
+        var value=doc.Moved(active,dx,dy);
+        doc.Replace(active,value);
+        Invalidate(stage);
+    }
+    void CheckOutput()
+    {
+        if(!doc.OutputSize(outputPercent).IsEmpty)return;
+        outputPercent=100;
+        while(outputPercent>25 && doc.OutputSize(outputPercent).IsEmpty)outputPercent-=25;
+        Flash("Предел размера · выбрано "+outputPercent+" %");
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g=e.Graphics;
@@ -363,30 +522,35 @@ internal sealed class ShotEditor : Form
         g.InterpolationMode=picture.Width>doc.View.Width ? InterpolationMode.NearestNeighbor:InterpolationMode.Bilinear;
         g.PixelOffsetMode=PixelOffsetMode.Half;
         g.DrawImage(doc.Canvas,picture,doc.View,GraphicsUnit.Pixel);
-        if (pending!=null)
+        if(pending!=null || active>=0)
         {
             var v=doc.View;
-            float sx=(float)picture.Width/v.Width, sy=(float)picture.Height/v.Height;
-            g.TranslateTransform(picture.X-sx*v.X,picture.Y-sy*v.Y); g.ScaleTransform(sx,sy);
-            if(input!=null) DrawTyping(g,sx);
-            else if (selected==Instrument.Crop || selected==Instrument.Blur)
+            float sx=(float)picture.Width/v.Width,sy=(float)picture.Height/v.Height;
+            g.TranslateTransform(picture.X-sx*v.X,picture.Y-sy*v.Y);g.ScaleTransform(sx,sy);
+            var mark=preview??pending;
+            if(input!=null)DrawTyping(g,sx);
+            else if(mark!=null)
             {
-                using (var fill=new SolidBrush(Color.FromArgb(110,24,24,28)))
-                using (var p=new Pen(Color.White,2/sx) { DashStyle=DashStyle.Dash })
+                var clip=g.Save();
+                g.SetClip(mark.Limit(v),CombineMode.Intersect);
+                if(mark.Kind==Instrument.Crop || mark.Kind==Instrument.Blur)
                 {
-                    if (selected==Instrument.Crop)
+                    using(var fill=new SolidBrush(Color.FromArgb(110,24,24,28)))
                     {
-                        var clip=g.Save();
-                        g.ExcludeClip(pending.Box);
-                        g.FillRectangle(fill,v);
-                        g.Restore(clip);
+                        if(mark.Kind==Instrument.Crop)
+                        {
+                            var shade=g.Save();
+                            g.ExcludeClip(mark.Box);g.FillRectangle(fill,v);g.Restore(shade);
+                        }
+                        else g.FillRectangle(fill,mark.Box);
+                        Guide(g,mark.Box,1/sx,Color.White);
                     }
-                    else g.FillRectangle(fill,pending.Box);
-                    g.DrawRectangle(p,pending.Box);
                 }
+                else if(mark.Kind==Instrument.Lens)mark.DrawLens(g,doc.Canvas,v,Point.Empty);
+                else mark.Draw(g);
+                g.Restore(clip);
             }
-            else if (pending.Kind==Instrument.Lens) pending.DrawLens(g,doc.Canvas,v);
-            else pending.Draw(g);
+            PaintSelection(g,1/sx);
         }
         g.Restore(state);
         Grips(g);
@@ -396,48 +560,65 @@ internal sealed class ShotEditor : Form
     {
         foreach (var b in buttons)
         {
-            if (zoomMenu && b.Key!=FitId && (b.Key<AutoId || b.Key>=HandleId)) continue;
+            if(zoomMenu && b.Key!=FitId && b.Key!=AutoId && (b.Key<ZoomId || b.Key>=ZoomId+16))continue;
             if (b.Value.Contains(pt)) return b.Key;
         }
         return -1;
     }
     void FinishText(bool keep)
     {
-        if (input==null) return;
+        if(input==null)return;
         pending.Caption=input.Text;
         var old=input;
-        input=null;selectionAnchor=-1;
+        input=null;selectionAnchor=-1;blink.Stop();
         old.Dispose();
-        if (keep) doc.Commit(pending);
+        if(editing>=0)
+        {
+            var previous=doc.At(editing);
+            if(keep && pending.Valid && (pending.Caption!=previous.Caption || pending.Bold!=previous.Bold ||
+                pending.Color!=previous.Color || pending.Weight!=previous.Weight || pending.A!=previous.A))
+                doc.Replace(editing,pending);
+            else doc.Render();
+            SelectObject(editing);
+            editing=-1;
+        }
+        else if(keep && pending.Valid)
+        {
+            doc.Commit(pending);
+            selected=Instrument.Pointer;
+            SelectObject(doc.Count-1);
+        }
         pending=null;
-        Focus(); Invalidate();
+        Focus();Invalidate();
     }
     void EnterText(Point location)
     {
         // Keep native keyboard, clipboard, accessibility and IME behavior.
-        // Paint the characters on the image with the very same Mark as export.
+        // Paint just the characters and caret, with no floating textbox.
         textAnchor=pending.A;
-        pending.Caption="";
-        input=new TextBox { Multiline=true, WordWrap=false, AcceptsReturn=true,
-            MaxLength=1024, BorderStyle=BorderStyle.None,AccessibleName="Текст на снимке",
-            Bounds=new Rectangle(location,new Size(100,50)),Region=new Region(Rectangle.Empty) };
+        input=new TextBox{Multiline=true,WordWrap=false,AcceptsReturn=true,
+            MaxLength=1024,BorderStyle=BorderStyle.None,AccessibleName="Текст на снимке",
+            Text=pending.Caption??"",Bounds=new Rectangle(location,new Size(100,50)),Region=new Region(Rectangle.Empty)};
         input.TextChanged+=delegate{UpdateText();};
-        input.KeyUp+=delegate{Invalidate(stage);};
-        Controls.Add(input); input.Focus();
+        input.KeyUp+=delegate{caret=true;Invalidate(stage);};
+        Controls.Add(input);input.Focus();input.Select(input.TextLength,0);
+        caret=true;
+        uint interval=Environment.OSVersion.Platform==PlatformID.Win32NT?GetCaretBlinkTime():500u;
+        if(interval>0 && interval<60000)
+        {
+            blink.Interval=Math.Max(120,(int)interval);
+            blink.Start();
+        }
         UpdateText();
     }
-    static StringFormat TextStyle()
-    {
-        var style=new StringFormat(StringFormat.GenericTypographic);
-        style.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces|StringFormatFlags.NoWrap;
-        return style;
-    }
+    static StringFormat TextStyle(){return Mark.TextStyle();}
     void UpdateText()
     {
         if(input==null)return;
         pending.Caption=input.Text;
         pending.Weight=weight;
         pending.Color=palette[colorIndex];
+        pending.Bold=bold;caret=true;
         using(var g=Graphics.FromImage(doc.Canvas))
         using(var f=pending.LabelFont())
         using(var style=TextStyle())
@@ -475,9 +656,14 @@ internal sealed class ShotEditor : Form
                     float x=pending.A.X+Prefix(g,f,style,value,start,Math.Max(0,first-start));
                     if(first==last)
                     {
-                        float line=Math.Max(.5f,1.3f/sx);
-                        g.FillRectangle(Brushes.White,x-line,y,line*3,h);
-                        g.FillRectangle(Brushes.Black,x,y,line,h);
+                        if(caret && ContainsFocus)
+                        {
+                            float line=Math.Max(.55f,1.4f/sx);
+                            int px=Math.Max(0,Math.Min(doc.Canvas.Width-1,(int)x));
+                            int py=Math.Max(0,Math.Min(doc.Canvas.Height-1,(int)(y+h/2)));
+                            var background=doc.Canvas.GetPixel(px,py);
+                            g.FillRectangle(background.GetBrightness()>.53f?Brushes.Black:Brushes.White,x,y,line,h);
+                        }
                     }
                     else
                     {
@@ -489,7 +675,14 @@ internal sealed class ShotEditor : Form
                 start=next+1;y+=h;
             }
         }
-        pending.Draw(g);
+        if(value.Length>0)pending.Draw(g);
+        else
+        {
+            using(var f=pending.LabelFont())
+            using(var style=TextStyle())
+            using(var hint=new SolidBrush(Color.FromArgb(166,pending.Color)))
+                g.DrawString("Введите текст…",f,hint,pending.A.X+3/sx,pending.A.Y,style);
+        }
     }
     int TextPosition(Point location,bool dragging)
     {
@@ -536,7 +729,7 @@ internal sealed class ShotEditor : Form
         {
             if(deliver==null)
             {
-                Result=doc.Export();
+                Result=doc.Export(outputPercent);
                 SaveFile=save;
             }
             else
@@ -545,7 +738,7 @@ internal sealed class ShotEditor : Form
                 noticeTime.Stop();
                 Cursor=Cursors.WaitCursor;
                 Invalidate();
-                using (var result=doc.Export()) await deliver(result,save);
+                using (var result=doc.Export(outputPercent)) await deliver(result,save);
             }
             submitting=false;
             if (!IsDisposed) DialogResult=DialogResult.OK;
@@ -564,49 +757,69 @@ internal sealed class ShotEditor : Form
     }
     void ActionFor(int id)
     {
-        if (id==CloseId) { Close(); return; }
-        bool style=input!=null && ((id>=ColorId && id<ColorId+palette.Length) || id==ThinId || id==ThickId);
-        if (input!=null && !style)
+        if(id==CloseId){Close();return;}
+        if(id==AcceptId || id==CancelId){FinishText(id==AcceptId);return;}
+        bool style=id>=ColorId && id<ColorId+palette.Length || id==ThinId || id==ThickId ||
+            id==BoldId || id==ShapeId || id==PowerId;
+        if(input!=null && !style)
         {
             FinishText(id!=UndoId);
-            if (id==UndoId) return;
+            if(id==UndoId)return;
         }
-        if (id>=0 && id<labels.Length) selected=(Instrument)id;
-        else if (id>=ColorId && id<ColorId+palette.Length) colorIndex=id-ColorId;
-        else if (id==ThickId) weight=Math.Min(12,weight+1);
-        else if (id==ThinId) weight=Math.Max(1,weight-1);
-        else if (id==FitId) zoomMenu=!zoomMenu;
-        else if (id==AutoId) Fit();
-        else if (id>=ZoomId && id<ZoomId+16)
-            ChangeZoom((id-ZoomId+1)*.25f,new Point(stage.X+stage.Width/2,stage.Y+stage.Height/2));
-        else if (id==FolderId) { selectFolder(this); }
-        else if (id==FillId) mirror=!mirror;
-        else if (id==ShapeId) roundLens=!roundLens;
-        else if (id==PowerId) lensPower=lensPower==6?2:lensPower+1;
-        else if (id==UndoId || id==RedoId)
+        if(id>=0 && id<labels.Length)
         {
-            var old=doc.View;
-            if (id==UndoId) doc.Undo(); else doc.Redo();
-            if (doc.View!=old) Fit();
+            selected=(Instrument)id;
+            SelectObject(-1);
         }
-        else if (id==SaveId || id==CopyId) Submit(id==SaveId);
-        if(style)UpdateText();
+        else if(id>=ColorId && id<ColorId+palette.Length)colorIndex=id-ColorId;
+        else if(id==ThickId)weight=Math.Min(12,weight+1);
+        else if(id==ThinId)weight=Math.Max(1,weight-1);
+        else if(id==BoldId)bold=!bold;
+        else if(id==EditId)BeginEdit();
+        else if(id==RemoveId && active>=0){doc.Delete(active);SelectObject(-1);}
+        else if(id==FitId)zoomMenu=!zoomMenu;
+        else if(id==AutoId){outputPercent=100;zoomMenu=false;}
+        else if(id>=ZoomId && id<ZoomId+16)
+        {
+            int value=(id-ZoomId+1)*25;
+            if(!doc.OutputSize(value).IsEmpty)outputPercent=value;
+            zoomMenu=false;
+        }
+        else if(id==FolderId && selectFolder!=null)selectFolder(this);
+        else if(id==FillId)fillEdges=!fillEdges;
+        else if(id==ShapeId)roundLens=!roundLens;
+        else if(id==PowerId)lensPower=lensPower==6?2:lensPower+1;
+        else if(id==UndoId || id==RedoId)
+        {
+            SelectObject(-1);
+            var old=doc.View;
+            if(id==UndoId)doc.Undo();else doc.Redo();
+            if(doc.View!=old)Fit();
+            CheckOutput();
+        }
+        else if(id==SaveId || id==CopyId)Submit(id==SaveId);
+        if(style)
+        {
+            if(input!=null)UpdateText();
+            else Restyle();
+        }
         Invalidate();
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (submitting) return;
         if (e.Button==MouseButtons.Right) { CancelEdit(); return; }
-        if (e.Button==MouseButtons.Middle && stage.Contains(e.Location) && pending==null)
+        if (e.Button==MouseButtons.Middle && !dragging && grip==0 && stage.Contains(e.Location) && pending==null)
         {
             anchor=e.Location; panStart=pan; panning=true; Capture=true; return;
         }
-        if (e.Button!=MouseButtons.Left || panning) return;
+        if (e.Button!=MouseButtons.Left || panning || dragging || grip!=0 || pending!=null && input==null) return;
         int id=Hit(e.Location);
         if (zoomMenu && id<0) { zoomMenu=false; Invalidate(); return; }
         if (id>=HandleId)
         {
             if(input!=null) FinishText(true);
+            SelectObject(-1);
             grip=id-HandleId;
             extension=doc.View;
             anchor=e.Location;
@@ -626,9 +839,40 @@ internal sealed class ShotEditor : Form
         if (!picture.Contains(e.Location) || !stage.Contains(e.Location)) return;
         var pt=ToImage(e.Location);
         pt.X=Math.Min(doc.View.Right-1,pt.X); pt.Y=Math.Min(doc.View.Bottom-1,pt.Y);
-        pending=new Mark { Kind=selected,A=pt,B=pt,Weight=weight,Color=palette[colorIndex],Number=doc.NextNumber,RoundLens=roundLens,Power=lensPower };
-        if (selected==Instrument.Text) EnterText(e.Location);
-        else Capture=true;
+        if(selected==Instrument.Pointer || selected==Instrument.Text)
+        {
+            int tolerance=Math.Max(2,(int)Math.Ceiling(4*scale*doc.View.Width/picture.Width));
+            bool shift=(ModifierKeys&Keys.Shift)!=0;
+            bool sample=shift && active>=0 && doc.At(active).Kind==Instrument.Lens &&
+                doc.At(active).Source(doc.View).Contains(pt);
+            int found=sample?active:doc.Pick(pt,tolerance,(ModifierKeys&Keys.Alt)!=0?active:-1);
+            if(selected==Instrument.Pointer || found>=0 && doc.At(found).Kind==Instrument.Text)
+            {
+                SelectObject(found);
+                if(found>=0)
+                {
+                    bool edit=doc.At(active).Kind==Instrument.Text && (selected==Instrument.Text || e.Clicks>1);
+                    selected=Instrument.Pointer;
+                    if(edit)BeginEdit();
+                    else
+                    {
+                        anchor=pt;dragging=true;
+                        movingSample=shift && doc.At(found).Kind==Instrument.Lens;
+                        Capture=true;
+                    }
+                }
+                Invalidate();return;
+            }
+        }
+        SelectObject(-1);
+        pending=new Mark{Kind=selected,A=pt,B=pt,Weight=weight,Color=palette[colorIndex],
+            Number=doc.NextNumber,RoundLens=roundLens,Power=lensPower,Bold=bold};
+        if(selected==Instrument.Text)EnterText(e.Location);
+        else
+        {
+            if(selected==Instrument.Lens){anchor=pt;pending.SetLens(pt,pt,doc.View);}
+            Capture=true;
+        }
         Invalidate();
     }
     void UpdateExtent(Point point)
@@ -641,16 +885,11 @@ internal sealed class ShotEditor : Form
             area.Right+((grip&RightGrip)!=0?Math.Max(0,dx):0),
             area.Bottom+((grip&BottomGrip)!=0?Math.Max(0,dy):0));
     }
-    Point Tip(Point cursor)
+    void UpdateDrawing(Point cursor)
     {
         Point target=ToImage(cursor);
-        if (pending.Kind!=Instrument.Lens) return target;
-        var a=pending.A;
-        int dx=target.X-a.X,dy=target.Y-a.Y;
-        var view=doc.View;
-        int side=Math.Min(Math.Max(Math.Abs(dx),Math.Abs(dy)),
-            Math.Min(dx<0?a.X-view.Left:view.Right-a.X,dy<0?a.Y-view.Top:view.Bottom-a.Y));
-        return new Point(a.X+(dx<0?-side:side),a.Y+(dy<0?-side:side));
+        if(pending.Kind==Instrument.Lens)pending.SetLens(anchor,target,doc.View);
+        else pending.MoveTo(target);
     }
     static Cursor ResizeCursor(int mask)
     {
@@ -674,18 +913,27 @@ internal sealed class ShotEditor : Form
             pan=new Point(panStart.X+e.X-anchor.X,panStart.Y+e.Y-anchor.Y);
             LayoutImage(); Invalidate(stage); return;
         }
+        if(dragging){MoveObject(ToImage(e.Location));return;}
         if (pending!=null && input==null)
         {
-            pending.MoveTo(Tip(e.Location)); Invalidate(stage); return;
+            UpdateDrawing(e.Location); Invalidate(stage); return;
         }
         int next=Hit(e.Location);
         if (next!=hover) { hover=next; Invalidate(); }
-        Cursor=next>=HandleId?ResizeCursor(next-HandleId):next>=0?Cursors.Hand:picture.Contains(e.Location)&&stage.Contains(e.Location)?
-            selected==Instrument.Text?Cursors.IBeam:Cursors.Cross:Cursors.Default;
+        if(next>=HandleId)Cursor=ResizeCursor(next-HandleId);
+        else if(next>=0)Cursor=Cursors.Hand;
+        else if(!picture.Contains(e.Location) || !stage.Contains(e.Location))Cursor=Cursors.Default;
+        else if(selected==Instrument.Pointer)Cursor=doc.Pick(ToImage(e.Location),3)>=0?Cursors.SizeAll:Cursors.Default;
+        else Cursor=selected==Instrument.Text?Cursors.IBeam:Cursors.Cross;
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         if(selectionAnchor>=0 && e.Button==MouseButtons.Left){selectionAnchor=-1;Capture=false;return;}
+        if(dragging && e.Button==MouseButtons.Left)
+        {
+            MoveObject(ToImage(e.Location));
+            EndMove(true);Capture=false;return;
+        }
         if (grip!=0 && e.Button==MouseButtons.Left)
         {
             UpdateExtent(e.Location);
@@ -694,8 +942,8 @@ internal sealed class ShotEditor : Form
             if(extension!=doc.View)
             {
                 doc.Commit(new Mark { Kind=Instrument.Extend, A=extension.Location,
-                    B=new Point(extension.Right,extension.Bottom),Mirror=mirror });
-                Fit();
+                    B=new Point(extension.Right,extension.Bottom),ContinueEdges=fillEdges });
+                CheckOutput();Fit();
             }
             Invalidate();
             return;
@@ -703,23 +951,29 @@ internal sealed class ShotEditor : Form
         if (moving) { moving=false; Capture=false; return; }
         if (panning && e.Button==MouseButtons.Middle) { panning=false; Capture=false; return; }
         if (pending==null || input!=null || e.Button!=MouseButtons.Left) return;
-        pending.MoveTo(Tip(e.Location));
+        UpdateDrawing(e.Location);
         Mark mark=pending; pending=null; Capture=false;
         if (mark.Kind==Instrument.Number && !doc.View.Contains(mark.B)) { Invalidate(); return; }
         if (mark.Kind==Instrument.Number) mark.A=mark.B;
         doc.Commit(mark);
-        if (mark.Kind==Instrument.Crop) Fit();
+        if(mark.Kind==Instrument.Crop){CheckOutput();Fit();}
+        else if(mark.Kind==Instrument.Lens && mark.Valid)
+        {
+            selected=Instrument.Pointer;
+            SelectObject(doc.Count-1);
+        }
         Invalidate();
     }
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
-        if (!Capture) { moving=false; grip=0; selectionAnchor=-1; }
+        if(!Capture && dragging)EndMove(false);
+        if(!Capture){moving=false;grip=0;selectionAnchor=-1;}
         if (!Capture && input==null) { panning=false; pending=null; Invalidate(); }
         base.OnMouseCaptureChanged(e);
     }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
-        if (submitting || pending!=null || grip!=0 || panning || zoomMenu || !stage.Contains(e.Location) || e.Delta==0) return;
+        if (submitting || pending!=null || dragging || grip!=0 || panning || zoomMenu || !stage.Contains(e.Location) || e.Delta==0) return;
         float actual=(float)picture.Width/doc.View.Width;
         // A wide desktop can fit at less than 25%. A wheel-down event must
         // never enlarge it just because the first menu preset is 25%.
@@ -733,36 +987,56 @@ internal sealed class ShotEditor : Form
     }
     void CancelEdit()
     {
-        zoomMenu=false; grip=0;
-        if (input!=null) FinishText(false);
-        else { pending=null; panning=false; Capture=false; Invalidate(); }
-    }
-    protected override bool ProcessCmdKey(ref Message msg, Keys key)
-    {
-        if(submitting) return true;
-        if (key==Keys.Escape)
+        zoomMenu=false;grip=0;
+        if(input!=null)FinishText(false);
+        else
         {
-            if (pending!=null || panning || grip!=0 || zoomMenu) CancelEdit(); else Close();
+            if(dragging)EndMove(false);
+            else if(pending==null && !panning)SelectObject(-1);
+            pending=null;panning=false;Capture=false;Invalidate();
+        }
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys key)
+    {
+        if(submitting)return true;
+        if(key==Keys.Escape)
+        {
+            if(zoomMenu){zoomMenu=false;Invalidate();}
+            else if(pending!=null || dragging || panning || active>=0 || grip!=0)CancelEdit();
+            else Close();
             return true;
         }
-        if (input!=null)
+        if(input!=null)
         {
-            if (key==Keys.Enter) { FinishText(true); return true; }
-            if (key==(Keys.Shift|Keys.Enter)) { input.SelectedText=Environment.NewLine; return true; }
-            if (key!=(Keys.Control|Keys.S) && !(key==(Keys.Control|Keys.C) && input.SelectionLength==0))
+            if(key==Keys.Enter){FinishText(true);return true;}
+            if(key==(Keys.Shift|Keys.Enter)){input.SelectedText=Environment.NewLine;return true;}
+            if(key==(Keys.Control|Keys.B)){ActionFor(BoldId);return true;}
+            if(key!=(Keys.Control|Keys.S) && !(key==(Keys.Control|Keys.C) && input.SelectionLength==0))
                 return base.ProcessCmdKey(ref msg,key);
         }
-        else if (pending!=null || panning || grip!=0) return true;
+        else if(pending!=null || dragging || panning || grip!=0)return true;
         zoomMenu=false;
-        if (key==(Keys.Control|Keys.Z)) ActionFor(UndoId);
-        else if (key==(Keys.Control|Keys.Y) || key==(Keys.Control|Keys.Shift|Keys.Z)) ActionFor(RedoId);
-        else if (key==(Keys.Control|Keys.C)) ActionFor(CopyId);
-        else if (key==(Keys.Control|Keys.S) || key==Keys.Enter) ActionFor(SaveId);
-        else if (key>=Keys.D1 && key<=Keys.D9) ActionFor((int)key-(int)Keys.D1);
-        else if (key==Keys.D0) Fit();
-        else if (key==(Keys.Control|Keys.Oemcomma) && selectFolder!=null) ActionFor(FolderId);
-        else if (key==Keys.L && selected==Instrument.Lens) ActionFor(ShapeId);
-        else if (key==Keys.X && selected==Instrument.Lens) ActionFor(PowerId);
+        Keys direction=key&~Keys.Shift;
+        if(key==(Keys.Control|Keys.Z))ActionFor(UndoId);
+        else if(key==(Keys.Control|Keys.Y) || key==(Keys.Control|Keys.Shift|Keys.Z))ActionFor(RedoId);
+        else if(key==(Keys.Control|Keys.C))ActionFor(CopyId);
+        else if(key==(Keys.Control|Keys.S) || key==Keys.Enter)ActionFor(SaveId);
+        else if(key>=Keys.D1 && key<=Keys.D9)ActionFor((int)key-(int)Keys.D1);
+        else if(key==Keys.V)ActionFor((int)Instrument.Pointer);
+        else if(key==Keys.D0)Fit();
+        else if(key==(Keys.Control|Keys.Oemcomma) && selectFolder!=null)ActionFor(FolderId);
+        else if(key==Keys.L && ActiveKind()==Instrument.Lens)ActionFor(ShapeId);
+        else if(key==Keys.X && ActiveKind()==Instrument.Lens)ActionFor(PowerId);
+        else if(key==(Keys.Control|Keys.B) && ActiveKind()==Instrument.Text)ActionFor(BoldId);
+        else if(key==Keys.F2 && active>=0 && ActiveKind()==Instrument.Text)ActionFor(EditId);
+        else if((key==Keys.Delete || key==Keys.Back) && active>=0)ActionFor(RemoveId);
+        else if(active>=0 && (direction==Keys.Left || direction==Keys.Right ||
+                             direction==Keys.Up || direction==Keys.Down))
+        {
+            int amount=(key&Keys.Shift)!=0?10:1;
+            Nudge(direction==Keys.Left?-amount:direction==Keys.Right?amount:0,
+                  direction==Keys.Up?-amount:direction==Keys.Down?amount:0);
+        }
         else return base.ProcessCmdKey(ref msg,key);
         return true;
     }

@@ -6,7 +6,6 @@ There is no Python runtime in the shipped app. ONNX uses only Conv and Relu.
 """
 import argparse
 import hashlib
-import io
 import random
 import time
 from pathlib import Path
@@ -23,7 +22,7 @@ import importlib.util
 TRAIN = ('camera.png', 'brick.png', 'grass.png', 'chelsea.png', 'gravel.png',
          'coffee.png', 'text.png', 'cell.png', 'rocket.jpg', 'horse.png')
 TEST = ('astronaut.png', 'hubble_deep_field.jpg')
-MODES = {'x2': 4, 'x15': 3, 'noise': 2, 'detail': 2, 'deblock': 2, 'motion': 2, 'night': 2}
+MODES = {'detail': 2, 'motion': 2}
 DATA = Path(importlib.util.find_spec("skimage").origin).parent / 'data'
 
 
@@ -37,15 +36,6 @@ def images(names):
 
 def sizes(image, width):
     return F.interpolate(image, (width, width), mode="bicubic", align_corners=False, antialias=True).clamp(0, 1)
-
-
-def jpeg(x, quality):
-    s = x.shape
-    im = Image.fromarray((x.view(-1, s[-1]).numpy() * 255).round().astype('uint8'))
-    f = io.BytesIO()
-    im.save(f, format='JPEG', quality=quality)
-    f.seek(0)
-    return torch.tensor(np.array(Image.open(f)), dtype=torch.float32).view(*s) / 255
 
 
 def sample(mode, pool, count, block, train):
@@ -68,20 +58,10 @@ def sample(mode, pool, count, block, train):
         if random.randrange(3) == 1:
             hr = 1 - hr
         hr = ((hr - .5) * (.5 + torch.rand(count, 1, 1, 1)) + .35 + torch.rand(count, 1, 1, 1)*.3).clamp(0, 1)
-    if k > 2:
-        low = sizes(hr, block * 2)
-        if train and random.random() < .28:
-            low = jpeg(low, random.randint(70, 96))
-    elif mode == 'noise':
-        # Mixed read and shot noise. Retain a fraction of clean training frames.
-        noise = torch.rand(count, 1, 1, 1) * .10 if train else .045
-        low = hr + torch.randn_like(hr) * noise * (.6 + .8 * hr)
-    elif mode == 'detail':
+    if mode == 'detail':
         low = F.avg_pool2d(F.pad(hr, (1, 1, 1, 1), mode='reflect'), 3, stride=1)
         low = low.lerp(hr, random.uniform(.1, .7) if train else .28)
-    elif mode == 'deblock':
-        low = jpeg(hr, random.randint(16, 85) if train else 29)
-    elif mode == 'motion':
+    else:
         length = random.choice((3, 5, 7)) if train else 5
         kernel = torch.zeros(1, 1, length, length)
         direction = random.randrange(4) if train else 0
@@ -95,14 +75,10 @@ def sample(mode, pool, count, block, train):
                 kernel = kernel.flip(-1)
         low = F.conv2d(F.pad(hr, (length//2,)*4, mode='reflect'), kernel/length)
         low = low.lerp(hr, random.uniform(0, .35) if train else .1)
-    else:
-        gamma = 1.65 + torch.rand(count, 1, 1, 1) * .8 if train else 2.0
-        low = hr.pow(gamma) * (random.uniform(.63, .93) if train else .76)
-        low = low + torch.randn_like(low) * .007
-    if mode not in ('noise', 'night') and train:
+    if train:
         low = low + torch.randn_like(low) * random.uniform(0, .006)
     low = low.clamp(0, 1)
-    base = low if k == 2 else F.interpolate(low, size=(side, side), mode='bilinear', align_corners=False)
+    base = low
     return F.pixel_unshuffle(low * 2 - 1, 2).contiguous(), base, hr
 
 
@@ -140,7 +116,7 @@ def export(net, k, file):
 
 
 def run(mode, out, steps):
-    seed = 12091 + list(MODES).index(mode)
+    seed = {'detail': 12094, 'motion': 12096}[mode]
     torch.manual_seed(seed)
     random.seed(seed)
     torch.set_num_threads(2)

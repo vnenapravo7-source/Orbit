@@ -103,6 +103,7 @@ public sealed partial class VideoInput : IDisposable
     {
         public int Index;
         public long Interval, Score;
+        public bool NativeRate,Compressed;
     }
     // VIDEO_STREAM_CONFIG_CAPS intervals are 100 ns units. The media type frequently
     // describes the slow preview rate even when the pin also advertises 30/60.
@@ -168,12 +169,17 @@ public sealed partial class VideoInput : IDisposable
                     {
                         long score=ModeScore(w,h,interval,target,requestedHeight,qualityFirst);
                         if (score!=Int64.MinValue)
-                            modes.Add(new Mode{Index=i, Interval=interval, Score=score});
+                            modes.Add(new Mode{Index=i,Interval=interval,Score=score,NativeRate=interval==usual,
+                                Compressed=(long)w*h*10000000/interval>=50000000 &&
+                                    m.subtype==new Guid("47504A4D-0000-0010-8000-00AA00389B71")});
                     }
                 }
                 finally { FreeMedia(ptr,m); }
             }
-            foreach (var mode in modes.OrderByDescending(option=>option.Score))
+            // Prefer a supported MJPG profile over equivalent raw UVC modes
+            // that can silently stall on a shared/low-bandwidth USB bus.
+            foreach (var mode in modes.OrderByDescending(option=>option.Score)
+                .ThenByDescending(option=>option.Compressed).ThenByDescending(option=>option.NativeRate))
             {
                 IntPtr ptr;
                 if (cfg.GetStreamCaps(mode.Index,out ptr,caps)!=0 || ptr==IntPtr.Zero) continue;
@@ -380,7 +386,7 @@ public sealed partial class VideoInput : IDisposable
         }
         return number+" · "+(String.IsNullOrWhiteSpace(title)?"Камера":title.Trim());
     }
-    static object Enumerate(List<string> names,int index,List<string> ids,string expected)
+    static object Enumerate(List<string> names,int index,List<string> ids,string expected,bool readPath=false)
     {
         object system = Make("62BE5D10-60EB-11D0-BD3B-00A0C911CE86");
         IEnumMoniker list = null;
@@ -402,6 +408,23 @@ public sealed partial class VideoInput : IDisposable
                     {
                         if(expected!=null && Key(m[0])!=expected)
                             throw new InvalidOperationException("Список камер изменился. Нажмите «Обновить».");
+                        if(readPath)
+                        {
+                            Guid bag=typeof(Bag).GUID;
+                            object store=null;
+                            try
+                            {
+                                m[0].BindToStorage(null,null,ref bag,out store);
+                                object value;
+                                ((Bag)store).Read("DevicePath",out value,IntPtr.Zero);
+                                if(!String.IsNullOrWhiteSpace(value as string))return value;
+                            }
+                            catch(COMException error){System.Diagnostics.Trace.WriteLine(error.Message);}
+                            finally { Release(store); }
+                            string link;
+                            m[0].GetDisplayName(null,null,out link);
+                            return link;
+                        }
                         Guid filter = new Guid("56A86895-0AD4-11CE-B03A-0020AF0BA770");
                         m[0].BindToObject(null, null, ref filter, out result);
                         return result;
@@ -447,6 +470,17 @@ public sealed partial class VideoInput : IDisposable
     volatile bool closing;
     Action ready;
     string frameError;
+    volatile int sampleTime;
+    volatile bool hasSample;
+    internal bool StreamStalled
+    {
+        get
+        {
+            int age=unchecked(Environment.TickCount-sampleTime);
+            return age>(hasSample?4500:8000);
+        }
+    }
+    internal const string NoFrames="Камера перестала передавать кадры.";
     public double NegotiatedRate {get; private set;}
     int width, height, stride, count;
     bool flip, running;
@@ -532,6 +566,7 @@ public sealed partial class VideoInput : IDisposable
             // capture with the UI thread. Copy only once while BufferCB owns the memory.
             grab.Buffer(0);
             grab.Callback(signal,1);
+            hasSample=false;sampleTime=Environment.TickCount;
             ((Playback)graph).Run();
             running = true;
         }
@@ -554,6 +589,7 @@ public sealed partial class VideoInput : IDisposable
                 else
                 {
                     Marshal.Copy(data,pending,0,count);
+                    sampleTime=Environment.TickCount;hasSample=true;
                     available=true;
                 }
             }
@@ -665,7 +701,11 @@ public sealed partial class VideoInput : IDisposable
         if (signal!=null) signal.Ready=null;
         try
         {
-            if (running) ((Playback)graph).Stop();
+            if(running)
+            {
+                try { ((Playback)graph).Stop(); }
+                finally { ((Grab)grabber).Callback(null,1); }
+            }
         }
         finally
         {

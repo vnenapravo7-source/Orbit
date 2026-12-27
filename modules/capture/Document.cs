@@ -5,9 +5,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-// Marks use current bitmap coordinates. A crop narrows View. Extending a view
-// creates a new coordinate space from its visible pixels only.
-internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text, Brush, Rectangle, Lens, Extend }
+// The first nine identifiers are also the original tool shortcuts 1..9.
+internal enum Instrument { Arrow, Number, Highlight, Crop, Blur, Text, Brush, Rectangle, Lens, Pointer, Extend }
 
 internal sealed class Mark
 {
@@ -15,10 +14,132 @@ internal sealed class Mark
     internal Point A, B;
     internal Color Color;
     internal int Weight, Number;
-    internal bool RoundLens = true, Mirror;
+    internal bool RoundLens = true;
     internal int Power = 2;
     internal string Caption;
-    readonly List<Point> stroke = new List<Point>();
+    internal bool Bold, ContinueEdges;
+    internal Rectangle Sample;
+    Rectangle? clip;
+    List<Point> stroke = new List<Point>();
+    internal Mark Copy()
+    {
+        var copy=(Mark)MemberwiseClone();
+        // Keep old snapshots independent of translated brush strokes.
+        if (Kind==Instrument.Brush) copy.stroke=new List<Point>(stroke);
+        return copy;
+    }
+    int Radius { get { return 11+Weight*2+Math.Max(0,Number.ToString().Length-2)*5; } }
+    internal Rectangle Limit(Rectangle view)
+    {
+        return clip.HasValue?Rectangle.Intersect(clip.Value,view):view;
+    }
+    internal Rectangle Bounds(Graphics g)
+    {
+        if (Kind==Instrument.Text)
+        {
+            using (var f=LabelFont())
+            using (var fmt=TextStyle())
+                return new Rectangle(A,Size.Ceiling(g.MeasureString(Caption??"",f,PointF.Empty,fmt)));
+        }
+        if (Kind==Instrument.Number)
+            return new Rectangle(A.X-Radius,A.Y-Radius,2*Radius,2*Radius);
+        var result=Box;
+        if (Kind==Instrument.Brush)
+        {
+            int left=A.X,top=A.Y,right=A.X,bottom=A.Y;
+            foreach (var p in stroke)
+            {
+                left=Math.Min(left,p.X);top=Math.Min(top,p.Y);
+                right=Math.Max(right,p.X);bottom=Math.Max(bottom,p.Y);
+            }
+            result=Rectangle.FromLTRB(left,top,right,bottom);
+        }
+        if (Kind==Instrument.Arrow || Kind==Instrument.Brush)
+            result=Rectangle.Inflate(result,Math.Max(1,Weight/2),Math.Max(1,Weight/2));
+        return result;
+    }
+    static bool Near(Point p,Point a,Point b,int margin)
+    {
+        double x=b.X-a.X,y=b.Y-a.Y,n=x*x+y*y;
+        double t=n==0?0:Math.Max(0,Math.Min(1,((p.X-a.X)*x+(p.Y-a.Y)*y)/n));
+        double dx=p.X-a.X-x*t,dy=p.Y-a.Y-y*t;
+        return dx*dx+dy*dy<=(double)margin*margin;
+    }
+    internal bool Hit(Graphics g,Point point,int margin,Rectangle view)
+    {
+        if (!Limit(view).Contains(point)) return false;
+        int pad=margin+Weight/2;
+        if (Kind==Instrument.Arrow)
+            return Near(point,A,B,pad) || Near(point,B,B,margin+Weight*2);
+        if (Kind==Instrument.Brush)
+        {
+            Point previous=A;
+            foreach(var next in stroke)
+            {
+                if(Near(point,previous,next,pad))return true;
+                previous=next;
+            }
+            return Near(point,previous,previous,pad);
+        }
+        var bounds=Bounds(g);
+        if (!Rectangle.Inflate(bounds,margin,margin).Contains(point)) return false;
+        if (Kind==Instrument.Number || Kind==Instrument.Lens && RoundLens)
+        {
+            var center=new Point(bounds.X+bounds.Width/2,bounds.Y+bounds.Height/2);
+            return Near(point,center,center,margin+Math.Min(bounds.Width,bounds.Height)/2);
+        }
+        return Kind!=Instrument.Rectangle || !Rectangle.Inflate(bounds,-Weight-margin,-Weight-margin).Contains(point);
+    }
+    static int Keep(int distance,int low,int high)
+    {
+        // Preserve the starting position of a partly cropped object.
+        return Math.Max(Math.Min(0,low),Math.Min(Math.Max(0,high),distance));
+    }
+    Mark Translate(int dx,int dy,bool withSource)
+    {
+        var copy=Copy();
+        copy.A.Offset(dx,dy);copy.B.Offset(dx,dy);
+        for(int i=0;i<copy.stroke.Count;i++)
+        {
+            var p=copy.stroke[i];p.Offset(dx,dy);copy.stroke[i]=p;
+        }
+        if(withSource && !copy.Sample.IsEmpty)copy.Sample.Offset(dx,dy);
+        if(clip.HasValue)
+        {
+            var r=clip.Value;r.Offset(dx,dy);copy.clip=r;
+        }
+        return copy;
+    }
+    internal Mark Rebase(Rectangle previous,int dx,int dy)
+    {
+        var next=Translate(dx,dy,true);
+        var slice=Limit(previous);slice.Offset(dx,dy);
+        next.clip=slice;
+        return next;
+    }
+    internal Mark Moved(Graphics g,Rectangle view,int dx,int dy,bool sourceOnly)
+    {
+        var box=sourceOnly?Source(view):Rectangle.Intersect(Bounds(g),Limit(view));
+        if (box.Width<1 || box.Height<1) return this;
+        dx=Keep(dx,view.Left-box.Left,view.Right-box.Right);
+        dy=Keep(dy,view.Top-box.Top,view.Bottom-box.Bottom);
+        if(dx==0 && dy==0) return this;
+        if(sourceOnly)
+        {
+            var next=Copy();
+            box.Offset(dx,dy);next.Sample=box;
+            return next;
+        }
+        var moved=Translate(dx,dy,false);
+        if(Kind==Instrument.Lens && moved.Sample.IsEmpty)moved.Sample=Source(view);
+        return moved;
+    }
+    internal static StringFormat TextStyle()
+    {
+        var fmt=new StringFormat(StringFormat.GenericTypographic);
+        fmt.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces|StringFormatFlags.NoWrap;
+        return fmt;
+    }
     internal void MoveTo(Point point)
     {
         B = point;
@@ -45,7 +166,7 @@ internal sealed class Mark
     internal static int LabelPixels(int weight) {return 13+3*weight;}
     internal Font LabelFont()
     {
-        return new Font("Segoe UI", LabelPixels(Weight), FontStyle.Bold, GraphicsUnit.Pixel);
+        return new Font("Segoe UI", LabelPixels(Weight), Bold?FontStyle.Bold:FontStyle.Regular, GraphicsUnit.Pixel);
     }
     internal void Draw(Graphics g)
     {
@@ -84,7 +205,7 @@ internal sealed class Mark
             else if (Kind == Instrument.Number)
             {
                 string s = Number.ToString();
-                int r = 11 + Weight * 2 + Math.Max(0,s.Length - 2) * 5;
+                int r=Radius;
                 var circle = new Rectangle(A.X - r, A.Y - r, 2*r, 2*r);
                 using (var border = new Pen(Color.White, 2))
                 using (var f = new Font("Segoe UI", 12 + Weight, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -98,7 +219,7 @@ internal sealed class Mark
             else if (Kind == Instrument.Text)
             {
                 using (var f = LabelFont())
-                using (var fmt = new StringFormat(StringFormat.GenericTypographic))
+                using (var fmt = TextStyle())
                 {
                     g.DrawString(Caption, f, ink, A.X,A.Y,fmt);
                 }
@@ -106,183 +227,444 @@ internal sealed class Mark
         }
     }
 
-    // The sample lies wholly inside the destination. Never magnify pixels hidden
-    // by a crop, even when the lens touches a cropped edge.
-    internal void DrawLens(Graphics g, Bitmap image, Rectangle view)
+    // The selection specifies the exact pixels to enlarge. Sample stays in
+    // image coordinates when the user moves the lens out of the way.
+    internal Rectangle Source(Rectangle view)
     {
-        var target = Rectangle.Intersect(Box,view);
-        int side = Math.Min(target.Width,target.Height);
-        if (side < 6) return;
-        var area = new Rectangle(target.X+(target.Width-side)/2,
-            target.Y+(target.Height-side)/2, side, side);
-        int sample = Math.Max(1,side/Math.Max(2,Math.Min(6,Power)));
-        int inset = (side-sample)/2;
-        var source = new Rectangle(area.X+inset,area.Y+inset,sample,sample);
-        var state = g.Save();
+        if(!Sample.IsEmpty)return Rectangle.Intersect(Sample,view);
+        var box=Box;
+        int n=Math.Max(1,Math.Min(box.Width,box.Height)/Math.Max(2,Math.Min(6,Power)));
+        return Rectangle.Intersect(new Rectangle(box.X+(box.Width-n)/2,box.Y+(box.Height-n)/2,n,n),view);
+    }
+    static Rectangle Centred(Point at,int width,Rectangle view)
+    {
+        int side=Math.Min(width,Math.Min(view.Width,view.Height));
+        int left=Math.Max(view.X,Math.Min(view.Right-side,at.X-side/2));
+        int top=Math.Max(view.Y,Math.Min(view.Bottom-side,at.Y-side/2));
+        return new Rectangle(left,top,side,side);
+    }
+    internal void SetLens(Point first,Point end,Rectangle view)
+    {
+        int w=Math.Abs(end.X-first.X),h=Math.Abs(end.Y-first.Y);
+        int desired=Math.Min(w,h);
+        if(desired<3)
+            desired=Math.Max(w,h)<4?Math.Max(3,Math.Min(54,Math.Min(view.Width,view.Height)/4)):Math.Max(w,h);
+        var middle=new Point((first.X+end.X)/2,(first.Y+end.Y)/2);
+        Sample=Centred(middle,desired,view);
+        ResizeLens(view,middle);
+    }
+    internal void ResizeLens(Rectangle view,Point center)
+    {
+        var source=Source(view);
+        int side=Math.Min(source.Width,source.Height)*Math.Max(2,Math.Min(6,Power));
+        var target=Centred(center,side,view);
+        A=target.Location;
+        B=new Point(target.Right,target.Bottom);
+    }
+    internal void DrawLens(Graphics g,Bitmap pixels,Rectangle view,Point origin)
+    {
+        var area=Box;
+        var source=Source(view);
+        if(!Valid || source.Width<1 || source.Height<1)return;
+        source.Offset(-origin.X,-origin.Y);
+        var state=g.Save();
         try
         {
-            using (var shape=new GraphicsPath())
-            using (var rim=new Pen(Color, Math.Max(1, Math.Min(side/4,Weight))))
+            using(var shape=new GraphicsPath())
+            using(var rim=new Pen(Color,Math.Max(1,Math.Min(area.Width/4,Weight))))
             {
-                if (RoundLens) shape.AddEllipse(area); else shape.AddRectangle(area);
-                g.SetClip(shape, CombineMode.Intersect);
+                if(RoundLens)shape.AddEllipse(area);else shape.AddRectangle(area);
+                g.SetClip(shape,CombineMode.Intersect);
                 g.InterpolationMode=InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode=PixelOffsetMode.Half;
-                g.DrawImage(image,area,source,GraphicsUnit.Pixel);
+                g.DrawImage(pixels,area,source,GraphicsUnit.Pixel);
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 rim.Alignment=PenAlignment.Inset;
                 g.DrawPath(rim,shape);
             }
         }
-        finally { g.Restore(state); }
+        finally {g.Restore(state);}
     }
 }
 
 internal sealed class ShotDocument : IDisposable
 {
+    // Geometry is recorded separately from editable objects. History owns
+    // immutable commands, not a full-size image for every drag or keystroke.
+    sealed class Change
+    {
+        internal int Index;
+        internal Mark Before,After,Geometry;
+    }
     readonly Bitmap original;
-    readonly List<Mark> edits = new List<Mark>();
+    Bitmap expanded;
+    readonly List<Mark> objects=new List<Mark>();
+    readonly List<Change> history=new List<Change>();
     int position;
-    internal Bitmap Canvas { get; private set; }
-    internal Rectangle View { get; private set; }
-    internal int NextNumber { get; private set; }
-    internal bool CanUndo { get { return position > 0; } }
-    internal bool CanRedo { get { return position < edits.Count; } }
+    internal Bitmap Canvas {get;private set;}
+    internal Rectangle View {get;private set;}
+    internal int NextNumber {get;private set;}
+    internal bool CanUndo {get{return position>0;}}
+    internal bool CanRedo {get{return position<history.Count;}}
+    internal int Count {get{return objects.Count;}}
+    internal Mark At(int index){return objects[index];}
+    Bitmap Background {get{return expanded??original;}}
 
-    // The caller owns the source. Keep a single composite, not a 4K bitmap per edit.
     internal ShotDocument(Bitmap source)
     {
-        original = source;
-        Canvas = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
-        Rebuild();
+        original=source;
+        View=new Rectangle(Point.Empty,source.Size);
+        Render();
+    }
+    internal int Pick(Point point,int tolerance,int below=-1)
+    {
+        if(!View.Contains(point) || objects.Count==0)return -1;
+        using(var g=Graphics.FromImage(Canvas))
+        {
+            int start=below<0?objects.Count-1:below-1;
+            for(int i=0;i<objects.Count;i++)
+            {
+                int index=(start-i+objects.Count)%objects.Count;
+                if(objects[index].Hit(g,point,tolerance,View))return index;
+            }
+        }
+        return -1;
+    }
+    internal Rectangle Bounds(int index)
+    {
+        var item=objects[index];
+        using(var g=Graphics.FromImage(Canvas))
+            return Rectangle.Intersect(item.Bounds(g),item.Limit(View));
+    }
+    internal Mark Moved(int index,int dx,int dy,bool sourceOnly=false)
+    {
+        var item=objects[index];
+        using(var g=Graphics.FromImage(Canvas))
+            return item.Moved(g,View,dx,dy,sourceOnly && item.Kind==Instrument.Lens);
     }
     internal void Commit(Mark mark)
     {
-        if (!mark.Valid) return;
-        if (mark.Kind == Instrument.Number) mark.Number = NextNumber;
-        if ((mark.Kind == Instrument.Crop || mark.Kind == Instrument.Extend) && mark.Box == View) return;
-        Apply(mark);
-        edits.RemoveRange(position, edits.Count-position);
-        edits.Add(mark);
-        position++;
+        if(!mark.Valid)return;
+        if(mark.Kind==Instrument.Crop || mark.Kind==Instrument.Extend)
+        {
+            if(mark.Box==View)return;
+            Record(new Change{Geometry=mark.Copy()});
+            return;
+        }
+        if(mark.Kind==Instrument.Number)mark.Number=NextNumber;
+        Record(new Change{Index=objects.Count,After=mark.Copy()});
     }
-    void Apply(Mark mark)
+    internal void Replace(int index,Mark value)
     {
-        if (mark.Kind == Instrument.Extend)
+        if(!value.Valid || objects[index]==value || objects[index].Kind!=value.Kind)return;
+        Record(new Change{Index=index,Before=objects[index],After=value.Copy()});
+    }
+    internal void Delete(int index)
+    {
+        Record(new Change{Index=index,Before=objects[index]});
+    }
+    void Record(Change change)
+    {
+        if(change.Geometry!=null)
         {
-            Expand(mark.Box,mark.Mirror);
+            Geometry(change.Geometry);
+            Render();
+        }
+        else Apply(change,false,true);
+        history.RemoveRange(position,history.Count-position);
+        history.Add(change);
+        ++position;
+    }
+    void Apply(Change change,bool reverse,bool paint)
+    {
+        var from=reverse?change.After:change.Before;
+        var to=reverse?change.Before:change.After;
+        if(from==null)objects.Insert(change.Index,to);
+        else if(to==null)objects.RemoveAt(change.Index);
+        else objects[change.Index]=to;
+        if(!paint)return;
+        if(from==null && change.Index==objects.Count-1)Draw(to);
+        else Render();
+    }
+    void Geometry(Mark change)
+    {
+        if(change.Kind==Instrument.Crop)
+        {
+            var next=Rectangle.Intersect(change.Box,View);
+            if(next.Width<2 || next.Height<2)throw new ArgumentOutOfRangeException("box");
+            View=next;
             return;
         }
-        if (mark.Kind == Instrument.Lens)
-        {
-            // Read a clone to avoid GDI+ reading pixels it already overwrote.
-            var box = Rectangle.Intersect(mark.Box,View);
-            if (Math.Min(box.Width,box.Height)<6) return;
-            using (var excerpt=Canvas.Clone(box,PixelFormat.Format32bppArgb))
-            using (var g=Graphics.FromImage(Canvas))
-            {
-                g.TranslateTransform(box.X,box.Y);
-                var lens = new Mark { Kind=Instrument.Lens,A=Point.Empty,
-                    B=new Point(box.Width,box.Height),Power=mark.Power,
-                    Weight=mark.Weight,RoundLens=mark.RoundLens,Color=mark.Color };
-                lens.DrawLens(g,excerpt,new Rectangle(Point.Empty,box.Size));
-            }
-            return;
-        }
-        if (mark.Kind == Instrument.Crop || mark.Kind == Instrument.Blur)
-        {
-            var box = Rectangle.Intersect(mark.Box, View);
-            if (box.Width < 2 || box.Height < 2) throw new ArgumentOutOfRangeException("box");
-            if (mark.Kind == Instrument.Crop) View = box;
-            else Blur(Canvas, box, 4 + 2 * mark.Weight);
-            return;
-        }
-        using (var g = Graphics.FromImage(Canvas))
-        {
-            g.SetClip(View);
-            mark.Draw(g);
-        }
-        if (mark.Kind == Instrument.Number) NextNumber++;
+        var previous=View;
+        var box=change.Box;
+        Expand(box,change.ContinueEdges);
+        for(int i=0;i<objects.Count;i++)objects[i]=objects[i].Rebase(previous,-box.Left,-box.Top);
     }
     void Rebuild()
     {
-        NextNumber = 1;
-        View = new Rectangle(Point.Empty, original.Size);
-        if (Canvas.Size != original.Size)
+        if(expanded!=null){expanded.Dispose();expanded=null;}
+        objects.Clear();
+        View=new Rectangle(Point.Empty,original.Size);
+        for(int i=0;i<position;i++)
         {
-            var replacement=new Bitmap(original.Width,original.Height,PixelFormat.Format32bppArgb);
-            Canvas.Dispose();
+            var change=history[i];
+            if(change.Geometry!=null)Geometry(change.Geometry);
+            else Apply(change,false,false);
+        }
+        Render();
+    }
+    internal void Undo()
+    {
+        if(!CanUndo)return;
+        var change=history[--position];
+        if(change.Geometry!=null)Rebuild();
+        else Apply(change,true,true);
+    }
+    internal void Redo()
+    {
+        if(!CanRedo)return;
+        var change=history[position];
+        if(change.Geometry!=null){Geometry(change.Geometry);Render();}
+        else Apply(change,false,true);
+        ++position;
+    }
+    internal void Render(int hidden=-1)
+    {
+        var background=Background;
+        if(Canvas==null || Canvas.Size!=background.Size)
+        {
+            var replacement=new Bitmap(background.Width,background.Height,PixelFormat.Format32bppArgb);
+            if(Canvas!=null)Canvas.Dispose();
             Canvas=replacement;
         }
-        using (var g = Graphics.FromImage(Canvas))
+        using(var g=Graphics.FromImage(Canvas))
         {
             g.CompositingMode=CompositingMode.SourceCopy;
-            g.DrawImageUnscaled(original, Point.Empty);
+            g.DrawImageUnscaled(background,Point.Empty);
         }
-        for (int i=0; i<position; ++i) Apply(edits[i]);
+        NextNumber=1;
+        for(int i=0;i<objects.Count;i++)if(i!=hidden)Draw(objects[i]);
     }
-    internal void Undo() { if (CanUndo) { position--; Rebuild(); } }
-    internal void Redo() { if (CanRedo) { Apply(edits[position]); position++; } }
-    internal Bitmap Export() { return Canvas.Clone(View, PixelFormat.Format32bppArgb); }
-    public void Dispose() { Canvas.Dispose(); }
+    void Draw(Mark mark)
+    {
+        if(mark.Kind==Instrument.Number)NextNumber=Math.Max(NextNumber,mark.Number+1);
+        var clip=mark.Limit(View);
+        if(clip.Width<1 || clip.Height<1)return;
+        if(mark.Kind==Instrument.Lens)
+        {
+            var sample=mark.Source(View);
+            if(sample.Width<1 || sample.Height<1)return;
+            // Decode from the precise requested source, even if the lens was
+            // moved elsewhere. Never read and write a shared GDI+ image.
+            using(var excerpt=Canvas.Clone(sample,PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(Canvas))
+            {
+                g.SetClip(clip);
+                mark.DrawLens(g,excerpt,View,sample.Location);
+            }
+        }
+        else if(mark.Kind==Instrument.Blur)
+        {
+            var area=Rectangle.Intersect(mark.Box,clip);
+            if(area.Width>0 && area.Height>0)Blur(Canvas,area,4+2*mark.Weight);
+        }
+        else using(var g=Graphics.FromImage(Canvas))
+        {
+            g.SetClip(clip);
+            mark.Draw(g);
+        }
+    }
+    internal Size OutputSize(int percent)
+    {
+        if(percent<25 || percent>400 || percent%25!=0)return Size.Empty;
+        int w=Math.Max(1,(View.Width*percent+50)/100),h=Math.Max(1,(View.Height*percent+50)/100);
+        if(w>32767 || h>32767 || (long)w*h>64000000)return Size.Empty;
+        return new Size(w,h);
+    }
+    internal Bitmap Export(int percent=100)
+    {
+        var size=OutputSize(percent);
+        if(size.IsEmpty)throw new ArgumentOutOfRangeException("percent","Выберите меньший размер. Предел 64 Мп и 32 767 px по стороне.");
+        // Isolate the crop before filtering to prevent sampling hidden pixels.
+        var source=Canvas.Clone(View,PixelFormat.Format32bppArgb);
+        if(source.Size==size)return source;
+        using(source)
+        {
+            var output=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppArgb);
+            try
+            {
+                using(var g=Graphics.FromImage(output))
+                using(var attributes=new ImageAttributes())
+                {
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    g.CompositingMode=CompositingMode.SourceCopy;
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode=PixelOffsetMode.Half;
+                    g.DrawImage(source,new Rectangle(Point.Empty,size),0,0,source.Width,source.Height,GraphicsUnit.Pixel,attributes);
+                }
+                return output;
+            }
+            catch { output.Dispose();throw; }
+        }
+    }
+    public void Dispose()
+    {
+        if(expanded!=null)expanded.Dispose();
+        if(Canvas!=null)Canvas.Dispose();
+    }
 
     internal static bool Fits(Rectangle size)
     {
         return size.Width >= 2 && size.Height >= 2 && size.Width <= 32767 &&
                size.Height <= 32767 && (long)size.Width*size.Height <= 64000000;
     }
-    static int Reflect(int p,int count)
+    // Continue colours, gradients and lines from inside the visible crop.
+    // Infer drift by matching edge features against two parallel interior
+    // scans. A flat edge stays flat. No reversed or mirrored strip is copied.
+    sealed class Edge
     {
-        int cycle = count*2;
-        p=((p%cycle)+cycle)%cycle;
-        return p<count ? p : cycle-1-p;
+        readonly int[] lip,mid,inner;
+        readonly int depth,shift;
+        static int Value(int c,int bit){return c>>bit&255;}
+        static int Distance(int a,int b)
+        {
+            return Math.Abs(Value(a,16)-Value(b,16))+Math.Abs(Value(a,8)-Value(b,8))+
+                Math.Abs(Value(a,0)-Value(b,0))+Math.Abs(Value(a,24)-Value(b,24));
+        }
+        int Clamp(int x){return Math.Max(0,Math.Min(lip.Length-1,x));}
+        static int Pixel(BitmapData data,Rectangle r,bool side,bool end,int along,int offset,Func<int,int,int?> protectedPixel)
+        {
+            int across=end?(side?r.Width:r.Height)-1-offset:offset;
+            int x=r.X+(side?across:along),y=r.Y+(side?along:across);
+            int? masked=protectedPixel==null?(int?)null:protectedPixel(x,y);
+            int c=masked??Marshal.ReadInt32(IntPtr.Add(data.Scan0,checked(data.Stride*y+x*4)));
+            return (c&unchecked((int)0xff000000))==0?0:c;
+        }
+        internal Edge(BitmapData data,Rectangle area,bool side,bool end,Func<int,int,int?> protectedPixel)
+        {
+            int count=side?area.Height:area.Width;
+            depth=Math.Min(4,((side?area.Width:area.Height)-1)/2*2);
+            lip=new int[count];mid=new int[count];inner=new int[count];
+            for(int i=0;i<count;i++)
+            {
+                lip[i]=Pixel(data,area,side,end,i,0,protectedPixel);
+                mid[i]=Pixel(data,area,side,end,i,depth/2,protectedPixel);
+                inner[i]=Pixel(data,area,side,end,i,depth,protectedPixel);
+            }
+            if(depth==0)return;
+            long score=Score(0);
+            for(int k=1;k<=depth*2 && score>0;k++)
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    long next=Score(sign*k);
+                    if(next<score){score=next;shift=sign*k;}
+                }
+        }
+        long Score(int movement)
+        {
+            long error=0;
+            for(int i=1;i<lip.Length;i++)
+            {
+                if(Distance(lip[i-1],lip[i])<36)continue;
+                // Include both sides of high-contrast boundaries. Matching
+                // only the foreground biases a one-pixel diagonal into a fan.
+                for(int p=i-1;p<=i;p++)
+                {
+                    int d=Distance(lip[p],inner[Clamp(p-movement)])+
+                        Distance(lip[p],mid[Clamp(p-movement/2)]);
+                    error+=Math.Min(420,d)+Math.Abs(movement);
+                }
+            }
+            return error;
+        }
+        internal int Continue(int along,int distance)
+        {
+            if(depth==0)return lip[along];
+            int advance=shift*distance;
+            int i=Clamp(along-(advance+Math.Sign(advance)*(depth/2))/depth);
+            int a=lip[i],b=mid[Clamp(i-shift/2)],c=inner[Clamp(i-shift)];
+            if(a==c || Value(a,24)!=Value(b,24) || Value(a,24)!=Value(c,24))return a;
+            int colour=a&unchecked((int)0xff000000);
+            for(int bit=0;bit<=16;bit+=8)
+            {
+                int channel=Value(a,bit);
+                int step=channel-Value(c,bit);
+                // Only extend a stable gradient. Discontinuities should
+                // continue at their true colour, without overshoot or halos.
+                if(Math.Abs(step)<=depth*12 && Math.Abs(2*Value(b,bit)-channel-Value(c,bit))<=3)
+                    channel=Math.Max(0,Math.Min(255,channel+step*Math.Min(distance,depth*8)/depth));
+                colour|=channel<<bit;
+            }
+            return colour;
+        }
     }
-    void Expand(Rectangle box, bool mirror)
+    void Expand(Rectangle box,bool fill)
     {
-        if (!Fits(box) || !box.Contains(View))
+        if(!Fits(box) || !box.Contains(View))
             throw new ArgumentOutOfRangeException("box","Холст должен умещаться в 64 Мп и 32 767 пикселей по стороне.");
-        int dx=View.Left-box.Left, dy=View.Top-box.Top;
-        var target = new Bitmap(box.Width,box.Height,PixelFormat.Format32bppArgb);
+        int dx=View.Left-box.Left,dy=View.Top-box.Top;
+        Func<int,int,int?> masked=null,bandMask=null;
+        if(fill && objects.Exists(m=>m.Kind==Instrument.Blur))
+        {
+            // Never project an unredacted pixel from beneath a blur. The
+            // original stays intact so the blur itself remains movable.
+            var hidden=new List<Rectangle>();
+            foreach(var item in objects)if(item.Kind==Instrument.Blur)
+                hidden.Add(Rectangle.Intersect(item.Box,item.Limit(View)));
+            Render();
+            masked=delegate(int x,int y)
+            {
+                foreach(var region in hidden)
+                    if(region.Contains(x,y))return Canvas.GetPixel(x,y).ToArgb();
+                return null;
+            };
+            bandMask=(x,y)=>masked(x+box.X,y+box.Y);
+        }
+        var target=new Bitmap(box.Width,box.Height,PixelFormat.Format32bppArgb);
         try
         {
-            var source=Canvas.LockBits(new Rectangle(Point.Empty,Canvas.Size),ImageLockMode.ReadOnly,
+            var background=Background;
+            var source=background.LockBits(new Rectangle(Point.Empty,background.Size),ImageLockMode.ReadOnly,
                 PixelFormat.Format32bppArgb);
             try
             {
-                var dest=target.LockBits(new Rectangle(Point.Empty,target.Size),ImageLockMode.WriteOnly,
+                var dest=target.LockBits(new Rectangle(Point.Empty,target.Size),ImageLockMode.ReadWrite,
                     PixelFormat.Format32bppArgb);
                 try
                 {
-                    int[] visible = new int[View.Width], row = new int[box.Width];
-                    for (int y=0; y<box.Height; y++)
+                    int[] row=new int[box.Width];
+                    const int white=unchecked((int)0xffffffff);
+                    int right=dx+View.Width,bottom=dy+View.Height;
+                    var leftSide=fill && dx>0?new Edge(source,View,true,false,masked):null;
+                    var rightSide=fill && right<box.Width?new Edge(source,View,true,true,masked):null;
+                    for(int y=0;y<View.Height;y++)
                     {
-                        bool inside=y>=dy && y<dy+View.Height;
-                        if (inside || mirror)
-                        {
-                            int sy=View.Top + Reflect(y-dy,View.Height);
-                            Marshal.Copy(IntPtr.Add(source.Scan0,sy*source.Stride+View.Left*4),
-                                visible,0,View.Width);
-                        }
-                        if (mirror)
-                        {
-                            for (int x=0; x<dx; x++) row[x]=visible[Reflect(x-dx,View.Width)];
-                            for (int x=dx+View.Width; x<box.Width; x++) row[x]=visible[Reflect(x-dx,View.Width)];
-                        }
-                        else if (y==0 || y==dy+View.Height)
-                        {
-                            for (int x=0; x<box.Width; x++) row[x]=unchecked((int)0xffffffff);
-                        }
-                        if (inside || mirror) Array.Copy(visible,0,row,dx,View.Width);
-                        Marshal.Copy(row,0,IntPtr.Add(dest.Scan0,y*dest.Stride),box.Width);
+                        Marshal.Copy(IntPtr.Add(source.Scan0,(View.Top+y)*source.Stride+View.Left*4),row,dx,View.Width);
+                        for(int x=0;x<dx;x++)row[x]=leftSide==null?white:leftSide.Continue(y,dx-x);
+                        for(int x=right;x<box.Width;x++)row[x]=rightSide==null?white:rightSide.Continue(y,x-right+1);
+                        Marshal.Copy(row,0,IntPtr.Add(dest.Scan0,(dy+y)*dest.Stride),row.Length);
+                    }
+                    // Continue the horizontal result up and down. This also
+                    // fills the corners consistently on a two-axis resize.
+                    var band=new Rectangle(0,dy,box.Width,View.Height);
+                    var topSide=fill && dy>0?new Edge(dest,band,false,false,bandMask):null;
+                    var bottomSide=fill && bottom<box.Height?new Edge(dest,band,false,true,bandMask):null;
+                    for(int y=0;y<box.Height;y++)
+                    {
+                        if(y>=dy && y<bottom)continue;
+                        var side=y<dy?topSide:bottomSide;
+                        int distance=y<dy?dy-y:y-bottom+1;
+                        for(int x=0;x<row.Length;x++)row[x]=side==null?white:side.Continue(x,distance);
+                        Marshal.Copy(row,0,IntPtr.Add(dest.Scan0,y*dest.Stride),row.Length);
                     }
                 }
-                finally { target.UnlockBits(dest); }
+                finally{target.UnlockBits(dest);}
             }
-            finally { Canvas.UnlockBits(source); }
+            finally{background.UnlockBits(source);}
         }
-        catch { target.Dispose(); throw; }
-        Canvas.Dispose();
-        Canvas=target;
+        catch{target.Dispose();throw;}
+        if(expanded!=null)expanded.Dispose();
+        expanded=target;
         View=new Rectangle(Point.Empty,target.Size);
     }
 

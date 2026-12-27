@@ -1,22 +1,10 @@
 using System;
 using System.IO;
-using System.Drawing;
 using System.Text;
 class Test
 {
     static void Main()
     {
-        var wave = new WaveGesture();
-        using (var b = new Bitmap(240,120))
-        using (var g = Graphics.FromImage(b))
-        {
-            for(int i=0;i<8;i++)
-            {
-                g.Clear(Color.Black);
-                if (i%2==1) g.FillRectangle(Brushes.White,i%4==1?10:170,10,60,90);
-                if(wave.Detect(b, i*100)!=(i==7)) throw new Exception("wave "+i);
-            }
-        }
         using(var input = new MemoryStream())
         using(var output = new MemoryStream())
         {
@@ -34,6 +22,6 @@ class Test
             for(int i=0;i<176400;i++)
                 if(output.ReadByte()!=(i>=44100 && i<132300?0:42)) throw new Exception("mute");
         }
-        Console.WriteLine("OK wave and mute");
+        Console.WriteLine("OK mute interval");
     }
 }

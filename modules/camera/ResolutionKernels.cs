@@ -71,44 +71,6 @@ static class FrameOps
         }
         finally{frame.UnlockBits(data);}
     }
-    internal static unsafe void PortraitLight(Bitmap frame, PersonMask mask,int strength)
-    {
-        if(mask==null || strength<=0)return;
-        var data=Pixels.Lock(frame,ImageLockMode.ReadWrite);
-        try
-        {
-            long sum=0,weight=0;
-            // Sample the top of the subject with a soft skin/centre bias.
-            // Dark, backlit and very light faces need different compensation.
-            for(int y=0;y<144;y+=2)
-            {
-                byte* line=(byte*)data.Scan0+(y*data.Height/192)*data.Stride;
-                for(int x=12;x<180;x+=2)
-                {
-                    byte* pixel=line+(x*data.Width/192)*4;
-                    if(pixel[3]==0)continue;
-                    int l=Y(pixel);
-                    int w=mask.Alpha[x+y*192]*(pixel[2]>=pixel[1] && pixel[1]>=pixel[0]?3:1);
-                    sum+=w*l;weight+=w;
-                }
-            }
-            if(weight<1000)return;
-            int lift=Clamp((int)(143-sum/weight),45)*Clamp(strength,100)/100;
-            if(lift<2)return;
-            var curve=new int[256];
-            for(int i=0;i<256;i++)curve[i]=(int)(lift*(1-(i/255.0)*(i/255.0)));
-            Parallel.For(0,data.Height,Pixels.Options,y=>{
-                byte* p=(byte*)data.Scan0+y*data.Stride;
-                int baseMask=(y*192/data.Height)*192;
-                for(int x=0;x<data.Width;x++,p+=4)
-                {
-                    int alpha=mask.Alpha[baseMask+x*192/data.Width];
-                    if(alpha>0)Add(p,(curve[Y(p)]*alpha+127)/255);
-                }
-            });
-        }
-        finally {frame.UnlockBits(data);}
-    }
 }
 
 // CPU packing and residual fusion are the same for Windows ML with DirectML
@@ -160,7 +122,7 @@ sealed class ResolutionKernel : IDisposable
                 src=Pixels.Lock(frame,ImageLockMode.ReadOnly);
                 dst=Pixels.Lock(output,ImageLockMode.ReadWrite);
                 float blend=FrameOps.Clamp(strength,100)/100f;
-                int bound=EffectId==Effect.Night?112:EffectId==Effect.Noise?52:EffectId==Effect.Deblock?18:32;
+                const int bound=32;
                 int tw=columns-2*Halo,th=rows-2*Halo;
                 for(int top=0;top*2<Height;top+=th)
                 for(int left=0;left*2<Width;left+=tw)
@@ -196,7 +158,7 @@ sealed class ResolutionKernel : IDisposable
                             float residual=result[off+(x-px)/k+(x-px)%k*plane];
                             if(!(residual>-16 && residual<16))continue;
                             float delta=residual*63.75f; // inverse network training gain
-                            if(EffectId==Effect.Night)delta=Math.Max(0,delta)*(1-FrameOps.Y(p)/320f);
+
                             int d=(int)Math.Round(Math.Min(bound,Math.Max(-bound,delta))*blend);
                             FrameOps.Add(p,d);
                         }

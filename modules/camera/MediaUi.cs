@@ -373,6 +373,31 @@ sealed class MediaSlider : Control
 
 // Only exchange data with the corresponding signed-off module in this hub directory.
 // A pipe name alone is not proof of the connected process's identity.
+// An idle fist should do nothing, even in the preview. The marker is
+// informational only. Commands still go through the checked studio pipe.
+static class RecordingIndicator
+{
+    static string Name { get {return @"Local\"+MediaPeer.Pipe("recording");} }
+    internal static System.Threading.EventWaitHandle Start()
+    {
+        var signal=new System.Threading.EventWaitHandle(true,System.Threading.EventResetMode.ManualReset,Name);
+        signal.Set();
+        return signal;
+    }
+    internal static bool Running()
+    {
+        try
+        {
+            System.Threading.EventWaitHandle signal;
+            if(!System.Threading.EventWaitHandle.TryOpenExisting(Name,out signal))return false;
+            using(signal)return signal.WaitOne(0);
+        }
+        catch(InvalidOperationException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+        catch(System.IO.IOException){return false;}
+    }
+}
+
 static class MediaPeer
 {
     [DllImport("kernel32.dll",SetLastError=true)]

@@ -1,471 +1,435 @@
 using System;
-using System.IO;
-using System.Drawing;
-using System.Windows.Forms;
 using System.Collections.Generic;
-using System.Web.Script.Serialization;
-using System.Linq;
-using System.Threading.Tasks;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
-using Map = System.Collections.Generic.Dictionary<string, object>;
+using System.Security.AccessControl;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
 
-using System.Net;
-using System.Security.Cryptography;
-
-static class Wardrobe
+// KuroCat owns the window, WebView2, model animation, keyboard and tray.
+// sTools owns acquisition and the lifetime of the particular process it starts.
+internal static class Sphynx
 {
-    internal sealed class Pack
+    internal const string Version = "sphynx-5.2.5-r5";
+    internal const string Archive = "KuroCat-Sphynx-Windows-x64.zip";
+    internal const long Size = 12457493;
+    internal const string Digest = "be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd";
+    const string Source = "https://github.com/vnenapravo7-source/KuroCat-Sphynx/releases/download/" + Version + "/" + Archive;
+    const string Executable = "KuroCat.exe";
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+
+    sealed class Skin
     {
-        public readonly string Name, Title, Hash;
-        public readonly int Size;
-        public readonly bool Model;
-        public string Local { get { return "sphynx-" + Hash.Substring(0,16).ToUpperInvariant() + ".json"; } }
-        public Pack(string name, string title, int size, string hash, bool model)
-        { Name = name; Title = title; Size = size; Hash = hash; Model = model; }
-        public bool Valid(byte[] bytes)
+        internal readonly string File, Breed, Legacy;
+        internal Skin(string name, string breed, string legacy)
         {
-            if (bytes.Length != Size) return false;
-            using (var sha = SHA256.Create())
-                return String.Equals(BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""), Hash, StringComparison.OrdinalIgnoreCase);
+            File = "Sphynx-" + name + ".json";
+            Breed = breed;
+            Legacy = "sphynx-" + legacy + ".json";
         }
     }
-    public static readonly Pack[] Packs = {
-        new Pack("Sphynx-Portrait.json", "Портрет", 4233086, "a5d98453a8d8063f39930f394695c934de5c984376ca09e173474b5b18948b7f", true),
-        new Pack("Backup/Sphynx-Backup.json", "Рисунок", 336811, "1a09f0859abb942726255f4419751432fd23641bf8ade00210adc218e56c4398", false),
-        new Pack("Sphynx-Upright.json", "Сидя", 4287582, "2cb67e65c43952f3a4c90251bad6030ebb6a4b4da17e0c4885dac17a36a0ce28", true)
+    static readonly Skin[] Skins = {
+        new Skin("Portrait", "sphynx-real-2d", "A5D98453A8D8063F"),
+        new Skin("Backup", "sphynx-spare-2d", "1A09F0859ABB9427"),
+        new Skin("Upright", "sphynx-upright-2d", "2CB67E65C43952F3")
     };
-    public static void Download(string root, Pack pack)
+
+    internal sealed class Launch
     {
-        string path = Path.Combine(root, pack.Local);
-        if (File.Exists(path) && new FileInfo(path).Length == pack.Size && pack.Valid(File.ReadAllBytes(path))) return;
-        byte[] bytes = new byte[pack.Size];
-        using (var stream = typeof(Wardrobe).Assembly.GetManifestResourceStream("sTools." + Path.GetFileName(pack.Name)))
+        internal readonly ProcessStartInfo Info;
+        internal readonly string Hash;
+        internal Launch(string exe, string hash, string profile, string webview)
         {
-            if (stream == null) throw new IOException("В пакете отсутствует " + pack.Title);
-            for (int offset = 0; offset < bytes.Length;)
-            {
-                int n = stream.Read(bytes, offset, bytes.Length - offset);
-                if (n <= 0) throw new EndOfStreamException();
-                offset += n;
-            }
-            if (stream.ReadByte() != -1 || !pack.Valid(bytes)) throw new InvalidDataException("Содержимое пресета не совпадает с SHA-256.");
+            Hash = hash;
+            Info = new ProcessStartInfo(exe) {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)
+            };
+            // r5 config.rs uses std::env::var("APPDATA"). Never edit the user's
+            // standalone KuroCat profile or change the hub's environment.
+            Info.EnvironmentVariables["APPDATA"] = profile;
+            Info.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] = webview;
         }
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".part";
+    }
+
+    static void Check(Portable p)
+    {
+        if (p.Cancelled) throw new OperationCanceledException();
+    }
+
+    static string Folder(string parent, string name)
+    {
+        string path = Path.Combine(parent, name);
+        Portable.DirectoryFor(path);
+        return path;
+    }
+
+    static bool Regular(string path)
+    {
         try
         {
-            using (var f = File.Open(temp, FileMode.CreateNew, FileAccess.Write)) f.Write(bytes, 0, bytes.Length);
-            if (File.Exists(path)) File.Replace(temp, path, null);
+            if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                throw new IOException("Ожидался обычный файл в папке Сфинкса.");
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    internal static string Download(Portable p, string root)
+    {
+        Check(p);
+        string home = Folder(root, "KuroCat");
+        string path = Path.Combine(Folder(home, Version), Archive);
+        Regular(path);
+        p.Fetch(Source, Size, Digest, path);
+        return path;
+    }
+
+    // Only the first launch reads the pre-r5 adapter. KuroCat subsequently
+    // saves and restores its own settings, including the selected 2D/3D mode.
+    public sealed class Legacy
+    {
+        public int? X { get; set; }
+        public int? Y { get; set; }
+        public int Width { get; set; }
+        public int Alpha { get; set; }
+        public bool Through { get; set; }
+        public bool Keyboard { get; set; }
+        public bool Model { get; set; }
+        public string Preset { get; set; }
+    }
+
+    internal static string Seed(string root)
+    {
+        var json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 12 };
+        Legacy old = null;
+        string config = Path.Combine(root, "sphynx-settings.json");
+        if (Regular(config) && new FileInfo(config).Length <= 65536)
+        {
+            try { old = json.Deserialize<Legacy>(File.ReadAllText(config)); }
+            catch (Exception ex)
+            {
+                if (!(ex is ArgumentException || ex is InvalidOperationException || ex is FormatException ||
+                      ex is OverflowException || ex is InvalidCastException)) throw;
+                Console.Error.WriteLine("Сфинкс · Ошибка прежних настроек. Исходный файл сохранён. Применены стандартные параметры.");
+            }
+        }
+        Skin choice = Skins[0];
+        if (old != null)
+            foreach (var skin in Skins)
+                if (String.Equals(old.Preset, skin.Legacy, StringComparison.OrdinalIgnoreCase)) choice = skin;
+
+        // A missing settings.json makes upstream enable system autostart and
+        // MCP on first run. Seed all fields required by AppSettings in 5.2.5.
+        return json.Serialize(new {
+            x = old == null ? (int?)null : old.X,
+            y = old == null ? (int?)null : old.Y,
+            scale = old == null || old.Width <= 0 ? 1.0 : Math.Max(0.2, Math.Min(2.0, old.Width / 420.0)),
+            opacity = old == null || old.Alpha <= 0 ? 1.0 : Math.Max(0.2, Math.Min(1.0, old.Alpha / 100.0)),
+            alwaysOnTop = true, clickThroughLocked = old != null && old.Through,
+            showKeyBubbles = old != null && old.Keyboard, soundEnabled = false,
+            autostart = false, autostartAdmin = false, mcpEnabled = false, obsEnabled = false,
+            liveCaptureEnabled = false, privacyPasswordGuard = true, language = "ru-RU",
+            catBreed = choice.Breed,
+            renderMode = old != null && old.Model && choice != Skins[1] ? "3d" : "2d"
+        });
+    }
+
+    static void Write(Portable p, string path, bool replace, Action<Stream> fill)
+    {
+        Check(p);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".new";
+        try
+        {
+            using (var output = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                fill(output);
+            Check(p);
+            if (replace && Regular(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
-    internal static int Walk(int x, int lo, int hi, int step, ref int direction)
+
+    static void NewText(Portable p, string path, string content)
     {
-        if (hi <= lo) return lo;
-        int target = x + direction * step;
-        if (target >= hi) { direction = -1; return hi; }
-        if (target <= lo) { direction = 1; return lo; }
-        return target;
+        byte[] bytes = Utf8.GetBytes(content);
+        Write(p, path, false, delegate(Stream output) { output.Write(bytes, 0, bytes.Length); });
     }
-#if CAT_TEST
-    static void Main(string[] args)
+
+    static string InstallExecutable(Portable p, ZipArchiveEntry entry, string target)
     {
-        int direction = 1;
-        if (Walk(99, -10, 100, 4, ref direction) != 100 || direction != -1 ||
-            Walk(-9, -10, 100, 6, ref direction) != -10 || direction != 1) throw new Exception("Walking bounds");
-        if (Packs.Sum(p => p.Model ? 2 : 1) != 5) throw new Exception("Missing variants");
-        if (args.Length != 0)
+        // The trust source is the entry in the open, verified ZIP, never
+        // an adjacent launcher, manifest or previously extracted file.
+        string hash;
+        using (var source = entry.Open()) hash = p.CheckedHash(source);
+        if (Regular(target))
+            using (var current = File.OpenRead(target))
+                if (current.Length == entry.Length && p.CheckedHash(current) == hash) return hash;
+        Write(p, target, true, delegate(Stream output)
         {
-            var pack = Packs[Int32.Parse(args[0])];
-            using (var data = new MemoryStream())
+            byte[] buffer = new byte[65536];
+            using (var source = entry.Open())
             {
-                Console.OpenStandardInput().CopyTo(data);
-                byte[] bytes = data.ToArray();
-                if (!pack.Valid(bytes)) throw new Exception("Hash mismatch");
-                bytes[0] ^= 1;
-                if (pack.Valid(bytes)) throw new Exception("Modified model accepted");
+                int n;
+                while ((n = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    Check(p);
+                    if (output.Length + n > entry.Length) throw new InvalidDataException("Повреждён KuroCat.exe.");
+                    output.Write(buffer, 0, n);
+                }
+            }
+            if (output.Length != entry.Length) throw new InvalidDataException("Повреждён KuroCat.exe.");
+        });
+        return hash;
+    }
+
+    static Dictionary<string, ZipArchiveEntry> Contents(ZipArchive zip)
+    {
+        if (zip.Entries.Count > 64) throw new InvalidDataException("Слишком много файлов KuroCat.");
+        var result = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        long limit = 128L * 1024 * 1024;
+        foreach (var entry in zip.Entries)
+        {
+            string key = Portable.Members(entry.FullName);
+            if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) continue;
+            // Accept both a flat ZIP and a parent directory, including
+            // the owner's Backup/Sphynx-Backup.json subdirectory.
+            string name = key.Substring(key.LastIndexOf('/') + 1);
+            bool exe = String.Equals(name, Executable, StringComparison.OrdinalIgnoreCase);
+            if (!exe && !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+            limit -= entry.Length;
+            if (entry.Length < 1 || entry.Length > (exe ? 96 : 12) * 1024 * 1024 || limit < 0)
+                throw new InvalidDataException("Повреждённый архив Сфинкса.");
+            if (!exe && !Array.Exists(Skins, skin => String.Equals(skin.File, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                // Accept ordering prefixes in release filenames. The owner
+                // keeps the package id before the inline payload in all three.
+                char[] prefix = new char[4096];
+                string head;
+                using (var stream = entry.Open())
+                using (var reader = new StreamReader(stream, Utf8, true))
+                    head = new string(prefix, 0, reader.ReadBlock(prefix, 0, prefix.Length));
+                var id = Regex.Match(head, @"""id""\s*:\s*""([a-z0-9-]+)""");
+                var known = Array.Find(Skins, skin => id.Success && skin.Breed == id.Groups[1].Value);
+                if (known == null) continue;
+                name = known.File;
+            }
+            if (result.ContainsKey(name)) throw new InvalidDataException("Повторяющийся файл " + name);
+            result.Add(name, entry);
+        }
+        if (!result.ContainsKey(Executable)) throw new InvalidDataException("В архиве отсутствует KuroCat.exe.");
+        foreach (var skin in Skins)
+            if (!result.ContainsKey(skin.File)) throw new InvalidDataException("В архиве отсутствует " + skin.File);
+        return result;
+    }
+
+    static void Dress(Portable p, string root, string profile, Dictionary<string, ZipArchiveEntry> entries)
+    {
+        string data = Folder(profile, "kuro-cat-pet");
+        string drop = Folder(data, "dropin-packs");
+        string dressed = Folder(data, "wardrobe-skins");
+        string config = Path.Combine(data, "settings.json");
+        bool first = !Regular(config);
+        if (first) NewText(p, config, Seed(root));
+
+        // r5 sorts drop-ins by name. Its final import selects the accessory
+        // and animation assets irrespective of activateOnImport. Stage the
+        // selected skin LAST, so the loadout matches the visible breed.
+        string seed = new FileInfo(config).Length <= 1024 * 1024 ? File.ReadAllText(config) : "";
+        var match = Regex.Match(seed, @"""catBreed""\s*:\s*""([a-z0-9-]+)""");
+        string chosen = match.Success ? match.Groups[1].Value : Skins[0].Breed;
+        bool allowPortrait = first && chosen == Skins[0].Breed && !seed.Contains("\"renderMode\":\"3d\"");
+        foreach (var skin in Skins)
+        {
+            Check(p);
+            if (Regular(Path.Combine(dressed, skin.Breed + ".json"))) continue;
+            string normal = Path.Combine(drop, "sTools-r5-0-" + skin.File);
+            string last = Path.Combine(drop, "sTools-r5-1-" + skin.File);
+            if (Regular(normal) || Regular(last) || Regular(normal + ".imported") || Regular(last + ".imported")) continue;
+            string path = chosen == skin.Breed ? last : normal;
+            string json;
+            using (var stream = entries[skin.File].Open())
+            using (var reader = new StreamReader(stream, Utf8, true)) json = reader.ReadToEnd();
+            if (!Regex.IsMatch(json, @"""kind""\s*:\s*""kurocat_skin_package""") ||
+                !Regex.IsMatch(json, @"""id""\s*:\s*""" + skin.Breed + "\"") ||
+                !Regex.IsMatch(json, @"""sprite2d""\s*:") ||
+                (skin != Skins[1] && !Regex.IsMatch(json, @"""glb3d""\s*:")))
+                throw new InvalidDataException("Отсутствуют исходные данные модели " + skin.File);
+            // Preserve a migrated selection. Only the temporary import flag
+            // changes. All native textures, sprite layers and GLBs stay intact.
+            if (!allowPortrait)
+                json = Regex.Replace(json, @"(""activateOnImport""\s*:\s*)true", "$1false");
+            NewText(p, path, json);
+        }
+    }
+
+    internal static Launch Prepare(Portable p, string root, string path, string digest)
+    {
+        Check(p);
+        if (!Regular(path)) throw new FileNotFoundException("Архив Сфинкса не найден.");
+        using (var input = File.OpenRead(path))
+        {
+            if (p.CheckedHash(input) != digest) throw new InvalidDataException("Архив Сфинкса изменился. Запуск отменён.");
+            input.Position = 0;
+            using (var zip = new ZipArchive(input, ZipArchiveMode.Read))
+            {
+                var entries = Contents(zip);
+                string home = Folder(root, "KuroCat");
+                string target = Path.Combine(Folder(Folder(home, Version), "app"), Executable);
+                string hash = InstallExecutable(p, entries[Executable], target);
+                string profile = Folder(home, "Profile");
+                Dress(p, root, profile, entries);
+                Check(p);
+                return new Launch(target, hash, profile, Folder(profile, "WebView2"));
             }
         }
-        Console.WriteLine("Sphynx pack and bounds OK");
     }
-#endif
 }
 
-partial class Tool : Orbit
+class Tool : Orbit
 {
-    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
-    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
-    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
-    public class Options
-    {
-        public int X, Y, Width = 310, Alpha = 100, Motion;
-        public bool Through, Keyboard = true, Model, Paused;
-        public string Preset = "sphynx.json";
-    }
-    readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 12000000, RecursionLimit = 32 };
-    readonly string config = Path.Combine(Root, "sphynx-settings.json");
-    readonly ContextMenuStrip menu = new ContextMenuStrip();
-    Options options;
-    Map sprite;
-    Model model;
-    byte[] original;
-    Dictionary<string, Bitmap> layers = new Dictionary<string, Bitmap>();
-    Point origin;
-    int tick, bodyHeight, language;
-    bool blink, left, right, mouse, loading, dragging, placed;
-    int direction = 1;
-    bool KeyboardVisible { get { return options.Keyboard && original != null && options.Motion == 0; } }
-    volatile bool stopping;
-    string active = "";
-    double breath;
-    DateTime check;
-    static readonly string[] keys = { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" };
-    protected override void StartModule()
-    {
-        Text = "Сфинкс";
-        TopMost = true;
-        FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = false;
-        AutoScaleMode = AutoScaleMode.None;
-        StartPosition = FormStartPosition.Manual;
-        var area = Screen.PrimaryScreen.WorkingArea;
-        options = new Options { X = area.Right - 340, Y = area.Bottom - 460 };
-        try
-        {
-            if (File.Exists(config))
-            {
-                var saved = json.Deserialize<Options>(File.ReadAllText(config));
-                if (saved != null && !String.IsNullOrEmpty(saved.Preset) &&
-                    Path.GetFileName(saved.Preset) == saved.Preset && saved.Preset.StartsWith("sphynx") &&
-                    saved.Preset.EndsWith(".json")) options = saved;
-            }
+    readonly Portable package = new Portable();
+    Process child;
+    Timer watch;
+    Task<Sphynx.Launch> loading;
+    bool pending;
+    const string MutexName = @"Local\KuroCat.SingleInstance.Mutex";
+    const string WakeName = @"Local\KuroCat.ShowExisting.Event";
 
-        }
-        catch (Exception ex) { Warn(ex.Message); }
-        Location = new Point(options.X, options.Y);
-        Apply();
-        MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { origin = e.Location; dragging = true; } };
-        MouseMove += (s, e) => {
-            if (dragging && e.Button == MouseButtons.Left) Location = new Point(Left + e.X - origin.X, Top + e.Y - origin.Y);
-        };
-        MouseCaptureChanged += delegate { if (!Capture) dragging = false; };
-        MouseUp += (s,e) => {
-            dragging = false;
-            if (e.Button == MouseButtons.Right) Open();
-            else { Clamp(); Save(); }
-        };
-        MouseDoubleClick += (s,e) => { if (e.Button == MouseButtons.Left) Import(); };
-        MouseWheel += (s, e) => { options.Width += Math.Sign(e.Delta) * 25; Apply(); Save(); };
-        animation=Every(32,Tick);
-        Show();
-        string path = Path.Combine(Root, options.Preset);
-        BeginInvoke((Action)delegate { Install(File.Exists(path) ? path : null); });
-    }
-    void Save()
-    {
-        options.X = Left;
-        options.Y = Top;
-        File.WriteAllText(config, json.Serialize(options));
-    }
-    void Clamp()
-    {
-        var r = Screen.FromRectangle(Bounds).WorkingArea;
-        Bounds = SphynxPlacement.Fit(r, Bounds, Size, false);
-    }
-    void Apply()
-    {
-        options.Alpha = Math.Min(100, Math.Max(30, options.Alpha));
+    internal static void Preload(Portable p) { Sphynx.Download(p, Root); }
 
-        int style = GetWindowLong(Handle, -20);
-        SetWindowLong(Handle, -20, options.Through ? style | 0x80020 : (style | 0x80000) & ~0x20);
-        var r = Screen.FromRectangle(Bounds).WorkingArea;
-        double ratio = sprite == null ? .65 : Num(sprite,"canvasHeight", 800) / Num(sprite,"canvasWidth", 1000);
-        if (options.Model && model != null) ratio = model.Aspect;
-        options.Motion = Math.Max(0, Math.Min(2, options.Motion));
-        double keyboard = KeyboardVisible ? .32 : 0;
-        options.Width = Math.Max(160, Math.Min(Math.Min(r.Width, (int)(r.Height / (ratio + keyboard))),
-                                              Math.Min(800, options.Width)));
-        bodyHeight = (int)(options.Width * ratio);
-        var size = new Size(options.Width, bodyHeight + (int)(options.Width * keyboard));
-        var previous = placed ? Bounds : new Rectangle(options.X, options.Y, 0, 0);
-        Bounds = SphynxPlacement.Fit(r, previous, size, placed && !dragging);
-        placed = original != null;
-        Present();
-    }
-    async void Install(string previous)
+    internal static void RequireAvailable(string mutex)
     {
-        if (loading || stopping) return;
-        loading = true;
-        Present();
         try
         {
-            foreach (var pack in Wardrobe.Packs)
+            using (System.Threading.Mutex.OpenExisting(mutex, MutexRights.Synchronize))
+                throw new IOException("Закройте уже запущенный KuroCat через трей и включите Сфинкса снова.");
+        }
+        catch (System.Threading.WaitHandleCannotBeOpenedException) { }
+    }
+
+    protected override async void StartModule()
+    {
+        try
+        {
+            await Task.Yield();
+            if (package.Cancelled || IsDisposed) return;
+            RequireAvailable(MutexName);
+            loading = Task.Run(delegate
             {
-                if (stopping) return;
-                await Task.Run(() => Wardrobe.Download(Root, pack));
-            }
-        }
-        catch (Exception e)
-        {
-            failed=true; if (!stopping) Warn("Не удалось открыть встроенные пресеты. Доступен импорт JSON. " + e.Message);
-            return;
-        }
-        finally { loading = false; if (!stopping) Present(); }
-        if (!stopping) LoadSkin(previous ?? Path.Combine(Root, Wardrobe.Packs[1].Local), previous != null && options.Model, false);
-    }
-    void Import()
-    {
-        try
-        {
-            using (var picker = new OpenFileDialog { Title = "Пресет KuroCat Sphynx", Filter = "KuroCat|*.json" })
-            {
-                if (picker.ShowDialog() != DialogResult.OK) return;
-                LoadSkin(picker.FileName, false, true);
-            }
-        }
-        catch (Exception e) { Warn(e.Message); }
-    }
-    void Export()
-    {
-        using (var picker = new SaveFileDialog { Filter = "KuroCat|*.json", FileName = "Sphynx-copy.json" })
-            if (picker.ShowDialog() == DialogResult.OK)
-                using (var stream = File.Open(picker.FileName, FileMode.CreateNew, FileAccess.Write))
-                    stream.Write(original, 0, original.Length);
-    }
-    static double Num(Map data, string key, double fallback)
-    {
-        double n = data.ContainsKey(key) ? Convert.ToDouble(data[key]) : fallback;
-        if (Double.IsNaN(n) || Double.IsInfinity(n)) throw new InvalidDataException();
-        return n;
-    }
-    static byte[] Inline(string uri)
-    {
-        int comma = uri.IndexOf(',');
-        if (comma < 0 || !uri.StartsWith("data:") || !uri.Substring(0, comma).EndsWith(";base64"))
-            throw new InvalidDataException("Допустимы только встроенные данные.");
-        return Convert.FromBase64String(uri.Substring(comma + 1));
-    }
-    static Bitmap DecodeLayer(string uri)
-    {
-        byte[] bytes = Inline(uri);
-        using (var stream = new MemoryStream(bytes))
-        using (var image = Image.FromStream(stream, false, true))
-        {
-            if (image.Width > 2048 || image.Height > 2048) throw new IOException("Слишком большой слой");
-            return new Bitmap(image);
-        }
-    }
-    async void LoadSkin(string path, bool preferModel, bool import)
-    {
-        if (loading || stopping) return;
-        loading = true;
-        Present();
-        try
-        {
-            await ReadSkin(path, preferModel);
-            if (stopping || IsDisposed) return;
-            if (import)
-            {
-                string name;
-                using (var hash = System.Security.Cryptography.SHA256.Create())
-                    name = "sphynx-" + BitConverter.ToString(hash.ComputeHash(original), 0, 8).Replace("-", "") + ".json";
-                string target = Path.Combine(Root, name);
-                if (!File.Exists(target))
-                    using (var stream = File.Open(target, FileMode.CreateNew, FileAccess.Write))
-                        stream.Write(original, 0, original.Length);
-                options.Preset = name;
-            }
-            else options.Preset = Path.GetFileName(path);
-            Apply();
-            Save();
-        }
-        catch (Exception ex) { if (!stopping && !IsDisposed) {failed=true;Console.Error.WriteLine(ex.ToString());Warn(ex.Message);} }
-        finally
-        {
-            loading = false;
-            if (!stopping && !IsDisposed) Present();
-        }
-    }
-    async Task ReadSkin(string path, bool preferModel)
-    {
-        var package = await Task.Run(() => {
-            if (new FileInfo(path).Length > 12000000) throw new IOException("Пресет больше 12 МБ");
-            var bytes = File.ReadAllBytes(path);
-            var parser = new JavaScriptSerializer { MaxJsonLength = 12000000, RecursionLimit = 32 };
-            var parsed = (Map)parser.DeserializeObject(System.Text.Encoding.UTF8.GetString(bytes).TrimStart('\ufeff'));
-            return new { bytes, parsed };
-        });
-        if (stopping || IsDisposed) return;
-        var raw = package.bytes;
-        var data = package.parsed;
-        var nextSprite = (Map)data["sprite2d"];
-        var source = (Map)nextSprite["layers"];
-        double w = Num(nextSprite, "canvasWidth", 1000), h = Num(nextSprite, "canvasHeight", 800);
-        if (w < 1 || h < 1 || w > 4096 || h > 4096 || h/w < .25 || h/w > 3 || source.Count > 18)
-            throw new InvalidDataException("Проверьте размер холста и количество слоёв.");
-        double amplitude = Math.Max(0, Math.Min(.05, Num(nextSprite, "breathAmp", 0)));
-        Model nextModel = null;
-        if (preferModel && data.ContainsKey("glb3d"))
-        {
-            try {
-                nextModel = await Task.Run(()=>new Model(Inline((string)((Map)data["glb3d"])["dataUrl"]),
-                    new JavaScriptSerializer {MaxJsonLength=12000000,RecursionLimit=32},()=>stopping));
-            }
-            catch (Exception ex) {
-                if (nextModel != null) nextModel.Dispose();
-                nextModel = null;
-                Console.Error.WriteLine("3D недоступен, включён 2D. " + ex.Message);
-            }
-        }
-        foreach (var pair in source)
-        {
-            var layer = (Map)pair.Value;
-            if (Math.Abs(Num(layer, "pivotX", 0)) > 2 || Math.Abs(Num(layer, "pivotY", 0)) > 2 ||
-                Math.Abs(Num(layer, "tapDeg", 0)) > 360) throw new InvalidDataException("Параметры слоя");
-        }
-        var next = new Dictionary<string, Bitmap>();
-        try
-        {
-            await Task.Run(() => {
-                if(nextModel!=null)return;
-                ReadLayers(source,next);
-                if (nextModel==null && !next.ContainsKey("base")) throw new IOException("Нет слоя base");
+                string zip = Sphynx.Download(package, Root);
+                return Sphynx.Prepare(package, Root, zip, Sphynx.Digest);
             });
-            if (stopping || IsDisposed) throw new OperationCanceledException();
+            var launch = await loading;
+            if (package.Cancelled || IsDisposed) return;
+            RequireAvailable(MutexName);
+            child = Portable.Start(launch.Info, launch.Hash);
+            watch = Every(400, delegate
+            {
+                if (child.HasExited)
+                {
+                    if (child.ExitCode != 0)
+                        Console.Error.WriteLine("Сфинкс · KuroCat завершился с кодом " + child.ExitCode + ". Проверьте WebView2 Runtime.");
+                    Environment.ExitCode = child.ExitCode;
+                    Application.ExitThread();
+                }
+                else if (pending) ShowPet();
+            });
         }
         catch (Exception ex)
         {
-            foreach (var bmp in next.Values) bmp.Dispose();
-            next.Clear();
-            if (nextModel == null || stopping || IsDisposed) {if(nextModel!=null) nextModel.Dispose();throw;}
-            Warn("2D недоступен. " + ex.Message);
+            if (package.Cancelled || IsDisposed) return;
+            Console.Error.WriteLine("Сфинкс · " + ex.Message);
+            Environment.ExitCode = 1;
+            Application.ExitThread();
         }
-        foreach (var bitmap in layers.Values) bitmap.Dispose();
-        if (model != null) model.Dispose();
-        layers = next;
-        ClearFrames();
-        foreach(var spec in source.Values)((Map)spec).Remove("dataUrl");
-        failed=false;
-        sprite = nextSprite;
-        model = nextModel;
-        original = raw;
-        options.Model = model != null && (layers.Count == 0 || preferModel);
-        breath = amplitude;
     }
-    void Tick()
+
+    delegate bool Callback(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr state);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr window, StringBuilder title, int size);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+
+    internal static IntPtr PetWindow(int process)
     {
-        if (!Visible || menu.Visible || options.Paused)
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr window, IntPtr state)
         {
-            if (active.Length > 0 || left || right || mouse)
-            {
-                active = "";
-                left = right = mouse = false;
-                Present();
-            }
-            return;
-        }
-        if (DateTime.UtcNow > check)
-        {
-            check = DateTime.UtcNow.AddSeconds(2);
-            if (!Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(Bounds))) Apply();
-        }
-        if (original == null) return;
-        tick = (tick + 1) % 1200;
-        if (options.Motion != 0)
-        {
-            active = "";
-            mouse = false;
-            blink = tick % 152 < 5;
-            int cycle = options.Motion == 1 ? 12 : 16;
-            left = tick % cycle < cycle / 2 - 1;
-            right = tick % cycle >= cycle / 2 && tick % cycle < cycle - 1;
-            if (options.Motion == 1 && !dragging)
-            {
-                var area = Screen.FromRectangle(Bounds).WorkingArea;
-                Left = Wardrobe.Walk(Left, area.Left, area.Right - Width, Math.Max(1, Width / 117), ref direction);
-            }
-            Present();
-            return;
-        }
-        if (tick % 8 == 0)
-        {
-            int value = (int)(GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero)).ToInt64() & 1023);
-            if (value != language) { language = value; Present(); }
-        }
-        // Current physical key state only. No hooks, input history or typed strings.
-        string pressed = "";
-        foreach (string row in keys) foreach (char c in row) if (Down((Keys)c)) pressed += c;
-        bool l = pressed.Any(c => "QWERTASDFGZXCVB".Contains(c)) || Down(Keys.Space) || Down(Keys.Tab) ||
-            Down(Keys.LShiftKey) || Down(Keys.LControlKey) || Down(Keys.D1) || Down(Keys.D2) || Down(Keys.D3) || Down(Keys.D4) || Down(Keys.D5);
-        bool r = pressed.Any(c => "YUIOPHJKLNM".Contains(c)) || Down(Keys.Enter) || Down(Keys.Back) ||
-            Down(Keys.RShiftKey) || Down(Keys.RControlKey) || Down(Keys.D6) || Down(Keys.D7) || Down(Keys.D8) || Down(Keys.D9) || Down(Keys.D0);
-        bool m = Down(Keys.LButton) || Down(Keys.RButton);
-        bool closed = tick % 152 < 5;
-        bool changed = pressed != active || l != left || r != right || m != mouse || blink != closed;
-        active = pressed;
-        left = l;
-        right = r;
-        mouse = m;
-        blink = closed;
-        if (changed || (breath>0 && LastBreath!=Breath)) Present();
+            uint pid;
+            if (GetWindowThreadProcessId(window, out pid) == 0 || pid != process) return true;
+            var title = new StringBuilder(96);
+            if (GetWindowText(window, title, title.Capacity) == 0 || title.ToString() != "KuroCat") return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
     }
-    void Layer(Graphics g, string name, Rectangle rect, bool tapped)
+
+    protected override void Open()
     {
-        Bitmap image;
-        if (!layers.TryGetValue(name, out image)) return;
-        var save = g.Save();
-        if (tapped)
-        {
-            var data = (Map)((Map)sprite["layers"])[name];
-            float x = Width * (float)Num(data, "pivotX", .5);
-            float y = bodyHeight * (float)Num(data, "pivotY", .7);
-            g.TranslateTransform(x,y);
-            g.RotateTransform((float)Num(data, "tapDeg", 0));
-            g.TranslateTransform(-x,-y);
-        }
-        g.DrawImage(image, rect);
-        g.Restore(save);
+        pending = true;
+        ShowPet();
     }
-    void Knit(Graphics g)
+
+    void ShowPet()
     {
-        var save = g.Save();
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        g.TranslateTransform(Width * .5f, bodyHeight * .82f);
-        float scale = Math.Min(Width, bodyHeight) / 300f;
-        g.ScaleTransform(scale, scale);
-        float phase = (float)Math.Sin(tick * Math.PI / 8);
-        using (var wool = new Pen(Color.FromArgb(230, 104, 65), 4))
-        using (var detail = new Pen(Color.FromArgb(255, 188, 143), 2))
-        using (var stick = new Pen(Color.FromArgb(243, 206, 154), 4))
-        using (var ball = new SolidBrush(wool.Color))
+        if (package.Cancelled || child == null) return;
+        try { if (Wake(child, WakeName)) pending = false; }
+        catch (UnauthorizedAccessException ex)
         {
-            stick.StartCap = stick.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-            g.DrawBezier(wool, 22, 8, 48, 34, 50, 0, 77, 18);
-            g.FillEllipse(ball, 67, 8, 36, 36);
-            for (int i = 0; i < 4; i++) g.DrawArc(detail, 68 + i * 4, 10, 19, 30, -85, 145);
-            g.DrawLine(stick, -54, 18 + phase * 7, 18, -17 - phase * 3);
-            g.DrawLine(stick, 54, 18 - phase * 7, -18, -17 + phase * 3);
-            int rows = 3 + Math.Min(6, tick / 24);
-            for (int y = 0; y < rows; y++)
-            for (int x = -24; x < 24; x += 6)
-            {
-                float v = y * 4 + phase;
-                g.DrawLine(wool, x, v, x + 6, v);
-                g.DrawLine(detail, x, v, x + 3, v + 3);
-            }
+            pending = false;
+            Console.Error.WriteLine("Сфинкс · Не удалось показать окно. " + ex.Message);
         }
-        g.Restore(save);
     }
+
+    internal static bool Wake(Process process, string name)
+    {
+        if (process.HasExited || PetWindow(process.Id) == IntPtr.Zero) return false;
+        try
+        {
+            using (var wake = System.Threading.EventWaitHandle.OpenExisting(name, EventWaitHandleRights.Modify))
+                return wake.Set();
+        }
+        catch (System.Threading.WaitHandleCannotBeOpenedException) { return false; } // Native listener starting.
+    }
+
     protected override void StopModule()
     {
-        stopping = true;
-        try { Save(); } catch (IOException e) { System.Diagnostics.Trace.WriteLine(e.Message); }
-        if(animation!=null)animation.Dispose();
-        if(layer!=null)layer.Dispose();
-        ClearFrames();
-        menu.Dispose();
-        if (model != null) model.Dispose();
-        foreach (var b in layers.Values) b.Dispose();
+        package.Dispose();
+        if (watch != null) watch.Dispose();
+        // Allow Portable's cancellation handler to stop curl and remove its
+        // partial file even when the owner goes away in the middle of a fetch.
+        if (loading != null && !loading.IsCompleted)
+        {
+            try { loading.Wait(2000); }
+            catch (AggregateException ex)
+            {
+                foreach (var error in ex.Flatten().InnerExceptions)
+                    if (!(error is OperationCanceledException)) Console.Error.WriteLine("Сфинкс · " + error.Message);
+            }
+        }
+        if (child != null) using (child) StopPet(child);
+    }
+
+    internal static void StopPet(Process process)
+    {
+        // Never stop by process name. r5 owns a kill-on-close WebView2 job.
+        // Leave time for its exit handler to flush state before the hub timeout.
+        for (int i = 0; i < 16 && !process.HasExited; i++)
+        {
+            IntPtr window = PetWindow(process.Id);
+            if (window != IntPtr.Zero && PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) break;
+            process.WaitForExit(60);
+        }
+        if (process.WaitForExit(2400)) return;
+        try { process.Kill(); }
+        catch (InvalidOperationException) { if (!process.HasExited) throw; }
+        if (!process.WaitForExit(700)) throw new TimeoutException("KuroCat не завершился.");
     }
 }

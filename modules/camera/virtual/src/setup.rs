@@ -17,6 +17,19 @@ const MARKER: &str = "sTools Camera Source 1";
 const SUB: &str = "InprocServer32";
 const PRODUCT: &str = "sTools Camera";
 const SOURCE: &str = "sTools.CameraSource.dll";
+const ALTERNATE: &str = "sTools.CameraSource.B.dll";
+
+// Only the two embedded paths are valid COM targets. A running Windows
+// Frame Server can retain a mapped DLL after the last client disconnects.
+// Publishing the other slot never replaces a mapped executable in place.
+fn slots(dir: &str) -> [String; 2] {
+    [format!(r"{dir}\{SOURCE}"), format!(r"{dir}\{ALTERNATE}")]
+}
+
+static STAGE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+fn stage(code: i32) {
+    STAGE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
 // Neither the user who requested UAC nor another unprivileged user can
 // replace executable code loaded into Frame Server. No inherited write ACEs.
 const ACCESS: PCWSTR = w!("O:BAG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;BU)(A;;FRFX;;;LS)");
@@ -121,14 +134,14 @@ fn protected(path: &str) -> Result<()> {
 }
 struct Key(HKEY);
 impl Key {
-    fn open(root: HKEY, key: &str) -> Result<Self> {
+    fn open(root: HKEY, key: &str, write: bool) -> Result<Self> {
         let mut result = HKEY::default();
         unsafe {
             RegOpenKeyExW(
                 root,
                 &HSTRING::from(key),
                 Some(REG_OPTION_OPEN_LINK.0),
-                KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+                KEY_READ | KEY_WOW64_64KEY | if write { KEY_SET_VALUE } else { KEY_READ },
                 &mut result,
             )
             .ok()?;
@@ -298,55 +311,75 @@ fn install(dir: &str, file: &str) -> Result<()> {
     }
     result
 }
-fn registered(dir: &str, file: &str) -> Result<Key> {
-    let key = Key::open(HKEY_LOCAL_MACHINE, CLASS)?;
+struct Registration {
+    key: Key,
+    server: Key,
+    selected: usize,
+}
+
+fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registration> {
+    stage(1);
+    let key = Key::open(HKEY_LOCAL_MACHINE, CLASS, false)?;
     key.matches("", MARKER)?;
     key.shape(1, 1)?;
-    let server = Key::open(key.0, SUB)?;
-    server.matches("", file)?;
+    let server = Key::open(key.0, SUB, write)?;
     server.matches("ThreadingModel", "Both")?;
     server.shape(0, 2)?;
+    // The alternate name is longer, so try it first. Accept exact REG_SZ
+    // values only, including the terminator. Never use a registry path for IO.
+    let selected = if server.matches("", &files[1]).is_ok() {
+        1
+    } else {
+        server.matches("", &files[0])?;
+        0
+    };
+    stage(2);
     path_check(dir, true)?;
     protected(dir)?;
-    // Never touch user data, unrelated registry entries or extra files.
+    stage(3);
     for entry in fs::read_dir(dir)? {
-        require(entry?.file_name() == SOURCE)?;
+        let name = entry?.file_name();
+        require(name == SOURCE || name == ALTERNATE)?;
     }
-    if Path::new(file).try_exists()? {
-        path_check(file, false)?;
-        protected(file)?;
-    }
-    Ok(key)
-}
-fn update(dir: &str, file: &str) -> Result<()> {
-    // Secure, fixed Program Files directory. The old, verified registration
-    // stays in place. A failed write or sharing violation leaves it untouched.
-    let _registration = registered(dir, file)?;
-    let staged = format!(r"{file}.{}.new", std::process::id());
-    require(!Path::new(&staged).try_exists()?)?;
-    let result = (|| {
-        write_dll(&staged)?;
-        unsafe {
-            MoveFileExW(
-                &HSTRING::from(&staged),
-                &HSTRING::from(file),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
+    for file in files {
+        if Path::new(file).try_exists()? {
+            path_check(file, false)?;
+            protected(file)?;
         }
-    })();
-    if result.is_err() && Path::new(&staged).try_exists()? {
-        path_check(&staged, false)?;
-        fs::remove_file(&staged)?;
     }
-    result
+    Ok(Registration { key, server, selected })
 }
-fn remove(dir: &str, file: &str) -> Result<()> {
-    let key = registered(dir, file)?;
+
+fn update(dir: &str) -> Result<()> {
+    let files = slots(dir);
+    let reg = registered(dir, &files, true)?;
+    let file = &files[1 - reg.selected];
+    // This is the inactive slot. Never delete or rewrite the live slot.
+    // An interrupted previous update can be recovered on the next attempt.
+    stage(4);
     if Path::new(file).try_exists()? {
         fs::remove_file(file)?;
     }
-    erase(key.0, SUB)?;
-    drop(key);
+    stage(5);
+    write_dll(file)?;
+    stage(6);
+    reg.server.matches("", &files[reg.selected])?;
+    reg.server.set("", file)
+}
+fn remove(dir: &str) -> Result<()> {
+    let files = slots(dir);
+    let reg = registered(dir, &files, false)?;
+    stage(4);
+    for slot in [1 - reg.selected, reg.selected] {
+        let file = &files[slot];
+        if Path::new(file).try_exists()? {
+            fs::remove_file(file)?;
+        }
+    }
+    stage(6);
+    drop(reg.server);
+    erase(reg.key.0, SUB)?;
+    drop(reg.key);
     erase(HKEY_LOCAL_MACHINE, CLASS)?;
     fs::remove_dir(dir)?;
     Ok(())
@@ -373,12 +406,16 @@ fn run() -> Result<()> {
     let (dir, file) = paths()?;
     match command {
         Operation::Install => install(&dir, &file),
-        Operation::Update => update(&dir, &file),
-        Operation::Remove => remove(&dir, &file),
+        Operation::Update => update(&dir),
+        Operation::Remove => remove(&dir),
     }
 }
 fn main() {
     if let Err(e) = run() {
+        let step = STAGE.load(std::sync::atomic::Ordering::Relaxed);
+        if step != 0 && e.code() == E_ACCESSDENIED {
+            std::process::exit(0x5300 + step);
+        }
         std::process::exit(e.code().0);
     }
 }
@@ -388,6 +425,11 @@ mod tests {
     use super::*;
     #[test]
     fn immutable_payload_and_verbs() {
+        let files = slots(r"C:\Program Files\sTools Camera");
+        assert_ne!(files[0], files[1]);
+        assert!(files[1].len() > files[0].len());
+        assert_eq!(files[0], r"C:\Program Files\sTools Camera\sTools.CameraSource.dll");
+        assert_eq!(files[1], r"C:\Program Files\sTools Camera\sTools.CameraSource.B.dll");
         assert_eq!(&DLL[..2], b"MZ");
         assert!(DLL.len() > 4096 && DLL.len() < 2 * 1024 * 1024);
         assert_eq!(verb(&["--install".into()]).unwrap(), Operation::Install);

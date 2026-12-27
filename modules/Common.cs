@@ -101,7 +101,7 @@ abstract class Orbit : Form
         return GetAsyncKeyState((int)k) < 0;
     }
     protected static string Root =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrbitHub");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sTools");
     static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
     protected static Color Surface = Dark ? Color.FromArgb(27, 29, 33) : Color.FromArgb(233, 230, 226);
     protected static Color Ink = Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
@@ -463,7 +463,7 @@ abstract class Orbit : Form
         public readonly Keys Key;
         public Shortcut(uint mask, Keys key) { Mods = mask; Key = key; }
     }
-    static readonly System.Collections.Generic.Dictionary<string, Shortcut> shortcuts =
+    static System.Collections.Generic.Dictionary<string, Shortcut> shortcuts =
         ReadShortcuts(Environment.GetEnvironmentVariable("STOOLS_KEYS"));
     static System.Collections.Generic.Dictionary<string, Shortcut> ReadShortcuts(string value)
     {
@@ -482,11 +482,38 @@ abstract class Orbit : Form
     {
         Shortcut value;
         if (shortcuts.TryGetValue(id.ToString(), out value)) return value;
+#if CAMERA
+        if(id>=Keys.F13 && id<=Keys.F17)return new Shortcut(0,Keys.None);
+        if(id==Keys.F9)return new Shortcut(0,Keys.F9);
+#endif
 #if PREVIEW
         if (id == Keys.Space) return new Shortcut(0,id);
 #endif
         return new Shortcut(3,id);
     }
+#if CAMERA
+    protected virtual void BindCameraKeys(){}
+    void ReloadCameraKeys(string path)
+    {
+        try
+        {
+            var info=new FileInfo(path);
+            if(!info.Exists || info.Length>512 || (info.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("Проверьте сочетания клавиш камеры.");
+            string line;
+            using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+            using(var input=new StreamReader(file))line=input.ReadToEnd();
+            var map=ReadShortcuts(line);
+            if(map.Count!=6 || new[]{"F9","F13","F14","F15","F16","F17"}.Any(k=>!map.ContainsKey(k)))
+                throw new InvalidDataException("Получены не все сочетания клавиш камеры.");
+            foreach(int id in hotkeys.Keys)if(Windows)UnregisterHotKey(Handle,id);
+            actions.Clear();hotkeys.Clear();
+            shortcuts=map;
+            BindCameraKeys();
+        }
+        catch(Exception ex){Warn(ex.GetBaseException().Message);}
+    }
+#endif
     protected static Keys EffectiveKey(Keys id) { return Binding(id).Key; }
     protected static uint EffectiveModifiers(Keys id) { return Binding(id).Mods; }
     protected static uint CurrentModifiers()
@@ -589,10 +616,14 @@ abstract class Orbit : Form
             // SSL3/TLS1.0, which GitHub rejects. Defer protocol choice to Windows.
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush=true });
-#if CAMERA
-            if (args.Length==1 && args[0]=="--check-rtx")
+#if CLEAN_ARCHIVE
+            if (args.Length == 2 && args[1] == "--remove-content")
             {
-                return NvidiaProbe.Worker();
+                using (var owner = Process.GetProcessById(Int32.Parse(args[0])))
+                using (var packages = new Portable())
+                using (var cancel = new System.Threading.Timer(delegate { if (owner.HasExited) packages.Dispose(); }, null, 1000, 1000))
+                    packages.RemoveContent(Root, Id);
+                return Environment.ExitCode;
             }
 #endif
 #if PRELOAD
@@ -604,6 +635,9 @@ abstract class Orbit : Form
                     Tool.Preload(download);
                 return Environment.ExitCode;
             }
+#endif
+#if CAMERA
+            CameraIdentity.Begin();
 #endif
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
@@ -618,11 +652,18 @@ abstract class Orbit : Form
             {
                 int pid = 0;
                 if (args.Length > 0 && !Int32.TryParse(args[0], out pid)) throw new ArgumentException("Ожидался PID sTools.");
+#if CAMERA
+                string keyPath=Path.ChangeExtension(Application.ExecutablePath,self+".keys");
+                using(var reload=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,IpcPrefix+"keys-"+self))
+#endif
                 using (var stop = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
                     IpcPrefix + "stop-" + self))
                 using (var parent = args.Length > 0 ? Process.GetProcessById(pid) : null)
                 using (Orbit app = new Tool())
                 {
+#if CAMERA
+                    CameraIdentity.Attach(app, Root, pid, HostPath);
+#endif
                     app.FormClosing += delegate(object s, FormClosingEventArgs e)
                     {
                         if (e.CloseReason != CloseReason.UserClosing) return;
@@ -634,6 +675,9 @@ abstract class Orbit : Form
                     using (var timer = Every(100, delegate {
                         if (!started) return;
                         if (stop.WaitOne(0) || (parent != null && parent.HasExited)) Application.ExitThread();
+#if CAMERA
+                        else if(reload.WaitOne(0))app.ReloadCameraKeys(keyPath);
+#endif
                         else if (signal.WaitOne(0))
                         {
                             try { app.Open(); }
@@ -649,7 +693,14 @@ abstract class Orbit : Form
                             started = true;
                             if (!stop.WaitOne(0) && (parent == null || !parent.HasExited)) Application.Run();
                         }
-                        finally { timer.Stop(); app.StopModule(); }
+                        finally {
+                            timer.Stop();app.StopModule();
+#if CAMERA
+                            try{File.Delete(keyPath);}
+                            catch(IOException ex){Console.Error.WriteLine(ex.Message);}
+                            catch(UnauthorizedAccessException ex){Console.Error.WriteLine(ex.Message);}
+#endif
+                        }
                     }
                 }
             }

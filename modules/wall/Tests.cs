@@ -1,109 +1,145 @@
 #if WALL_TEST
 using System;
+using System.Diagnostics;
 using System.IO;
-using System.Drawing;
-using System.Drawing.Imaging;
-using System.Linq;
-using System.Web.Script.Serialization;
+using System.IO.Compression;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 partial class Tool
 {
     static int checks;
-    static void Check(bool value,string label)
+    static void Check(bool success,string label)
     {
-        if(!value)throw new Exception(label);
+        if(!success)throw new Exception(label);
         checks++;
     }
-    static void Reject(Action action)
+    static string HashText(string text)
     {
-        try{action();}catch(InvalidDataException){checks++;return;}
-        throw new Exception("Invalid wallpaper accepted");
+        using(var bytes=new MemoryStream(Encoding.UTF8.GetBytes(text)))return Portable.Hash(bytes);
     }
-    static void CheckPlayback()
+    static void Add(ZipArchive zip,string name,string text)
     {
-        var scene=new Scene{Playlist=new[]{0,5,14},Interval=5,Mode=0,NightMode=17,DayNight=true};
-        var day=new DateTime(2026,1,1,12,30,0);
-        var night=new DateTime(2026,1,1,22,10,0);
-        var player=new Playback(scene,23);
-        Check(player.Tick(0,day)==0 && player.Tick(299999,day)==0,"Early advance");
-        Check(player.Tick(300000,day)==5 && player.Tick(300001,day)==5,"Periodic advance");
-        Check(player.Tick(345000,day)==5 && player.Tick(350000,night)==17,"Night");
-        Check(player.Tick(4000000,day)==5 && player.Tick(4255000,day)==14,"Resume day");
-        player.Suspend();
-        Check(player.Tick(8500000,day)==14 && player.Tick(8800000,day)==0,"Resume without skipping");
-        player.Move(-1);
-        Check(player.DayMode==14,"Previous wraps");
-        scene.Interval=0;
-        var manual=new Playback(scene,50);
-        Check(manual.Tick(0,day)==0 && manual.Tick(1000000000,day)==0,"Manual");
-        scene.Mode=3;
-        var intro=new Playback(scene,33);
-        Check(intro.DayMode==3,"First selection");
-        intro.Move(1);Check(intro.DayMode==0,"Playlist starts after selection");
-        scene.Mode=0;scene.Interval=5;scene.Shuffle=true;
-        for(int seed=0;seed<48;seed++)
+        using(var file=zip.CreateEntry(name).Open())
         {
-            var random=new Playback(scene,seed);
-            int last=-1;
-            for(int cycle=0;cycle<6;cycle++)
+            byte[] data=Encoding.UTF8.GetBytes(text);
+            file.Write(data,0,data.Length);
+        }
+    }
+
+    static void LocalPackage()
+    {
+        // This is a tiny inert fixture. It is never executed, installed
+        // in a real profile or used to satisfy the pinned release checks.
+        const string app="Not an executable",css="div{color:red}";
+        const int length=17+14;
+        string folder=Path.Combine(Path.GetTempPath(),"sTools-wall-"+Guid.NewGuid().ToString("N"));
+        string file=Path.Combine(folder,"fixture.zip"),dest=Path.Combine(folder,"copy");
+        string program=HashText(app);
+        string digest=HashText("AsciiLive.exe\n"+program+"\nui/scene.css\n"+HashText(css)+"\n");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using(var output=File.Open(file,FileMode.CreateNew,FileAccess.Write))
+            using(var zip=new ZipArchive(output,ZipArchiveMode.Create))
             {
-                var entries=new int[scene.Playlist.Length];
-                for(int i=0;i<entries.Length;i++)
+                Add(zip,"ui/scene.css",css);
+                Add(zip,"AsciiLive.exe",app);
+            }
+            using(var package=new Portable())
+            {
+                string archiveHash;
+                using(var data=File.OpenRead(file))archiveHash=Portable.Hash(data);
+                package.Extract(file,archiveHash,dest,length);
+                Func<bool> valid=()=>VerifyTree(dest,package,length,2,digest,program);
+                Check(valid() && File.Exists(file),"extract ZIP and retain original");
+                Check(!VerifyCatalog(dest,package),"synthetic package cannot pass release validation");
+                string saver=Path.Combine(dest,"AsciiLive.scr");
+                File.Copy(Path.Combine(dest,"AsciiLive.exe"),saver);
+                Check(valid(),"official screen saver copy is optional");
+                File.WriteAllText(saver,new string('X',app.Length),new UTF8Encoding(false));
+                Check(!valid(),"reject a replacement screen saver");
+                File.Delete(saver);
+                string script=Path.Combine(dest,"ui","scene.css");
+                File.WriteAllText(script,new string('x',css.Length),new UTF8Encoding(false));
+                Check(!valid(),"detect same-length resource modification");
+                package.Extract(file,archiveHash,dest,length);
+                Check(valid(),"repair from checked cache");
+                string extra=Path.Combine(dest,"unexpected.dll");
+                File.WriteAllText(extra,"");
+                Check(!valid() && File.Exists(extra),"reject and preserve unknown file");
+                File.Delete(extra);
+                File.Delete(script);
+                Check(!valid(),"missing resource");
+                try
                 {
-                    entries[i]=random.DayMode;
-                    Check(entries[i]!=last,"Shuffle repeat");
-                    last=entries[i];random.Move(1);
+                    package.Extract(file,new string('0',64),dest,length);
+                    throw new Exception("bad archive accepted");
                 }
-                Check(entries.OrderBy(x=>x).SequenceEqual(scene.Playlist),"Shuffle missing scene");
+                catch(InvalidDataException){Check(!File.Exists(script),"hash verified before extraction");}
             }
         }
-        foreach(int start in new[]{0,330,420,1200,1439})
-        foreach(int end in new[]{0,60,370,1040,1370})
+        finally{Directory.Delete(folder,true);}
+        var cancelled=new Portable();
+        cancelled.Dispose();
+        try{Preload(cancelled);throw new Exception("cancelled download continued");}
+        catch(OperationCanceledException){checks++;}
+    }
+
+    static void LocalEvents()
+    {
+        // Never address the user's AsciiLive. Exercise the same IPC path
+        // with isolated names and a hidden WinForms test window.
+        Check(!OwnUi(null),"external session cannot be owned");
+        string prefix="sTools-wall-test-"+Guid.NewGuid().ToString("N");
+        string gate=prefix+"-mutex",name=prefix+"-event";
+        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,name))
         {
-            if(start==end)continue;
-            scene.DayStart=start;scene.NightStart=end;
-            for(int minute=0;minute<1440;minute++)
+            Check(!Signal(gate,name,()=>true) && !signal.WaitOne(0),"no unguarded signals");
+            using(var mutex=new Mutex(false,gate))
             {
-                var local=day.Date.AddMinutes(minute);
-                bool dayTime=(minute+1440-start)%1440<(end+1440-start)%1440;
-                Check(scene.IsNight(local)!=dayTime,"Overnight schedule");
-                Check(ReadTime(TimeText(minute))==minute,"Stored local time");
-            }
-        }
-        foreach(string value in new[]{"24:00","10:60","10:0","-1:00","12","a:b",""})Reject(()=>ReadTime(value));
-        foreach(string value in new[]{"#123","-1","#FFx000","1234567","A A A A"})Reject(()=>ReadTint(value));
-        Check(ReadTint(" #fA8080 ")==0xfa8080 && ReadTint("")==-1,"Tint");
-        foreach(var invalid in new[]{new Scene{DayNight=true,NightStart=420},new Scene{DayStart=-1},new Scene{NightMode=30},
-            new Scene{Playlist=null},new Scene{Playlist=new[]{1,1}},new Scene{Playlist=new[]{0,20}},
-            new Scene{Playlist=new[]{-1}},new Scene{Interval=1},new Scene{Tint=0x1000000}})Reject(invalid.Validate);
-        var data=new JavaScriptSerializer();
-        var legacy=data.Deserialize<Scene>("{\"Mode\":2,\"Palette\":7}");
-        legacy.Validate();
-        Check(legacy.Playlist.Length==0 && !legacy.Clock && !legacy.DayNight && legacy.Tint==-1,"Legacy");
-        scene.Tint=0xbffccb;scene.Clock=true;scene.Covered=true;
-        var saved=data.Deserialize<Scene>(data.Serialize(scene));saved.Validate();
-        Check(saved.Clock && saved.Covered && saved.Playlist.SequenceEqual(scene.Playlist) && saved.InkColor.G==252,"Storage");
-        var bounds=new Rectangle(-1920,0,1920,1080);
-        var work=new Rectangle(-1920,0,1920,1032);
-        Check(Occluded(legacy,bounds,work,bounds) && !Occluded(legacy,bounds,work,work) &&
-           Occluded(saved,bounds,work,work) && !Occluded(saved,bounds,work,new Rectangle(0,0,1920,1080)),"Screen occlusion");
-        using(var file=new MemoryStream())
-        {
-            using(var image=Still(new Size(321,185),saved,null))image.Save(file,ImageFormat.Png);
-            file.Position=0;
-            using(var bitmap=new Bitmap(file))
-            {
-                int visible=0;
-                for(int y=0;y<185;y+=2)for(int x=0;x<321;x+=2)
+                Check(!Signal(gate,prefix+"-missing",()=>true),"pending until upstream listener exists");
+                Check(!Signal(gate,name,()=>OwnUi(null)) && !signal.WaitOne(0),"foreign exit rejected");
+                Check(Signal(gate,name,()=>true) && signal.WaitOne(0) && !signal.WaitOne(0),"open once");
+                if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+                using(var self=Process.GetCurrentProcess())
                 {
-                    var color=bitmap.GetPixel(x,y);
-                    Check(color.A==255,"Unexpected alpha");
-                    if(color.G>64)visible++;
+                    var window=new NativeWindow();
+                    try
+                    {
+                        window.CreateHandle(new CreateParams());
+                        Check(Signal(gate,name,()=>OwnUi(self)) && signal.WaitOne(0),"own hidden UI can exit");
+                    }
+                    finally{window.DestroyHandle();}
                 }
-                Check(visible>36 && visible<14500,"No rendered glyphs or clock");
             }
         }
-        Console.WriteLine("Wallpaper timeline, shuffle, mixed monitors, import and RGB tests passed · "+checks);
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        var info=StartInfo();
+        Check(!info.UseShellExecute && String.IsNullOrEmpty(info.Arguments),"plain gallery launch");
+        Check(info.FileName==Path.Combine(Root,"AsciiLive","1.7.1","AsciiLive.exe") &&
+              info.WorkingDirectory==Path.GetDirectoryName(info.FileName),"pinned program folder");
+        Check(Archive==Path.Combine(Root,"AsciiLive","1.7.1.zip") && Compressed==54989293,
+            "catalog download location");
+        Check(AsciiSource.EndsWith("/v1.7.1/AsciiLive-win-x64.zip",StringComparison.Ordinal) &&
+            AsciiArchive=="a6afaa2e4b6cbf2d544c9836a10adc77c7c14ab24104f9b915e0c7a2d9f9c1e3","release metadata");
+        Check(SingleInstance=="AsciiLive.SingleInstance" && ShowEvent=="AsciiLive.ShowGallery" &&
+              ExitEvent=="AsciiLive.Exit","v1.7.1 signal names");
+        LocalPackage();LocalEvents();
+        if(args.Length>0)using(var package=new Portable())
+        {
+            Check(VerifyCatalog(args[0],package),"original portable release");
+            if(args.Length>1)Check(!VerifyCatalog(args[1],package),"modified catalog");
+            if(args.Length>2)
+            using(var zip=File.OpenRead(args[2]))
+                Check(zip.Length==Compressed && package.CheckedHash(zip)==AsciiArchive,"original ZIP digest");
+        }
+        Console.WriteLine("AsciiLive adapter: "+checks+" checks passed");
     }
 }
 #endif

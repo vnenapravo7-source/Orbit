@@ -8,9 +8,9 @@ using System.Threading;
 sealed partial class CameraOptions
 {
     internal Effect Features;
-    internal bool LightPerson,PrioritizeQuality;
+    internal bool PrioritizeQuality;
     internal int TargetHeight,Strength,Lens;
-    internal int DvdNoise=18,NvidiaCleanMode=1,NvidiaSuperMode=1,NvidiaSharp=55;
+    internal int FrameSpeed=50;
     internal string ModelFolder;
     internal QualityReport Report;
 }
@@ -86,18 +86,17 @@ sealed partial class SuperResolution:IDisposable
         BeginFrame(options);
         Effect mask=options.Features;
         if(options.CompareOriginal || options.Hidden)return fallback;
-        bool face=Has(mask,Effect.Framing),hair=Has(mask,Effect.Hair) && (options.LightPerson||options.Background!=Backdrop.Off);
+        bool face=Has(mask,Effect.Framing),hair=Has(mask,Effect.Hair) && options.Background!=Backdrop.Off;
         bool depth=Has(mask,Effect.Depth) && options.Background==Backdrop.Off;
         if(!depth)sample.Standby|=mask&Effect.Depth;
-        bool videoMatte=Has(mask,Effect.VideoMatte) && (options.LightPerson||options.Background!=Backdrop.Off);
-        bool detect=Has(mask,Effect.Relight);
-        if(!face && !hair && !depth && !detect && !videoMatte)
+        bool videoMatte=Has(mask,Effect.VideoMatte) && options.Background!=Backdrop.Off;
+        if(!face && !hair && !depth && !videoMatte)
         {
             if(portrait!=null){portrait.Dispose();portrait=null;}
             return fallback;
         }
         if(portrait==null)portrait=new PortraitEngine(options.ModelFolder,message);
-        portrait.Update(face,hair,depth,options.Hardware,options.PrioritizeQuality?0:options.QualityTier,detect,
+        portrait.Update(face,hair,depth,options.Hardware,options.PrioritizeQuality?0:options.QualityTier,false,
             videoMatte,options.VisionGpu);
         portrait.Submit(frame);
         int failures,cpu;
@@ -136,7 +135,7 @@ sealed partial class SuperResolution:IDisposable
     }
     void Fail(Effect flag,Exception error)
     {
-        Drop(flag);DropExtra(flag);failure.Add(flag);sample.Failed|=flag;
+        Drop(flag);failure.Add(flag);sample.Failed|=flag;
         note="Ошибка модели. "+error.GetBaseException().Message;
         message(note);
     }
@@ -181,22 +180,10 @@ sealed partial class SuperResolution:IDisposable
         stopwatch.Restart();
         try
         {
-            FastDvd(ref frame);
-            TreatPortrait(frame);
-            if(Has(features,Effect.PortraitLight))
-            {
-                if(options.Mask!=null)
-                {
-                    var previous=measure?FrameProbe.Read(frame):null;
-                    FrameOps.PortraitLight(frame,options.Mask,options.Strength);
-                    Track(Effect.PortraitLight,previous,frame);
-                }
-                else sample.Waiting|=Effect.PortraitLight;
-            }
             if(portrait!=null)
             {
                 var previous=measure?FrameProbe.Read(frame):null;
-                portrait.Apply(ref frame);
+                portrait.Apply(ref frame,options.FrameSpeed);
                 sample.Face=portrait.OutputFace;
                 if(Has(features,Effect.Framing) && sample.Face.IsEmpty)sample.Waiting|=Effect.Framing;
                 if(Has(features,Effect.Depth) && !Has(sample.Standby,Effect.Depth) && !portrait.UsedDepth)sample.Waiting|=Effect.Depth;
@@ -217,27 +204,9 @@ sealed partial class SuperResolution:IDisposable
                 Track(features&(Effect.Stabilize|Effect.Lens),previous,frame);
             }
 
-            Run(Effect.Noise,ref frame,2);
-            Run(Effect.Deblock,ref frame,2);
-            Run(Effect.Night,ref frame,2);
             Run(Effect.Motion,ref frame,2);
             Run(Effect.Detail,ref frame,2);
             var target=FrameOps.Fit(frame.Size,options.TargetHeight);
-            ScaleLive(ref frame,target);
-            if(Has(features,Effect.Upscale))
-            {
-                int k=CameraAssets.Factor(Effect.Upscale,frame.Height,target.Height);
-                if(k==2)sample.Waiting|=Effect.Upscale;
-                else
-                {
-                    if((long)frame.Width*frame.Height*k*k>36000000L)
-                    {
-                        var intermediate=new Size(target.Width*2/k,target.Height*2/k);
-                        FrameOps.Replace(ref frame,FrameOps.Scale(frame,intermediate,true));
-                    }
-                    Run(Effect.Upscale,ref frame,k);
-                }
-            }
             if(frame.Size!=target)
                 FrameOps.Replace(ref frame,FrameOps.Scale(frame,target,options.PrioritizeQuality));
             if(multi)

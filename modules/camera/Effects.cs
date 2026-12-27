@@ -8,6 +8,7 @@ using System.Drawing.Imaging;
 // at any camera FPS. A bright frame alone can never reveal the video.
 sealed class CoverGesture
 {
+    internal int HoldMs=475;
     long stable=-1,dark=-1,last=-1,previousClear=-1;
     int clearSamples,darkSamples;
     bool armed;
@@ -56,7 +57,7 @@ sealed class CoverGesture
             }
             darkSamples++;
             confidence=Math.Max(dim,red)/64.0;
-            progress=Math.Max(.01,Math.Min(1,(now-dark)/475.0));
+            progress=Math.Max(.01,Math.Min(1,(now-dark)/(double)Math.Max(250,Math.Min(2500,HoldMs))));
             if(progress<1 || darkSamples<4)return false;
             Reset();
             return true;
@@ -101,49 +102,3 @@ sealed class CoverGesture
     }
 }
 
-// Opt-in motion shortcut, not a biometric classifier. Require three alternating
-// excursions across the preview and ignore global exposure changes.
-sealed class WaveGesture
-{
-    readonly int[] last = new int[24 * 12];
-    long previous = -100, first, cooldown;
-    int side, turns;
-    public void Reset()
-    {
-        previous = -100;
-        first = cooldown = side = turns = 0;
-    }
-    public bool Detect(Bitmap frame, long now)
-    {
-        if (now - previous < 65 || now < cooldown)
-            return false;
-        int changed = 0, sum = 0;
-        for (int y = 0; y < 12; y++)
-            for (int x = 0; x < 24; x++)
-            {
-                var pixel = frame.GetPixel((2*x+1) * frame.Width / 48, (2*y+1) * frame.Height / 24);
-                int luma = (pixel.R*3 + pixel.G*6 + pixel.B) / 10;
-                int at = y * 24 + x;
-                if (Math.Abs(last[at] - luma) > 40)
-                {
-                    changed++;
-                    sum += x;
-                }
-                last[at] = luma;
-            }
-        bool stale = previous < 0 || now - previous > 400;
-        previous = now;
-        if (stale || changed > 130 || now - first > 1800)
-            side = turns = 0;
-        if (stale || changed < 12 || changed > 130)
-            return false;
-        int next = sum < 9 * changed ? -1 : sum > 14 * changed ? 1 : 0;
-        if (next == 0 || next == side) return false;
-        if (side == 0) first = now;
-        side = next;
-        if (++turns < 4 || now - first < 350) return false;
-        cooldown = now + 5000;
-        turns = side = 0;
-        return true;
-    }
-}

@@ -8,7 +8,6 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
-include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 const MAX: u64 = 32 * 1024 * 1024;
 pub fn size(id: &str) -> String {
     let bytes = include_str!("../packages.sizes")
@@ -17,13 +16,7 @@ pub fn size(id: &str) -> String {
         .find(|x| x.0 == id)
         .and_then(|(_, n)| n.parse::<u64>().ok())
         .unwrap_or_default();
-    let bytes = bytes
-        + match id {
-            "pets" => 62_243_681 + 59_118_123,
-            "timer" => 298_223,
-            "desktop" => 4_145_664,
-            _ => 0,
-        };
+    let bytes = bytes + crate::storage::extra_size(id);
     if bytes >= 1048576 {
         format!("{:.2} МиБ", bytes as f32 / 1048576.)
     } else {
@@ -43,7 +36,20 @@ fn decompress(packed: &[u8]) -> Result<Vec<u8>, String> {
 }
 const MANIFEST: &str = include_str!("../packages.sha256");
 pub fn root() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("OrbitHub")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("sTools")
+}
+pub fn prepare_root() -> std::io::Result<()> {
+    let dir = root();
+    let old = dir.with_file_name("OrbitHub");
+    if !dir.try_exists()? && old.is_dir() {
+        fs::rename(old, &dir)?;
+    }
+    fs::create_dir_all(&dir)?;
+    let legacy = dir.join("orbit-v2.db");
+    if legacy.is_file() && !dir.join("sTools.db").try_exists()? {
+        fs::rename(legacy, dir.join("sTools.db"))?;
+    }
+    Ok(())
 }
 pub fn module(id: &str) -> PathBuf {
     root()
@@ -68,7 +74,7 @@ fn verify(path: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn installed(id: &str) -> bool {
-    module(id).is_file() && expected(id).is_some()
+    module(id).is_file() && expected(id).is_some() && crate::storage::ready(id)
 }
 pub fn install(id: &str) -> Result<(), String> {
     expected(id).ok_or("Нет пакета")?;
@@ -80,10 +86,7 @@ pub fn install(id: &str) -> Result<(), String> {
     let tmp = dest.with_extension(format!("{}.part", std::process::id()));
     let archive = tmp.with_extension("gz");
     let result = (|| {
-        let fetched;
-        let packed = if let Some(data) = embedded(id) {
-            data
-        } else {
+        let packed = {
             let file = format!("{id}.exe.gz");
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
@@ -120,10 +123,9 @@ pub fn install(id: &str) -> Result<(), String> {
             {
                 return Err(format!("Нет доступа к {file} на GitHub. Проверьте сеть."));
             }
-            fetched = fs::read(&archive).map_err(|e| e.to_string())?;
-            &fetched[..]
+            fs::read(&archive).map_err(|e| e.to_string())?
         };
-        let raw = decompress(packed)?;
+        let raw = decompress(&packed)?;
         if format!("{:x}", Sha256::digest(&raw)) != expected(id).unwrap() {
             return Err(format!("Не совпадает SHA-256 · {id}"));
         }
@@ -139,10 +141,9 @@ pub fn install(id: &str) -> Result<(), String> {
     }
     result
 }
-/// The catalog also downloads a portable program's pinned payload. Migration
-/// only installs the launcher so a network outage cannot block sTools startup.
+/// Portable applications are downloaded with their catalog adapters.
 pub fn install_from_catalog(id: &str) -> Result<(), String> {
-    let was_installed = installed(id);
+    let was_installed = module(id).is_file();
     install(id)?;
     if let Err(e) = preload(id) {
         // A launcher without its requested payload is not a successful first
@@ -157,7 +158,7 @@ pub fn install_from_catalog(id: &str) -> Result<(), String> {
     Ok(())
 }
 fn preload(id: &str) -> Result<(), String> {
-    if matches!(id, "pets" | "timer" | "desktop") {
+    if crate::storage::bundled_program(id) {
         let result = command(id)?
             .arg(std::process::id().to_string())
             .arg("--download")
@@ -257,6 +258,22 @@ pub fn exit_reason(id: &str, status: std::process::ExitStatus) -> String {
         _ => format!("{id} · процесс завершился с кодом 0x{code:08X}."),
     }
 }
+pub fn update_camera_keys(pid:u32, keys:&str)->Result<(),String>{
+    use std::io::Write;
+    let path=module("camera").with_extension(format!("{pid}.keys"));
+    let tmp=path.with_extension(format!("{}.keys-new",std::process::id()));
+    let mut out=fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->std::io::Result<()>{
+        out.write_all(keys.as_bytes())?;
+        drop(out);
+        fs::rename(&tmp,path)
+    })();
+    if let Err(e)=result {
+        let _=fs::remove_file(tmp);
+        return Err(e.to_string());
+    }
+    signal(pid,"keys")
+}
 pub fn show(pid: u32) -> Result<(), String> {
     signal(pid, "open")
 }
@@ -321,15 +338,4 @@ mod tests {
 #[test]
 fn corrupt_gzip() {
     assert!(decompress(b"not gzip").is_err());
-}
-#[cfg(all(test, feature = "offline"))]
-#[test]
-fn check_embedded() {
-    for m in CATALOG {
-        let data = decompress(embedded(m.0).unwrap()).unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(data)),
-            expected(m.0).unwrap()
-        );
-    }
 }

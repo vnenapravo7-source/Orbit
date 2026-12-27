@@ -320,8 +320,7 @@ static class MatteTests
     {
         var options=new CameraOptions{
             ModelFolder=folder, Features=flags, Background=background, PrioritizeQuality=true,
-            LightPerson=CameraAssets.Has(flags,Effect.PortraitLight|Effect.Relight) && !bypass,
-            Strength=80,LightPower=78,LightX=-50,LightY=-45,LightZ=60,LightWarmth=13,
+            Strength=80,
             FrameBudgetMs=33,Report=new QualityReport(),CompareOriginal=bypass,Blur=blur,
             Image=Path.Combine(folder,"astronaut.png")
         };
@@ -338,7 +337,7 @@ static class MatteTests
                 try
                 {
                     options.Mask=pipeline.RefineMask(frame,options,
-                        background!=Backdrop.Off || options.LightPerson?fallback:null);
+                        background!=Backdrop.Off?fallback:null);
                     if(background!=Backdrop.Off)mixer.Apply(frame,background,options.Mask,options.Image,blur);
                     if(bypass)return PixelsOf(frame);
                     int[] before=background==Backdrop.Remove?PixelsOf(frame):null;
@@ -346,7 +345,7 @@ static class MatteTests
                     var report=options.Report.Current;
                     if(report!=null && report.Failed!=0)throw new InvalidOperationException("Failed: "+report.Failed);
                     if(report!=null && (report.Applied&expected)==expected &&
-                        (!CameraAssets.Has(expected,Effect.Relight|Effect.Framing) || !report.Face.IsEmpty))
+                        (!CameraAssets.Has(expected,Effect.Framing) || !report.Face.IsEmpty))
                     {
                         if(CameraAssets.Has(flags,Effect.Hair) && CameraAssets.Has(flags,Effect.VideoMatte))
                             Check(CameraAssets.Has(report.Standby,Effect.Hair),"MODNet reserved when RVM active");
@@ -358,9 +357,7 @@ static class MatteTests
                         {
                             int diff=0;
                             for(int i=0;i<before.Length;i++)if((before[i]>>24)!=(result[i]>>24))diff++;
-                            Check(diff==0,"lighting preserves selected matte");
-                            if(CameraAssets.Has(flags,Effect.Relight))
-                                Check(Changed(before,result)>1000,"relight affects the cutout");
+                            Check(diff==0,"pipeline preserves selected matte");
                         }
                         Console.WriteLine("{0} {1} {2} ms",background,flags,clock.ElapsedMilliseconds);
                         return result;
@@ -390,7 +387,7 @@ static class MatteTests
             var original=PixelsOf(input);
             var off=Render(folder,input,basic,Backdrop.Off,Effect.None);
             Check(Changed(original,off)==0,"all effects off");
-            var all=Effect.Relight|Effect.PortraitLight|Effect.Depth|Effect.VideoMatte|Effect.Hair|Effect.Framing;
+            var all=Effect.Depth|Effect.VideoMatte|Effect.Hair|Effect.Framing;
             Check(Changed(original,Render(folder,input,basic,Backdrop.Off,all,70,true))==0,"original preview");
             var remove=Render(folder,input,basic,Backdrop.Remove,Effect.None);
             Check(Array.Exists(remove,p=>p==0) && Array.Exists(remove,p=>p>>24==-1),"foreground cutout");
@@ -403,10 +400,11 @@ static class MatteTests
             {
                 var matte=Render(folder,input,basic,Backdrop.Remove,model);
                 Check(Changed(matte,remove)>100,"mask refinement "+model);
-                var lit=Render(folder,input,basic,Backdrop.Remove,model|Effect.Relight);
-                Check(Changed(matte,lit)>1000,"lighting + "+model);
+                var picture=Render(folder,input,basic,Backdrop.Picture,model);
+                Check(Changed(matte,picture)>1000 && Array.TrueForAll(picture,p=>(p>>24)==-1),
+                    "background fills full frame "+model);
             }
-            foreach(var effect in new[]{Effect.Depth,Effect.PortraitLight,Effect.Relight,Effect.Framing})
+            foreach(var effect in new[]{Effect.Depth,Effect.Framing})
                 Check(Changed(off,Render(folder,input,basic,Backdrop.Off,effect))>1000,"enabled "+effect);
             Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,all))>1000,"portrait combination");
             Check(Changed(original,PixelsOf(input))==0,"reference untouched");

@@ -121,6 +121,12 @@ static class VirtualCameraTests
 
     static void Setup()
     {
+        const string file=@"C:\Program Files\sTools Camera\sTools.CameraSource.dll";
+        Check(VirtualSetup.IsSource(file,file) && VirtualSetup.IsSource(
+            @"C:\Program Files\sTools Camera\sTools.CameraSource.B.dll",file),"update accepts both trusted slots");
+        foreach(string other in new[]{null,"",file+".other",file+@"\..\evil.dll",@"C:\Users\user\sTools.CameraSource.B.dll"})
+            Check(!VirtualSetup.IsSource(other,file),"reject unrelated registration");
+        for(int i=1;i<=6;i++)Check(VirtualSetup.Explain(0x5300+i).Contains("530"+i),"setup error stage");
         string digest=VirtualSetup.ReadHash();
         Check(digest.Length==64 && digest.All(Uri.IsHexDigit),"embedded source hash");
         using(var setup=typeof(VirtualSetup).Assembly.GetManifestResourceStream(VirtualSetup.Resource))
