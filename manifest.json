@@ -1,0 +1,34 @@
+{
+  "espcn-fast-x2.onnx": {
+    "bytes": 36255,
+    "sha256": "e46115fa91d3d6496f66ec74c17201428a6b4f3c6edf4a1f795586a683ce8b55"
+  },
+  "espcn-quality-x2.onnx": {
+    "bytes": 195941,
+    "sha256": "bd067f96bbeb14d0447ee2e5194f0c482605026ef0f1d40d1dfd99f538ff8e0f"
+  },
+  "face_landmarks.onnx": {
+    "bytes": 4864717,
+    "sha256": "111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac"
+  },
+  "iris_landmarks.onnx": {
+    "bytes": 2683089,
+    "sha256": "e3c8ae73a21415e396688d655d5f1d9e1cb5a01b7ed19962de76c06458bfddcb"
+  },
+  "skin384.onnx": {
+    "bytes": 53565256,
+    "sha256": "0efba47f47c31c932f823cbe8fe0f7c3c945cb042367a473e0f51e8cd272b1e2"
+  },
+  "skin512.onnx": {
+    "bytes": 53565389,
+    "sha256": "989510659aba7d65ce0810ad883166e0e38ad640bcc5cf2919a1f644bfd2baa1"
+  },
+  "skin_segmenter.onnx": {
+    "bytes": 16453469,
+    "sha256": "e5538d87d7de2308b04c55c8927ba7f2e471d9e88975d93a7298252e87eead6e"
+  },
+  "stools-ort-1.24.4-x64.dll": {
+    "bytes": 17328152,
+    "sha256": "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40"
+  }
+}
