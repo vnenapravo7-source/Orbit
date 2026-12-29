@@ -1,9 +1,15 @@
 // Fixed fixtures for layout review, never used by the shipping binary.
+#[path = "../src/effects/response.rs"]
+mod response;
+use hub::core::Profile;
 use slint::{ComponentHandle, VecModel};
 use std::rc::Rc;
 slint::slint! {export {Hub,Card,Device} from "src/app.slint";}
 fn main() {
     let ui = Hub::new().unwrap();
+    let flag = |name: &str| std::env::args().any(|a| a == name);
+    ui.set_top_tabs(flag("top"));
+    ui.set_dark(flag("dark"));
     ui.set_page("audio".into());
     ui.set_heading("Аудиохаб".into());
     ui.set_guarded(true);
@@ -19,6 +25,7 @@ fn main() {
                 .enumerate()
                 .map(|(i, (t, out, app))| Device {
                     title: (*t).into(),
+                    name: (*t).into(),
                     level: 75 - 13 * i as i32,
                     muted: i == 3,
                     output: *out,
@@ -30,13 +37,27 @@ fn main() {
         ))
         .into(),
     );
-    if std::env::args().any(|a| a == "eq") {
+    if flag("eq") {
         ui.set_page("eq".into());
         ui.set_heading("Эквалайзер".into());
         ui.set_eq_title("USB Audio Interface".into());
-        ui.set_gains(Rc::new(VecModel::from(vec![6, 3, -2, 0, 4])).into());
-        ui.set_freqs(Rc::new(VecModel::from(vec![60, 250, 1000, 4000, 12000])).into());
-        ui.set_widths(Rc::new(VecModel::from(vec![10; 5])).into());
+        let p = Profile {
+            bands: [6., 3., -2., 0., 4., 0., 0., 0., 0., 0.],
+            hz: [
+                60., 250., 1000., 4000., 12000., 31., 125., 500., 2000., 8000.,
+            ],
+            shape: [1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+            ..Profile::default()
+        };
+        ui.set_gains(Rc::new(VecModel::from(p.bands.map(|v| (v * 10.) as i32).to_vec())).into());
+        ui.set_freqs(Rc::new(VecModel::from(p.hz.map(|v| (v * 10.) as i32).to_vec())).into());
+        ui.set_widths(Rc::new(VecModel::from(p.q.to_vec())).into());
+        ui.set_shapes(Rc::new(VecModel::from(p.shape.map(i32::from).to_vec())).into());
+        ui.set_quick(Rc::new(VecModel::from(p.quick.to_vec())).into());
+        ui.set_point_count(5);
+        ui.set_selected_band(2);
+        ui.set_preset_index(-1);
+        ui.set_response(response::draw_response(&p));
         ui.set_preamp(-6);
         ui.set_noise(90);
         ui.set_mic(true);
@@ -47,9 +68,12 @@ fn main() {
         let w = weak.unwrap();
         match a.as_str() {
             "theme" => w.set_dark(!w.get_dark()),
-            "exit" => slint::quit_event_loop().unwrap(),
+            "frame" | "exit" => slint::quit_event_loop().unwrap(),
             _ => {}
         }
     });
+    if flag("small") {
+        ui.window().set_size(slint::LogicalSize::new(855., 570.));
+    }
     ui.run().unwrap();
 }

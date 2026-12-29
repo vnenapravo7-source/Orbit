@@ -108,9 +108,10 @@ abstract class Orbit : Form
     protected static Color Accent = Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
     static string Id = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
     protected const string IpcPrefix = @"Local\Orbit03-";
-    protected static Timer Every(int ms, Action tick)
+    readonly System.ComponentModel.Container timers=new System.ComponentModel.Container();
+    protected Timer Every(int ms, Action tick)
     {
-        var t = new Timer { Interval = ms };
+        var t = new Timer(timers) { Interval = ms };
         t.Tick += delegate
         {
             try
@@ -752,6 +753,7 @@ abstract class Orbit : Form
         Font = Face(96);
         Disposed += delegate
         {
+            timers.Dispose();
             foreach (var face in faces.Values) face.Dispose();
             faces.Clear();
         };
@@ -880,6 +882,11 @@ abstract class Orbit : Form
         if (value.Key >= Keys.D0 && value.Key <= Keys.D9) name = name.Substring(1);
         return ((value.Mods & 2) != 0 ? "Ctrl + " : "") + ((value.Mods & 1) != 0 ? "Alt + " : "") +
             ((value.Mods & 4) != 0 ? "Shift + " : "") + ((value.Mods & 8) != 0 ? "Win + " : "") + name;
+    }
+    protected static string CompactHotkey(Keys id)
+    {
+        string label=HotkeyLabel(id);
+        return label.Length>18 ? label.Replace(" + ","+") : label;
     }
     protected void Hotkey(Keys key, Action action)
     {
@@ -1030,7 +1037,7 @@ abstract class Orbit : Form
                     };
                     IntPtr initialHandle = app.Handle;
                     bool started = false;
-                    using (var timer = Every(100, delegate {
+                    using (var timer = app.Every(100, delegate {
                         if (!started) return;
                         if (stop.WaitOne(0) || (parent != null && parent.HasExited)) Application.ExitThread();
 #if CAMERA

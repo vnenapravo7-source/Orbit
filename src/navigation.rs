@@ -21,6 +21,13 @@ struct View {
     display: String,
 }
 impl View {
+    // A device shortcut can take us to its download card while the
+    // catalogue is already visible. Preserve the old filter and offset.
+    // Opening the running camera in its own window leaves both intact.
+    fn navigated(&self, page: &str, query: &str) -> bool {
+        self.page != page || (page.is_empty() && self.query != query)
+    }
+
     fn read(ui: &Hub, state: &State) -> Self {
         Self {
             page: ui.get_page().to_string(),
@@ -116,7 +123,7 @@ pub fn connect(ui: &Hub, state: Rc<RefCell<State>>) {
             let from = View::read(&ui, &app);
             if let Err(e) = app.go(&ui, &id) {
                 ui.set_status(e.into())
-            } else if ui.get_page() != from.page.as_str() {
+            } else if from.navigated(ui.get_page().as_str(), ui.get_query().as_str()) {
                 stack.borrow_mut().push(from);
             }
         }
@@ -160,6 +167,26 @@ pub fn connect(ui: &Hub, state: Rc<RefCell<State>>) {
             }
         }
     });
+}
+#[test]
+fn device_link_tracks_the_download_card_without_duplicating_open_windows() {
+    let view = View {
+        query: "видео".to_owned(),
+        offset: -372.,
+        ..Default::default()
+    };
+    assert!(view.navigated("", "Камера"));
+    assert!(view.navigated("audio", ""));
+    assert!(!view.navigated("", "видео"));
+    let mut history = History::default();
+    history.push(view);
+    let selected = View {
+        query: "Камера".to_owned(),
+        ..Default::default()
+    };
+    let previous = history.step(true, selected).unwrap();
+    assert_eq!((previous.query.as_str(), previous.offset), ("видео", -372.));
+    assert_eq!(history.step(false, previous).unwrap().query, "Камера");
 }
 #[test]
 fn restores_view_and_discards_forward_branch() {

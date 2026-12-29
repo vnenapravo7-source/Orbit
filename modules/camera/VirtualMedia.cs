@@ -93,6 +93,9 @@ class VirtualMedia
     [DllImport("ole32.dll",ExactSpelling=true)]
     static extern void CoUninitialize();
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("ole32.dll",ExactSpelling=true)]
+    static extern int CoCreateInstance(ref Guid clsid,IntPtr outer,uint context,ref Guid iid,out IntPtr value);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("mfplat.dll",ExactSpelling=true)]
     static extern int MFStartup(uint version,uint flags);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -102,6 +105,9 @@ class VirtualMedia
     [DllImport("mfsensorgroup.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
     static extern int MFCreateVirtualCamera(int type,int lifetime,int access,string name,string source,
         [In,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=6)] Guid[] categories,uint count,out IntPtr camera);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfsensorgroup.dll",ExactSpelling=true)]
+    static extern int MFIsVirtualCameraTypeSupported(int type,out int supported);
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool ProcessIdToSessionId(uint process,out uint session);
 
@@ -113,6 +119,10 @@ class VirtualMedia
     delegate int StartStream(IntPtr self,IntPtr callback);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int Unary(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Activate(IntPtr self,ref Guid iid,out IntPtr source);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int GetObject(IntPtr self,out IntPtr value);
 
     internal static T Method<T>(IntPtr obj,int slot) where T:class
     {
@@ -141,7 +151,7 @@ class VirtualMedia
                 advice="Windows не вернула ожидаемые данные. Проверьте версию источника и перезапустите передачу.";break;
             case 0x80070057:case 0xc00d36b4:
                 advice="Проверьте выбранное разрешение и частоту кадров.";break;
-            case 0x80004002:case 0x80131523:case 0x80131524:
+            case 0x80070032:case 0x80004002:case 0x80131523:case 0x80131524:
                 advice="Нужна Windows 11 x64 с поддержкой виртуальных камер.";break;
             case 0x800705b4:case 0x80131505:
                 advice="Предыдущий сеанс ещё завершается. Повторите запуск.";break;
@@ -187,6 +197,11 @@ class VirtualMedia
 
     internal virtual int Initialize(){return CoInitializeEx(IntPtr.Zero,0);}
     internal virtual int Startup(){return MFStartup(0x00020070,0);}
+    internal virtual int Support()
+    {
+        int supported,hr=MFIsVirtualCameraTypeSupported(0,out supported);
+        return hr<0 || supported!=0?hr:unchecked((int)0x80070032);
+    }
     internal virtual int Create(out IntPtr camera)
     {
         // SoftwareCameraSource, Session, CurrentUser. Use the same three
@@ -219,15 +234,65 @@ class VirtualMedia
     internal virtual int Finish(){return MFShutdown();}
     internal virtual void Uninitialize(){CoUninitialize();}
 
-    static void Cleanup(ref string error,string stage,Action close)
+    // This local probe never calls IMFMediaSource::Start and does not
+    // enumerate or open the user's webcam. Only the installed, verified
+    // sTools class may be loaded. Do not write device IDs or pipe names.
+    internal virtual string Probe(Guid id,uint mode)
     {
-        try{close();}
-        catch(Exception ex){if(error==null)error=Describe(ex,stage);}
+        string stage="Проверка DLL";
+        IntPtr activation=IntPtr.Zero,source=IntPtr.Zero,descriptor=IntPtr.Zero;
+        string error=null;
+        try
+        {
+            if(VirtualSetup.Status()!=VirtualSetup.Availability.Ready)
+                return "Проверьте установку источника sTools Camera.";
+            Guid cls=new Guid(VirtualSetup.SourceId);
+            Guid activate=new Guid("7FEE9E9A-4A89-47A6-899C-B6A53A70FB67");
+            Guid extended=new Guid("3C9B2EB9-86D5-4514-A394-F56664F9F0D8");
+            stage="Загрузка DLL через COM";
+            Check(CoCreateInstance(ref cls,IntPtr.Zero,1,ref activate,out activation),stage);
+            stage="Настройка локального источника";
+            Configure(activation,id,mode);
+            stage="Активация DLL";
+            Check(Method<Activate>(activation,33)(activation,ref extended,out source),stage);
+            stage="Получение дескриптора видео";
+            Check(Method<GetObject>(source,8)(source,out descriptor),stage);
+            Check(descriptor==IntPtr.Zero?Pointer:0,stage);
+        }
+        catch(Exception ex){error=Describe(ex,stage);}
+        finally
+        {
+            if(descriptor!=IntPtr.Zero)Cleanup(ref error,stage,()=>Release(descriptor));
+            if(source!=IntPtr.Zero)Cleanup(ref error,stage,()=>Release(source));
+            if(activation!=IntPtr.Zero)
+            {
+                Cleanup(ref error,"Завершение проверки",()=>Check(Method<Unary>(activation,34)(activation),"Остановка проверки"));
+                Cleanup(ref error,"Выгрузка проверки",()=>Release(activation));
+            }
+        }
+        return error??"Локальный источник вернул дескриптор видео. Сбой при публикации через службу камеры Windows.";
     }
-    internal string Run(Guid id,uint mode,Func<bool> cancelled,Action<int> onFault,Action publish)
+
+    static bool Cleanup(ref string error,string stage,Action close)
     {
+        try{close();return true;}
+        catch(Exception ex)
+        {
+            string detail=Describe(ex,stage);
+            error=error==null?detail:error+" "+detail;
+            return false;
+        }
+    }
+    // Both Microsoft SDK examples and IMFVirtualCamera::Start permit
+    // publishing a session without an optional IMFAsyncCallback. Retry
+    // only a synchronous E_POINTER from Start, after complete teardown.
+    internal bool RetryWithoutEvents {get;private set;}
+    internal string Run(Guid id,uint mode,Func<bool> cancelled,Action<int> onFault,Action publish,
+        bool withoutEvents=false)
+    {
+        RetryWithoutEvents=false;
         IntPtr camera=IntPtr.Zero,callback=IntPtr.Zero;
-        bool apartment=false,mf=false,started=false;
+        bool apartment=false,mf=false,started=false,retry=false,probe=false,clean=true;
         string error=null,stage="Подготовка COM";
         var sink=new VirtualVideoEvents(onFault);
         try
@@ -235,6 +300,8 @@ class VirtualMedia
             Check(Initialize(),stage);apartment=true; // S_FALSE also owns one CoUninitialize.
             stage="Запуск Media Foundation";
             Check(Startup(),stage);mf=true;
+            stage="Поддержка виртуальных камер Windows";
+            if(!cancelled())Check(Support(),stage);
             if(!cancelled())
             {
                 stage="Создание виртуальной камеры";
@@ -242,34 +309,45 @@ class VirtualMedia
                 Check(camera==IntPtr.Zero?Pointer:0,stage);
                 stage="Параметры источника";
                 Configure(camera,id,mode);
-                stage="Оповещения Windows";
-                callback=Callback(sink);
-                Check(callback==IntPtr.Zero?Pointer:0,stage);
+                if(!withoutEvents && !cancelled())
+                {
+                    stage="Оповещения Windows";
+                    callback=Callback(sink);
+                    Check(callback==IntPtr.Zero?Pointer:0,stage);
+                }
                 if(!cancelled())
                 {
-                    stage=Publish;
-                    Check(Start(camera,callback),stage);
+                    stage=withoutEvents?"Запуск без уведомлений Windows":Publish;
+                    int hr=Start(camera,callback);
+                    retry=hr==Pointer && !withoutEvents;
+                    probe=hr==Pointer && withoutEvents;
+                    Check(hr,stage);
                     started=true;
                     stage=Channel;
                     if(!cancelled())publish();
                 }
             }
         }
-        catch(Exception ex){if(!cancelled())error=Describe(ex,stage);}
+        catch(Exception ex){if(!cancelled() && error==null)error=Describe(ex,stage);}
         finally
         {
             sink.Detach();
-            if(started)Cleanup(ref error,"Остановка камеры",()=>Check(Stop(camera),"Остановка камеры"));
+            if(started)clean&=Cleanup(ref error,"Остановка камеры",()=>Check(Stop(camera),"Остановка камеры"));
             if(camera!=IntPtr.Zero)
             {
-                Cleanup(ref error,"Закрытие источника",()=>Check(Shutdown(camera),"Закрытие источника"));
-                Cleanup(ref error,"Освобождение источника",()=>Release(camera));
+                clean&=Cleanup(ref error,"Закрытие источника",()=>Check(Shutdown(camera),"Закрытие источника"));
+                clean&=Cleanup(ref error,"Освобождение источника",()=>Release(camera));
             }
-            if(callback!=IntPtr.Zero)Cleanup(ref error,"Отключение оповещений",()=>Release(callback));
-            if(mf)Cleanup(ref error,"Остановка Media Foundation",()=>Check(Finish(),"Остановка Media Foundation"));
-            if(apartment)Cleanup(ref error,"Завершение COM",Uninitialize);
+            if(callback!=IntPtr.Zero)clean&=Cleanup(ref error,"Отключение оповещений",()=>Release(callback));
+            if(probe && clean && !cancelled())
+                clean&=Cleanup(ref error,"Проверка источника",()=>{
+                    error="Windows отклонила оба способа запуска (0x80004003). "+Probe(id,mode);
+                });
+            if(mf)clean&=Cleanup(ref error,"Остановка Media Foundation",()=>Check(Finish(),"Остановка Media Foundation"));
+            if(apartment)clean&=Cleanup(ref error,"Завершение COM",Uninitialize);
             GC.KeepAlive(sink);
         }
+        RetryWithoutEvents=retry && clean && !cancelled();
         return error;
     }
 }

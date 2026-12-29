@@ -139,7 +139,7 @@ static class VirtualSetup
     {
         if(state==Availability.Missing)return;
         if(state!=Availability.Ready && state!=Availability.Outdated)
-            throw new InvalidOperationException("Не удалось подтвердить установку sTools Camera. Проверьте источник в разделе «Передача в приложения».");
+            throw new InvalidOperationException("Не удалось подтвердить установку sTools Camera. Проверьте источник в разделе «Передача видео».");
         run(Action.Remove);
     }
     internal static void Change(Action action)

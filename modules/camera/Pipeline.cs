@@ -206,7 +206,7 @@ sealed partial class CameraPipeline : IDisposable
                     PersonMask mask=resolution.RefineMask(frame,current,basic);
                     // Realign once on the current raw sample. Both output paths
                     // and the comparison preview receive the exact same edge.
-                    if(tracking!=null)mask=tracking.Follow(frame,mask,basic);
+                    if(tracking!=null)mask=tracking.Follow(frame,mask,basic,current.Background!=Backdrop.Blur);
                     // Never show an unfiltered frame while the selected model loads
                     // or if Windows ML fails or its result has expired.
                     if (current.Background!=Backdrop.Off && mask==null) continue;

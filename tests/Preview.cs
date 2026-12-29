@@ -44,7 +44,7 @@ partial class Tool
             Check(app.Height<400 && app.Width<850 && app.Region!=null,"short note stays compact");
             if(wait)
             {
-                var timer=Every(120000,Application.ExitThread);
+                var timer=app.Every(120000,Application.ExitThread);
                 app.VisibleChanged+=delegate{if(!app.Visible)Application.ExitThread();};
                 Application.Run();
                 timer.Dispose();

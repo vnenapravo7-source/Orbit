@@ -86,6 +86,10 @@ partial class Tool
         Check(ParseMeeting("послезавтра в 09:00",before)==new DateTime(2028,3,1,9,0,0), "day after tomorrow");
         Check(ParseMeeting("приходи на встречу 23:10",before)==before.Date.AddHours(23).AddMinutes(10),"future today");
         Check(ParseMeeting("в пятницу в 8:30",before)==new DateTime(2028,3,3,8,30,0),"weekday");
+        Check(ParseMeeting("встреча 2029-01-02T22:15",before)==new DateTime(2029,1,2,22,15,0), "ISO local date and time");
+        Check(!ParseMeeting("2029-02-29T22:15",before).HasValue && !ParseMeeting("2029-01-02T22:15Z",before).HasValue,
+            "do not fall back to today for invalid dates or UTC");
+        Check(ParseMeeting("29 февраля в 9:15",new DateTime(2027,12,31))==new DateTime(2028,2,29,9,15,0), "upcoming leap day");
         Check(ParseMeeting("1 января в 9:15",new DateTime(2028,12,31))==new DateTime(2029,1,1,9,15,0), "next year");
         foreach(var text in new[]{"сегодня 10:00","30.02.2028 22:00","2028-02-31 22:00","встреча завтра", "не дата 32:32",
                                    "в 22:00 UTC", "21:45 GMT+2", "послезавтра 25:00", "01.01.2020 10:00", "22:01 и 22:02"})
@@ -130,7 +134,7 @@ partial class Tool
                     return;
                 }
                 app.PrepareMeeting(DateTime.Now.AddDays(1));
-                var timer=Every(120000, Application.ExitThread);
+                var timer=app.Every(120000, Application.ExitThread);
                 Application.Run();
                 timer.Dispose();
             } finally {app.StopModule(); if (File.Exists(app.meetingPath)) File.Delete(app.meetingPath);}

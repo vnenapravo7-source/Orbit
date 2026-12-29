@@ -76,7 +76,9 @@ impl IMFAttributes_Impl for Activation_Impl {
         unsafe { (self.store.vtable().SetBlob)(self.store.as_raw(), k, v, len).ok() }
     }
     fn SetUnknown(&self, k: *const GUID, v: Ref<IUnknown>) -> Result<()> {
-        unsafe { self.store.SetUnknown(k, v.ok()?) }
+        // IMFAttributes explicitly permits a null IUnknown. Let Media
+        // Foundation store it and report MF_E_INVALIDTYPE on GetUnknown.
+        unsafe { self.store.SetUnknown(k, v.as_ref()) }
     }
     fn LockStore(&self) -> Result<()> {
         unsafe { self.store.LockStore() }

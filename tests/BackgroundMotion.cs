@@ -209,7 +209,7 @@ static class BackgroundMotionTests
             using(var baseline=(Bitmap)input.Clone())
             {
                 var mask=Mask(input,384,(x,y)=>Gradient(x));
-                var adjusted=new BackgroundMotion().Follow(input,mask);
+                var adjusted=new BackgroundMotion().Follow(input,mask,null,true);
                 Apply(gpu,mixer,baseline,Backdrop.Picture,mask,name);
                 Apply(gpu,mixer,input,Backdrop.Picture,adjusted,name);
                 var edge=input.GetPixel(192,190);
@@ -221,6 +221,161 @@ static class BackgroundMotionTests
             }
         }
         finally{if(created)File.Delete(name);}
+    }
+
+    static int Texture(int x,int y)
+    {
+        int a=(int)(120+54*Math.Sin(.066*x+.032*y)+42*Math.Cos(.081*y-.017*x));
+        int b=(int)(105+71*Math.Sin(.112*x-.033*y)+21*Math.Cos(.077*y-.103*x));
+        return (a<<16)|(b<<8)|((a+b)>>1);
+    }
+    static int Shift(double y)
+    {
+        return (int)Math.Round(-12+42*Math.Min(1,Math.Max(0,(.45-y)/.17)));
+    }
+    // A textured subject moves independently of its shoulders. A global
+    // translation and projecting all colour differences onto alpha both fail.
+    static void TextureMotion()
+    {
+        const int w=864,h=576,side=384;
+        var motion=new BackgroundMotion();
+        using(var reference=Image(w,h,(x,y)=>x>=w/4 && x<3*w/4?Texture(x,y):0x514171))
+        {
+            var source=Mask(reference,side,(x,y)=>x>=side/4 && x<3*side/4?255:0);
+            using(var background=Image(w,h,(x,y)=>x>=w/4 && x<3*w/4?Texture(x,y):Texture(y,x)))
+            {
+                var stable=motion.Follow(background,source);
+                Check(stable!=null && System.Linq.Enumerable.SequenceEqual(stable.Matte,source.Matte),
+                    "a moving monitor behind a stationary person cannot change their contour");
+            }
+            using(var current=Image(w,h,(x,y)=>{
+                int u=x-Shift((y+.5)/h);
+                return u>=w/4 && u<3*w/4?Texture(u,y):0x514171;
+            }))
+            {
+                int[] before=new int[w*h],after=new int[w*h];
+                var bits=Pixels.Lock(current,ImageLockMode.ReadOnly);
+                try{Pixels.Copy(bits,before);}finally{current.UnlockBits(bits);}
+                var tracked=motion.Follow(current,source);
+                bits=Pixels.Lock(current,ImageLockMode.ReadOnly);
+                try{Pixels.Copy(bits,after);}finally{current.UnlockBits(bits);}
+                Check(System.Linq.Enumerable.SequenceEqual(before,after),"defocus cannot repaint camera RGB");
+                int errors=0,stale=0,holes=0;
+                for(int y=0,k=0;y<side;y++)
+                for(int x=0;x<side;x++,k++)
+                {
+                    double u=x+.5-Shift((y+.5)/side)*side/(double)w;
+                    int truth=u>=side/4 && u<3*side/4?255:0;
+                    if(source.Matte[k]!=truth)stale++;
+                    if(Math.Abs(tracked.Matte[k]-truth)>96)errors++;
+                    if(u>side/4+4 && u<3*side/4-4 && tracked.Matte[k]<224)holes++;
+                }
+                Console.WriteLine("Texture: {0} stale pixels, {1} after, {2} holes",stale,errors,holes);
+                Check(errors<stale/4 && holes==0,"match moving upper and lower body independently");
+            }
+        }
+    }
+
+    static void ExposedEdge()
+    {
+        const int w=864,h=576,n=384,step=54;
+        foreach(bool left in new[]{true,false})
+        using(var reference=Image(w,h,(x,y)=>(left?x<w/3:x>=2*w/3)?Texture(x,y):0x514171))
+        using(var frame=Image(w,h,(x,y)=>{
+            int u=x+(left?-step:step);
+            return (left?u>=0 && u<w/3:u>=2*w/3 && u<w)?Texture(u,y):0x514171;
+        }))
+        {
+            var source=Mask(reference,n,(x,y)=>(left?x<n/3:x>=2*n/3)?255:0);
+            var mask=new BackgroundMotion().Follow(frame,source,null,true);
+            int leaked=0,holes=0;
+            for(int y=0;y<n;y++)
+            for(int x=0;x<n;x++)
+            {
+                int opacity=mask.Matte[y*n+(left?x:n-1-x)];
+                if(x<24 && opacity>0)leaked++;
+                if(x>=24 && x<152 && opacity<192)holes++;
+            }
+            Check(leaked==0 && holes==0,"a newly visible strip cannot inherit a solid edge");
+            new BackdropMixer().Apply(frame,Backdrop.Remove,mask,null,0);
+            Check(frame.GetPixel(left?20:w-20,100).ToArgb()==0,"no hidden RGB on revealed wall");
+        }
+    }
+
+    static void WeakSupport(GpuEnhance gpu)
+    {
+        // A small semi-transparent patch surrounded by the person has
+        // almost no colour weight. Rounding support to zero makes it black.
+        var mixer=new BackdropMixer();
+        using(var uniform=Image(768,432,(x,y)=>0x909090))
+        {
+            var mask=Mask(uniform,384,(x,y)=>Math.Abs(x-192)<12 && Math.Abs(y-192)<16?132:255);
+            Apply(gpu,mixer,uniform,Backdrop.Blur,mask,null);
+            int deviation=0;
+            for(int y=196;y<235;y++)
+            for(int x=360;x<410;x++)
+                deviation=Math.Max(deviation,Math.Abs(uniform.GetPixel(x,y).R-144));
+            Console.WriteLine("Weak support drift: "+deviation);
+            Check(deviation<=3,"defocus on an even wall must not paint dark patches");
+        }
+    }
+
+
+    static void SeparateHand(GpuEnhance gpu,bool withRecent)
+    {
+        const int w=864,h=576,n=384,step=54;
+        using(var reference=Image(w,h,(x,y)=>x>=w/4 && x<w/2?Texture(x,y):x>=660 && x<720 && y>=225 && y<285 ? 0xfeb266 : 0x514171))
+        using(var current=Image(w,h,(x,y)=>x>=w/4+step && x<w/2+step?Texture(x-step,y):x>=660-step && x<720-step && y>=225 && y<285 ? 0xfeb266:0x514171)){
+            var source=Mask(reference,n,(x,y)=>x>=n/4 && x<n/2 || x>=293 && x<320 && y>=150 && y<190 ?255:0);
+            var fresh=Mask(current,n,(x,y)=>x>=n/4+24 && x<n/2+24 || x>=269 && x<296 && y>=150 && y<190?255:0);
+            var motion=new BackgroundMotion();
+            fresh.Reference.Tick=Environment.TickCount;
+            source.Reference.Tick=unchecked(fresh.Reference.Tick-110);
+            var mask=motion.Follow(current,source,withRecent?fresh:null,true);
+            int spill=0,hand=0;
+            for(int y=150;y<190;y++)for(int x=269;x<344;x++){
+                int a=mask.Matte[y*n+x];
+                if(x>=317 && x<344 && a>192)spill++;
+                if(x>=269 && x<296 && a>192)hand++;
+            }
+            Console.WriteLine("Separate hand opaque: "+hand+" / 1080; uncovered wall opaque: "+spill+" / 1080");
+            Check(hand>=1026 && spill<22,"an untextured hand cannot inherit the pullover's displacement");
+            Apply(gpu,new BackdropMixer(),current,Backdrop.Remove,mask,null);
+            Check(current.GetPixel(735,251).ToArgb()==0,"moving hand must not expose the old wall");
+        }
+    }
+
+    static void Slit(GpuEnhance gpu)
+    {
+        // A thin gap between fingers may fall between all four reduced taps.
+        using(var reference=Image(1280,720,(x,y)=>y>=295 && y<=296 && x%2==0?0xffffff:0))
+        {
+            var mask=Mask(reference,512,(x,y)=>y==210?0:255);
+            Apply(gpu,new BackdropMixer(),reference,Backdrop.Blur,mask,null);
+            int even=reference.GetPixel(640,295).R,odd=reference.GetPixel(641,295).R;
+            Console.WriteLine("Slit contrast: "+even+" / "+odd);
+            Check(Math.Abs(even-odd)<150 && odd>=20 && even<=200,"thin aperture must not reveal raw stripes");
+            Check(reference.GetPixel(640,270).R==0,"solid foreground must not absorb the gap");
+        }
+    }
+
+    static void WallLighting()
+    {
+        const int n=384;
+        using(var reference=Image(864,576,(x,y)=>x>=288 && x<576?0x8c8c8c:0x646464))
+        using(var current=Image(864,576,(x,y)=>0x8c8c8c))
+        {
+            var source=Mask(reference,n,(x,y)=>x>=128 && x<256?255:0);
+            var motion=new BackgroundMotion();
+            var mask=motion.Follow(current,source);
+            Check(mask!=null && System.Linq.Enumerable.SequenceEqual(mask.Matte,source.Matte),
+                "lighting the wall must not erase a stationary subject");
+            var fresh=Mask(current,n,(x,y)=>x>=128 && x<256?255:0);
+            source.Reference.Tick=unchecked(fresh.Reference.Tick-85);
+            mask=motion.Follow(current,source,fresh,true);
+            Check(mask!=null && System.Linq.Enumerable.SequenceEqual(mask.Matte,source.Matte),
+                "a newer exposure must preserve a stationary subject during replacement");
+        }
     }
 
     static void Benchmark()
@@ -244,8 +399,9 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
-        Movement(384);Movement(512);Fallback();Anchors();Compositing(null);
-        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance())Compositing(gpu);
+        Slit(null);SeparateHand(null,false);SeparateHand(null,true);
+        WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();
+        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}
         if(Array.IndexOf(args,"--bench")>=0)Benchmark();
         Console.WriteLine("BackgroundMotion: "+checks+" checks passed");
     }

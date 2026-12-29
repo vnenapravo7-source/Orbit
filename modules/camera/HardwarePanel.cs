@@ -9,11 +9,10 @@ partial class Tool
     // Hardware and COM delegates are used only on the owning UI apartment.
     readonly List<Setting> hardware=new List<Setting>();
     readonly List<Action> hardwareViews=new List<Action>();
-    readonly Control[] softwareControls;
     bool updatingHardware;
     void ShowAdjustments()
     {
-        if(pages[4].Expanded)ReadHardware();
+        if(pages[DeviceSection].Expanded)ReadHardware();
         Reflow();
     }
     double deviceRate;
@@ -45,7 +44,7 @@ partial class Tool
     void ClearHardware()
     {
         hardware.Clear();hardwareViews.Clear();
-        var body=pages[4].Body;
+        var body=pages[DeviceSection].Body;
         while(body.Controls.Count>0)body.Controls[0].Dispose();
         body.Controls.Add(MediaStyle.Label("Включите камеру, чтобы увидеть настройки её датчика и объектива.",FieldWidth,74));
         ShowAdjustments();
@@ -60,7 +59,7 @@ partial class Tool
     }
     void ReadHardware()
     {
-        if(hardware.Count==0 || !pages[4].Visible || !pages[4].Expanded)return;
+        if(hardware.Count==0 || !pages[DeviceSection].Visible || !pages[DeviceSection].Expanded)return;
         foreach(var p in hardware)
         {
             if(!p.Auto)continue;
@@ -158,7 +157,7 @@ partial class Tool
     void HardwarePanel(Setting[] controls,double fps)
     {
         ClearHardware();
-        var page=pages[4].Body;
+        var page=pages[DeviceSection].Body;
         page.Controls[0].Dispose();
         deviceRate=fps;
         var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);

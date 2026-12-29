@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 
 internal sealed class Portable : IDisposable
@@ -16,6 +17,23 @@ internal sealed class Portable : IDisposable
     readonly CancellationTokenSource stop = new CancellationTokenSource();
     internal bool Cancelled {get{return stop.IsCancellationRequested;}}
     public void Dispose(){stop.Cancel();}
+    // A module may unload before its startup await resumes. Keep the process
+    // alive while the worker stops curl and closes/removes its staging file.
+    internal void CancelAndWait(Task preparation)
+    {
+        Dispose();
+        if(preparation==null || preparation.IsCompleted)return;
+        try
+        {
+            if(!preparation.Wait(2000))
+                Console.Error.WriteLine("Подготовка компонента не завершилась за 2 секунды.");
+        }
+        catch(AggregateException ex)
+        {
+            foreach(var error in ex.Flatten().InnerExceptions)
+                if(!(error is OperationCanceledException))Console.Error.WriteLine(error.Message);
+        }
+    }
     internal static string Hash(Stream stream)
     {
         using(var sha=SHA256.Create())

@@ -87,6 +87,15 @@ fn run<D: Driver>(
     use Channel::*;
     // Some devices reply only to VCP, others only to GetMonitorBrightness.
     // Retry an isolated bad packet before invoking the slower Windows API.
+    // A dock may switch targets after the write while the display is
+    // applying it. Revalidate on both confirmation paths before reporting.
+    let mut verify = || {
+        if still_current() && Instant::now() < end {
+            Ok(())
+        } else {
+            Err("Подключение экрана изменилось. Обновите список.".to_string())
+        }
+    };
     let mut refused = Vec::new();
     for (channel, delay) in [(Vcp, 0), (Vcp, 55), (Windows, 0), (Vcp, 140)] {
         if refused.contains(&channel) || Instant::now() >= end {
@@ -102,9 +111,7 @@ fn run<D: Driver>(
             return Ok(Some(range.percent()));
         };
         let target = range.target(value);
-        if !still_current() || Instant::now() >= end {
-            return Err("Подключение экрана изменилось. Обновите список.".into());
-        }
+        verify()?;
         if target == range.now {
             return Ok(Some(range.percent()));
         }
@@ -131,6 +138,7 @@ fn run<D: Driver>(
                     && after.now != range.now
                     && (after.now == target || (pct - wanted).abs() <= 1)
                 {
+                    verify()?;
                     return Ok(Some(pct));
                 }
             }
@@ -139,6 +147,7 @@ fn run<D: Driver>(
         if let Some(after) = probe(driver, other, end) {
             let pct = after.percent();
             if pct != range.percent() && (pct - wanted).abs() <= 1 {
+                verify()?;
                 return Ok(Some(pct));
             }
         }
@@ -243,6 +252,27 @@ mod tests {
         assert_eq!(full.percent(), 100);
         assert_eq!(full.target(105), u32::MAX);
         assert_eq!(full.target(-5), 0);
+    }
+    #[test]
+    fn hot_swap_during_confirmation_cannot_report_success() {
+        let old = ok(0, 70, 100);
+        for confirmation in [
+            vec![(Vcp, ok(0, 35, 100))],
+            vec![
+                (Vcp, old),
+                (Vcp, old),
+                (Vcp, old),
+                (Vcp, old),
+                (Windows, ok(0, 35, 100)),
+            ],
+        ] {
+            let mut f = Fake::default();
+            f.reads.push_back((Vcp, old));
+            f.reads.extend(confirmation);
+            let mut connected = true;
+            assert!(run(&mut f, Some(35), end(), || std::mem::take(&mut connected)).is_err());
+            assert_eq!(f.writes, [(Vcp, 35)]);
+        }
     }
     #[test]
     fn hot_swap_denies_write_and_no_op_does_not_send() {

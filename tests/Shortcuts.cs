@@ -18,12 +18,15 @@ class Shortcuts
     }
     static void Main(string[] args)
     {
-        Environment.SetEnvironmentVariable("STOOLS_KEYS","S=6,83;W=6,87;L=9,81;D=0,0;M=0,118;X=22,999;SOMETHING;Space=7,32");
+        Environment.SetEnvironmentVariable("STOOLS_KEYS","S=6,83;W=6,87;L=9,81;D=0,0;M=0,118;X=22,999;SOMETHING;Space=7,32;F10=15,32");
         orbit=Assembly.LoadFile(Path.GetFullPath(args[0])).GetType("Orbit",true);
         Check((uint)Call("EffectiveModifiers",Keys.S)==6 && (Keys)Call("EffectiveKey",Keys.W)==Keys.W,"Win32 mask and key");
         Check((string)Call("HotkeyLabel",Keys.L)=="Alt + Win + Q","remapped hold");
         Check((Keys)Call("EffectiveKey",Keys.D)==Keys.None && !(bool)Call("HotkeyDown",Keys.D) &&
               (bool)Call("HotkeyReleased",Keys.D),"disabled shortcut");
+        Check((string)Call("CompactHotkey",Keys.F10)=="Ctrl+Alt+Shift+Win+Пробел" &&
+              (string)Call("CompactHotkey",Keys.L)=="Alt + Win + Q" &&
+              (string)Call("CompactHotkey",Keys.D)=="отключено","compact long, short and disabled shortcuts");
         Check((string)Call("HotkeyLabel",Keys.M)=="F7","no modifiers");
         Check((string)Call("HotkeyLabel",Keys.Space)=="Ctrl + Alt + Shift + Пробел","named key");
         Check((string)Call("HotkeyLabel",Keys.X)=="Ctrl + Alt + X" &&

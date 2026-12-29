@@ -134,15 +134,21 @@ partial class Tool : Orbit
         }
         finally {if(File.Exists(temp))File.Delete(temp);}
     }
+    const string EnableShortcut="Назначьте сочетание клавиш в настройках sTools.";
+    void ShortcutRow(Keys key,string title,string hint)
+    {
+        string label=CompactHotkey(key);
+        int width=label.Length>16 ? 240 : 178;
+        Row(Choose(label,width,()=>Info(EffectiveKey(key)==Keys.None ? EnableShortcut : hint)),
+            MediaStyle.Label(title,602-width));
+    }
     void Overview()
     {
         Tab("Действия",116);
         Row(Title("Работает в фоне"));
         Row(Description("Поставьте курсор после слова или выделите фразу в редакторе. Закрытие этого окна оставляет команды доступными.",48));
-        Row(Choose(HotkeyLabel(Keys.L),178,()=>Info("В текстовом поле выделите ghbdtn и нажмите "+HotkeyLabel(Keys.L)+" для замены на «привет».")),
-            MediaStyle.Label("Исправить раскладку между русской и английской",424));
-        Row(Choose(HotkeyLabel(Keys.R),178,()=>Info("Если текст не выделен, шаблон вставится в позицию курсора.")),
-            MediaStyle.Label("Открыть меню рядом с текстом",424));
+        ShortcutRow(Keys.L,"Исправить раскладку RU ↔ EN","Выделите ghbdtn и нажмите "+CompactHotkey(Keys.L)+", чтобы получить «привет».");
+        ShortcutRow(Keys.R,"Открыть меню рядом с текстом","Если текст не выделен, шаблон вставится в позицию курсора.");
         Row(Description("В меню доступны регистр, пробелы, пояснения и шаблоны. Если выделить приглашение с датой и временем, можно добавить напоминание.",51));
         var hints=new MediaCheck("Подсказывать раскладку у курсора",460,File.Exists(hintPath) && File.ReadAllText(hintPath)=="1");
         SetHints(hints.Checked);
@@ -192,7 +198,7 @@ partial class Tool : Orbit
         refresh(null);
         Row(list,Choose("Новый",110,delegate{key.Clear();body.Clear();key.Focus();}),
             MediaStyle.Label("Сокращение",105),new MediaInput(key){Width=126});
-        Row(Description("Вставляйте из меню "+HotkeyLabel(Keys.R)+" или напечатайте сокращение и выберите «Раскрыть сокращение».",45));
+        Row(Description(EffectiveKey(Keys.R)==Keys.None ? "Для вставки шаблонов назначьте клавиши меню в настройках sTools." : "Вставляйте из меню "+CompactHotkey(Keys.R)+" или напечатайте сокращение и выберите «Раскрыть сокращение».",45));
         Row(frame);
         Row(Description("{текст}   выделение       {дата}   сегодня       {время}   текущее время",33));
         string removeKey=null;
@@ -214,7 +220,7 @@ partial class Tool : Orbit
             Write(templatePath,json.Serialize(next));
             removeKey=null; entries=next; refresh(name);
             if(entries.Count==0) {key.Clear();body.Clear();}
-            Info(remove?"Шаблон удалён.":"Шаблон доступен по "+HotkeyLabel(Keys.R)+".");
+            Info(remove?"Шаблон удалён.":EffectiveKey(Keys.R)==Keys.None ? "Шаблон сохранён. "+EnableShortcut : "Шаблон доступен по "+CompactHotkey(Keys.R)+".");
         };
         body.TextChanged+=delegate{removeKey=null;};
         key.TextChanged+=delegate{removeKey=null;};

@@ -259,7 +259,7 @@ class Tool : Orbit
     sealed class Shortcuts : Control
     {
         readonly string[] labels={"ЛКМ","ПКМ","Стоп"};
-        readonly string[] keys={HotkeyLabel(Keys.F6),HotkeyLabel(Keys.F7),HotkeyLabel(Keys.F8)};
+        readonly string[] keys={CompactHotkey(Keys.F6),CompactHotkey(Keys.F7),CompactHotkey(Keys.F8)};
         internal Shortcuts()
         {
             DoubleBuffered=true;
@@ -280,10 +280,16 @@ class Tool : Orbit
                 {
                     int x=i*Width/3,w=Width/3;
                     if(i!=0) g.DrawLine(line,x,Height/4,x,Height*3/4);
-                    TextRenderer.DrawText(g,labels[i],Font,new Rectangle(x,Height/10,w,Height*2/5),
-                        i<2 ? Ink : Accent,middle|TextFormatFlags.HorizontalCenter);
-                    TextRenderer.DrawText(g,keys[i],Font,new Rectangle(x,Height/2,w,Height*2/5),
-                        muted,middle|TextFormatFlags.HorizontalCenter);
+                    var flags=middle|TextFormatFlags.HorizontalCenter;
+                    int split=keys[i].LastIndexOf('+');
+                    bool wrap=split>0 && TextRenderer.MeasureText(g,keys[i],Font).Width>w-6;
+                    int h=wrap ? Height/3 : Height*2/5;
+                    TextRenderer.DrawText(g,labels[i],Font,new Rectangle(x,wrap ? 0 : Height/10,w,h),
+                        i<2 ? Ink : Accent,flags);
+                    TextRenderer.DrawText(g,wrap ? keys[i].Substring(0,split+1) : keys[i],Font,
+                        new Rectangle(x,wrap ? h : Height/2,w,h),muted,flags);
+                    if(wrap) TextRenderer.DrawText(g,keys[i].Substring(split+1),Font,
+                        new Rectangle(x,h*2,w,h),muted,flags);
                 }
             }
         }

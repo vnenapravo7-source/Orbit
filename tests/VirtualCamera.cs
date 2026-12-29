@@ -26,6 +26,9 @@ static class VirtualCameraTests
         internal readonly IntPtr Camera=new IntPtr(61),Sink=new IntPtr(83);
         internal int BadPointer,Count;
         internal Guid ChannelId;
+        internal readonly List<Guid> Channels=new List<Guid>();
+        internal readonly List<uint> Modes=new List<uint>();
+        internal int Failure;
         internal VirtualVideoEvents Events;
         internal ManualResetEvent Entered,Resume;
         int Step(string step)
@@ -40,6 +43,12 @@ static class VirtualCameraTests
         }
         internal override int Initialize(){return Step("COM")<0?Pointer:1;}
         internal override int Startup(){return Step("Startup");}
+        internal override int Support(){return Step("Support");}
+        internal override string Probe(Guid id,uint mode)
+        {
+            VirtualCameraTests.Check(id==ChannelId && mode==Modes.Last(),"probe uses requested session");
+            Step("Probe");return "Локальная проверка DLL";
+        }
         internal override int Create(out IntPtr camera)
         {
             camera=At=="Create" || At=="EmptyCamera"?IntPtr.Zero:Camera;
@@ -47,7 +56,7 @@ static class VirtualCameraTests
         }
         internal override void Configure(IntPtr camera,Guid id,uint mode)
         {
-            Handle(camera);ChannelId=id;
+            Handle(camera);ChannelId=id;Channels.Add(id);Modes.Add(mode);
             VirtualMedia.Check(Step("Configure"),"Format");
         }
         internal override IntPtr Callback(VirtualVideoEvents sink)
@@ -58,10 +67,12 @@ static class VirtualCameraTests
         }
         internal override int Start(IntPtr camera,IntPtr sink)
         {
-            Handle(camera);if(sink!=Sink)BadPointer++;
-            Count++;
+            Handle(camera);if(sink!=Sink && sink!=IntPtr.Zero)BadPointer++;
             if(Entered!=null){Entered.Set();if(!Resume.WaitOne(3500))return unchecked((int)0x800705b4);}
-            return Step("Start");
+            int hr=Step(sink==IntPtr.Zero?"Direct":"Start");
+            if(Failure!=0 && sink!=IntPtr.Zero)hr=Failure;
+            if(hr>=0)Count++;
+            return hr;
         }
         internal override int Stop(IntPtr camera){Handle(camera);Count--;return Step("Stop");}
         internal override int Shutdown(IntPtr camera){Handle(camera);return Step("Shutdown");}
@@ -76,7 +87,7 @@ static class VirtualCameraTests
     }
     static void Lifecycle()
     {
-        var complete="COM Startup Create Configure Callback Start Publish Stop Shutdown Release Detach Finish Uninit".Split(' ');
+        var complete="COM Startup Support Create Configure Callback Start Publish Stop Shutdown Release Detach Finish Uninit".Split(' ');
         foreach(string at in complete.Concat(new[]{"EmptyCamera","EmptySink","-"}))
         {
             var device=new FakeMedia {At=at};
@@ -86,14 +97,15 @@ static class VirtualCameraTests
             if(at!="-")Check(message.Contains("0x80004003") && !message.Contains("Object reference") &&
                 !message.Contains("Ссылка на объект"),"HRESULT at "+at);
             Check(device.BadPointer==0,"wrong interface at "+at);
-            var expected=complete.Take(7).TakeWhile(s=>s!=at && !(s=="Configure" && at=="EmptyCamera") &&
+            Check(device.RetryWithoutEvents==(at=="Start"),"retry only synchronous Start(E_POINTER) at "+at);
+            var expected=complete.Take(8).TakeWhile(s=>s!=at && !(s=="Configure" && at=="EmptyCamera") &&
                 !(s=="Start" && at=="EmptySink")).ToList();
             int entry=Array.IndexOf(complete,at);
-            if(entry>=0 && entry<=6)expected.Add(at);
+            if(entry>=0 && entry<=7)expected.Add(at);
             if(expected.Contains("Publish"))expected.Add("Stop");
             if(expected.Contains("Configure")){expected.Add("Shutdown");expected.Add("Release");}
             if(expected.Contains("Start"))expected.Add("Detach");
-            if(expected.Contains("Create"))expected.Add("Finish");
+            if(expected.Contains("Support"))expected.Add("Finish");
             if(expected.Contains("Startup"))expected.Add("Uninit");
             Check(device.Calls.SequenceEqual(expected),at+" order "+String.Join(",",device.Calls));
             if(device.Events!=null)
@@ -102,12 +114,18 @@ static class VirtualCameraTests
                 Check(faults==0,"shutdown left callback attached");
             }
         }
-        foreach(string step in new[]{"Startup","Configure","Callback","Start","Publish"})
+        foreach(string step in new[]{"Startup","Support","Configure","Callback","Start","Publish"})
         {
             var instance=new FakeMedia {Cancel=step};
             string result=instance.Run(Guid.NewGuid(),4,()=>instance.Cancelled,code=>{},instance.PublishFrames);
             Check(result==null && instance.Count==0 && instance.Calls.Last()=="Uninit","cancellation "+step);
             if(step!="Publish")Check(!instance.Calls.Contains("Publish"),"published after cancellation "+step);
+        }
+        foreach(string at in new[]{"Shutdown","Release","Detach","Finish","Uninit"})
+        {
+            var failed=new FakeMedia{Failure=VirtualMedia.Pointer,At=at};
+            var failure=failed.Run(Guid.NewGuid(),4,()=>false,code=>{},failed.PublishFrames);
+            Check(failure!=null && !failed.RetryWithoutEvents,"no retry on teardown failure "+at);
         }
         var error=VirtualMedia.Describe(new NullReferenceException(),"UI");
         Check(error.StartsWith("UI") && error.Contains("sTools"),"distinguish CLR null reference");
@@ -365,6 +383,35 @@ static class VirtualCameraTests
 
     static void Workers()
     {
+        foreach(string scenario in new[]{"recovered","denied","failed"})
+        {
+            string error=null;
+            var api=new FakeMedia{At=scenario=="failed"?"Direct":"",Failure=scenario=="denied"?
+                unchecked((int)0x80070005):VirtualMedia.Pointer};
+            using(var output=new VirtualCameraSession(1440,false,s=>{},s=>error=s,api))
+            {
+                if(scenario=="recovered")
+                {
+                    Check(SpinWait.SpinUntil(()=>output.Running,3500),"direct publish "+error);
+                    output.Dispose();
+                }
+                Check(output.Wait(3500) && api.Count==0 && api.BadPointer==0,"retry finished "+scenario);
+                Check(api.Calls.Count(s=>s=="Callback")==1,"one COM event sink");
+                if(scenario=="denied")
+                {
+                    Check(!api.Calls.Contains("Direct") && error.Contains("80070005"),"never retry denied access");
+                    continue;
+                }
+                Check(api.Calls.Count(s=>s=="Direct")==1 && api.Channels.Distinct().Count()==2 &&
+                    api.Modes.SequenceEqual(new uint[]{4,4}),"new pipe but same 1440p30 format");
+                Check(api.Calls.IndexOf("Uninit")<api.Calls.LastIndexOf("COM"),"old source fully closed first");
+                if(scenario=="failed")Check(error.Contains("0x80004003") && error.Contains("DLL") &&
+                    api.Calls.Count(s=>s=="Probe")==1 && api.Calls.LastIndexOf("Release")<api.Calls.IndexOf("Probe") &&
+                    api.Calls.LastIndexOf("Finish")>api.Calls.IndexOf("Probe"),"probe only after releasing failed camera");
+                else Check(error==null && !api.Calls.Contains("Probe") && api.Calls.Count(s=>s=="Stop")==1,
+                    "clean stop of direct session");
+            }
+        }
         using(var entered=new ManualResetEvent(false))
         using(var resume=new ManualResetEvent(false))
         {

@@ -62,7 +62,7 @@ struct Chunk {
     frames: Block,
 }
 struct Mix {
-    pending: [VecDeque<Block>; 2],
+    pending: [VecDeque<Chunk>; 2],
     ceiling: u8,
     limiter: Limiter,
 }
@@ -82,23 +82,31 @@ impl Mix {
         if queue.len() == BUFFER {
             queue.pop_front();
         }
-        queue.push_back(chunk.frames);
+        queue.push_back(chunk);
     }
     fn empty(&self) -> bool {
         self.pending.iter().all(VecDeque::is_empty)
     }
     fn render(&mut self) -> Option<Block> {
-        let mut mix = match (self.pending[0].pop_front(), self.pending[1].pop_front()) {
+        // The two USB lanes receive a limit change independently. A late
+        // packet with the previous, higher limit must not raise the cap of
+        // a queued block. Apply a newly lowered limit immediately as well.
+        let (mut mix, ceiling) = match (self.pending[0].pop_front(), self.pending[1].pop_front()) {
             (None, None) => return None,
-            (Some(one), None) | (None, Some(one)) => one,
+            (Some(one), None) | (None, Some(one)) => (one.frames, one.ceiling),
             (Some(mut a), Some(b)) => {
-                for (left, right) in a.iter_mut().flatten().zip(b.into_iter().flatten()) {
+                for (left, right) in a
+                    .frames
+                    .iter_mut()
+                    .flatten()
+                    .zip(b.frames.into_iter().flatten())
+                {
                     *left += right;
                 }
-                a
+                (a.frames, a.ceiling.min(b.ceiling))
             }
         };
-        self.limiter.process(&mut mix, self.ceiling);
+        self.limiter.process(&mut mix, self.ceiling.min(ceiling));
         Some(mix)
     }
 }
@@ -291,6 +299,24 @@ mod tests {
                 .to_string(),
             "Устройство отключено"
         );
+    }
+    #[test]
+    fn delayed_lane_cannot_raise_the_other_lanes_ceiling() {
+        for order in [[0, 1], [1, 0]] {
+            let mut mix = Mix::default();
+            for bus in order {
+                mix.push(constant(bus, 0.4, if bus == 0 { 25 } else { 100 }));
+            }
+            assert!(mix.render().unwrap().iter().all(|s| s[0] <= 0.25));
+        }
+        let mut mix = Mix::default();
+        mix.push(constant(0, 0.8, 25));
+        mix.push(constant(0, 0.8, 100));
+        assert!(mix.render().unwrap()[0][0] <= 0.25);
+        let mut mix = Mix::default();
+        mix.push(constant(0, 0.8, 100));
+        mix.push(constant(0, 0.8, 25));
+        assert!(mix.render().unwrap()[0][0] <= 0.25);
     }
     #[test]
     fn one_ceiling_after_summing_without_quiet_bus_penalty() {

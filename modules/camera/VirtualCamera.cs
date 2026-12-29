@@ -53,7 +53,7 @@ sealed class VirtualCameraSession : IDisposable
     internal readonly VirtualFrames Frames;
     internal readonly int TargetHeight,Rate;
     internal readonly uint Format;
-    readonly Guid channel=Guid.NewGuid();
+    Guid channel;
     readonly Thread worker;
     readonly object gate=new object();
     readonly Action<string> note,failed;
@@ -111,14 +111,22 @@ sealed class VirtualCameraSession : IDisposable
             {
                 step=VirtualMedia.Channel;
                 var acl=Access();
-                // A service may open the source synchronously in Start.
-                // The first listener must exist before registration.
-                using(var listener=Listen(acl))
-                    error=media.Run(channel,Format,()=>closing,PipelineError,()=>{
-                        running=true;
-                        note("Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
-                        Serve(listener,acl);
-                    });
+                for(int attempt=0;attempt<2 && !closing;attempt++)
+                {
+                    bool direct=attempt!=0;
+                    if(direct)note("Windows вернула 0x80004003. Повторяю запуск без уведомлений.");
+                    // A service may open the source synchronously in Start.
+                    // Never reuse a possibly connected listener after failure.
+                    channel=Guid.NewGuid();
+                    using(var listener=Listen(acl))
+                        error=media.Run(channel,Format,()=>closing,PipelineError,()=>{
+                            running=true;
+                            note(direct?"Передача в режиме совместимости. В звонке выберите sTools Camera.":
+                                "Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
+                            Serve(listener,acl);
+                        },direct);
+                    if(!media.RetryWithoutEvents)break;
+                }
             }
         }
         catch(Exception ex)

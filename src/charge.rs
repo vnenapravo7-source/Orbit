@@ -115,9 +115,9 @@ fn profile<'a>(db: &Connection, id: &'a str) -> Cow<'a, str> {
     };
     let lookup = || -> rusqlite::Result<Option<String>> {
         let mut statement = db.prepare_cached(
-            "SELECT device FROM names WHERE device GLOB 'BTH*' AND device LIKE ?1
+            "SELECT device FROM names WHERE device LIKE 'BTH%' AND device LIKE ?1
              UNION SELECT substr(id,14) FROM settings
-             WHERE (id GLOB 'battery.icon/BTH*' OR id GLOB 'battery.hide/BTH*') AND id LIKE ?1",
+             WHERE (id LIKE 'battery.icon/BTH%' OR id LIKE 'battery.hide/BTH%') AND id LIKE ?1",
         )?;
         let mut saved = None;
         for key in
@@ -643,6 +643,22 @@ mod tests {
         let third = r"BTHLE\DEV_AA11BB22CC33\9&2";
         assert_eq!(title(&data.db, third, "Game"), "Game");
         assert_eq!(icon(&data.db, third), 0);
+    }
+    #[test]
+    fn lowercase_bluetooth_instance_preserves_profile_on_reconnect() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(id TEXT PRIMARY KEY,value INTEGER); CREATE TABLE names(device TEXT PRIMARY KEY,name TEXT);").unwrap();
+        let data = Content {
+            db,
+            items: RefCell::new(Vec::new()),
+            start: Cell::new(0),
+        };
+        let old = r"bthenum\dev_aa11bb22cc33\7&0";
+        let new = r"BTHLE\DEV_AA11BB22CC33\8&1";
+        data.save(old, "Работа", false, 2).unwrap();
+        assert_eq!(title(&data.db, new, "Game"), "Работа");
+        assert_eq!(icon(&data.db, new), 2);
+        assert!(!included(&data.db, new));
     }
     #[test]
     fn settings_can_be_reset() {

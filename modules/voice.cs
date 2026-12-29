@@ -88,7 +88,7 @@ partial class Tool : Orbit
         var result=new Panel{Dock=DockStyle.Fill,Padding=new Padding(8,0,4,0)};
         var caption=new Label{Text="Текст",Dock=DockStyle.Top,Height=32,Padding=new Padding(5,0,0,0),
             TextAlign=ContentAlignment.MiddleLeft,ForeColor=MediaStyle.Sub};
-        string intro="Запись · "+HotkeyLabel(Keys.D)+"\nОтмена · "+HotkeyLabel(Keys.X);
+        string intro="Запись · "+CompactHotkey(Keys.D)+"\nОтмена · "+CompactHotkey(Keys.X);
         var hotkeys=new Label{Text=intro,ForeColor=MediaStyle.Sub,Dock=DockStyle.Top,Height=48,
             Padding=new Padding(4,0,4,0),TextAlign=ContentAlignment.MiddleLeft};
         result.Controls.AddRange(new Control[]{new VoiceEditor(text),caption,hotkeys});
@@ -220,7 +220,7 @@ partial class Tool : Orbit
             clock.Restart();
             bubble.UpdateMeter(0,0,false);
             UpdateUi();
-            Report("Идёт запись · до "+VoiceRecorder.Limit+" с · отмена "+HotkeyLabel(Keys.X));
+            Report("Идёт запись · до "+VoiceRecorder.Limit+" с · отмена "+CompactHotkey(Keys.X));
             var capture=Task.Run(()=>run.Capture(cts.Token));
             operation=capture;
             wave=await capture;

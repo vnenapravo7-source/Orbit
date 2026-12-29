@@ -26,7 +26,7 @@ partial class Tool
         var times=Regex.Matches(text,@"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])");
         if (times.Count!=1 || Regex.IsMatch(text,@"\b(utc|gmt|[pmec][ds]t|мск|msk|am|pm)\b|:\d\d\s*(?:[+-]\d|z\b)")) return null;
         var clock=times[0].Groups;
-        var number=Regex.Matches(text,@"\b(?:(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)|(?<d>\d{1,2})[./](?<m>\d{1,2})(?:[./](?<y>\d{2,4}))?)\b");
+        var number=Regex.Matches(text,@"\b(?:(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)|(?<d>\d{1,2})[./](?<m>\d{1,2})(?:[./](?<y>\d{2,4}))?)(?:\b|(?=t\d{2}:))");
         var named=Regex.Matches(text,@"\b(?<d>\d{1,2})\s+(?<mon>"+String.Join("|",MonthNames)+@")(?:\s+(?<y>\d{4}))?\b");
         var relative=Regex.Matches(text,@"\b(?:сегодня|послезавтра|завтра|today|tomorrow|"+String.Join("|",Weekdays.Keys)+@")\b");
         if (number.Count+named.Count+relative.Count>1) return null;
@@ -39,8 +39,10 @@ partial class Tool
                 if (fields["y"].Success && fields["y"].Length!=4) return null;
                 int year=fields["y"].Success?Number(fields["y"]):now.Year;
                 int month=number.Count==1?Number(fields["m"]):1+Array.IndexOf(MonthNames,fields["mon"].Value);
-                day=new DateTime(year,month,Number(fields["d"]));
-                if (!fields["y"].Success && day<now.Date) day=new DateTime(year+1,month,day.Day);
+                int dateOfMonth=Number(fields["d"]);
+                // Choose the year before validating a possible leap day.
+                if (!fields["y"].Success && (month<now.Month || (month==now.Month && dateOfMonth<now.Day))) year++;
+                day=new DateTime(year,month,dateOfMonth);
             }
             else if (relative.Count==1)
             {
@@ -133,7 +135,7 @@ partial class Tool
     {
         Tab("Встречи",109);
         Row(Title("Напомнить о встрече"));
-        Row(Description("Выделите приглашение в редакторе и нажмите "+HotkeyLabel(Keys.R)+" либо укажите дату и время здесь. Время местное.",47));
+        Row(Description(EffectiveKey(Keys.R)==Keys.None ? "Укажите местную дату и время встречи." : "Выделите приглашение в редакторе и нажмите "+CompactHotkey(Keys.R)+" либо укажите дату и время здесь. Время местное.",47));
         DateTime soon=DateTime.Now.AddHours(1);
         meetingDate=Entry("Дата встречи в формате ДД.ММ.ГГГГ",118,10);
         meetingDate.Text=soon.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture);

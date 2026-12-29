@@ -43,27 +43,24 @@ fn stream_info(attrs: &IMFAttributes) -> Result<()> {
     }
 }
 
-// Preserve the device identity populated by Frame Server. The activation
-// store also contains a private pipe token, process/session and a negotiated
-// mode. Those must not be published by IMFMediaSourceEx::GetSourceAttributes.
+// Frame Server configures IMFActivate before ActivateObject. A separate
+// source store must retain platform attributes, including newer SDK keys.
+// Strip private transport data and network credentials before publication.
 fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
     let attrs = attributes(9)?;
     unsafe {
+        settings.CopyAllItems(&attrs)?;
         for key in [
-            MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_CATEGORY,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_HW_SOURCE,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_MAX_BUFFERS,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_PROVIDER_DEVICE_ID,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
-            MF_VIRTUALCAMERA_CONFIGURATION_APP_PACKAGE_FAMILY_NAME,
+            PIPE,
+            PROCESS,
+            SESSION,
+            FORMAT,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_USERNAME,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_PASSWORD,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_STREAM_URL,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_XADDRESS,
         ] {
-            let mut item = PROPVARIANT::default();
-            match settings.GetItem(&key, Some(&mut item)) {
-                Ok(()) => attrs.SetItem(&key, &item)?,
-                Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => (),
-                Err(e) => return Err(e),
-            }
+            attrs.DeleteItem(&key)?;
         }
         attrs.SetGUID(
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,

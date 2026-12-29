@@ -1,7 +1,9 @@
+mod response;
 use super::*;
+use response::draw_response;
 use std::io::{BufRead, Write};
 
-use hub::equalizer::{self, HIGH_PASS, NOTCH, PEAK, SLOTS};
+use hub::equalizer::{HIGH_PASS, NOTCH, PEAK, SLOTS};
 
 fn values<const N: usize>(list: slint::ModelRc<i32>) -> [i32; N] {
     std::array::from_fn(|i| list.row_data(i).unwrap_or_default())
@@ -22,36 +24,6 @@ fn profile(ui: &Hub) -> Profile {
         preamp: ui.get_preamp(),
         bypass: ui.get_bypass(),
     }
-}
-// Render just the transfer curve when a filter changes. Both the GPU and
-// Slint's software renderer support alpha images. The software renderer on
-// Windows does not render dynamic SVG path commands.
-fn draw_response(p: &Profile) -> slint::Image {
-    let db = equalizer::curve(p);
-    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(1152, 360);
-    let mut pixels = tiny_skia::PixmapMut::from_bytes(buffer.make_mut_bytes(), 1152, 360).unwrap();
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color_rgba8(255, 255, 255, 255);
-    let mut line = tiny_skia::PathBuilder::new();
-    line.move_to(0., 180. - db[0] * 14.8);
-    for (i, v) in db.iter().enumerate().skip(1) {
-        line.line_to(3. * i as f32, 180. - v * 14.8);
-    }
-    if let Some(path) = line.finish() {
-        let stroke = tiny_skia::Stroke {
-            width: 3.5,
-            line_join: tiny_skia::LineJoin::Round,
-            ..Default::default()
-        };
-        pixels.stroke_path(
-            &path,
-            &paint,
-            &stroke,
-            tiny_skia::Transform::identity(),
-            None,
-        );
-    }
-    slint::Image::from_rgba8_premultiplied(buffer)
 }
 fn apply(ui: &Hub, p: Profile) {
     ui.set_gains(array(p.bands.map(|v| (v * 10.).round() as i32)));

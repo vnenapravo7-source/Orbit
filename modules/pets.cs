@@ -17,6 +17,7 @@ class Tool : Orbit
     const string BinaryHash="2475cf009f9940a76e424c9f6427db51ab8607b743938df9c0714f2de8491fcd";
     static readonly string Home=Path.Combine(Root,"CodexPets","0.13.1");
     readonly Portable package=new Portable();
+    Task preparation;
     Process child;
     Timer watch;
     enum Request { None, Show, Toggle }
@@ -59,7 +60,8 @@ class Tool : Orbit
             if(package.Cancelled||IsDisposed)return;
             if(Overlay(0)!=IntPtr.Zero)throw new IOException("Закройте уже запущенный Codex Pets в трее и включите модуль снова.");
             Hotkey(Keys.P,Toggle);
-            await Task.Run(delegate{Download(package);Unpack(package,Home);});
+            preparation=Task.Run(delegate{Download(package);Unpack(package,Home);});
+            await preparation;
             if(package.Cancelled||IsDisposed)return;
             if(Overlay(0)!=IntPtr.Zero)throw new IOException("Codex Pets уже запущен.");
             child=Portable.Start(new ProcessStartInfo(Path.Combine(Home,"Codex Pets.exe")){
@@ -103,7 +105,7 @@ class Tool : Orbit
     }
     protected override void StopModule()
     {
-        package.Dispose();
+        package.CancelAndWait(preparation);
         if(watch!=null)watch.Dispose();
         if(child==null)return;
         try{

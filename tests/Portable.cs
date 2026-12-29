@@ -57,9 +57,31 @@ static class PortableTests {
             "retry removes known empty folders");
     }
 
+    static void CancelPreparation(string root)
+    {
+        var package=new Portable();
+        string stage=Path.Combine(root,"test.part");
+        using(var started=new System.Threading.ManualResetEvent(false))
+        {
+            var worker=System.Threading.Tasks.Task.Run(delegate {
+                File.WriteAllText(stage,"test");
+                started.Set();
+                if(!System.Threading.SpinWait.SpinUntil(()=>package.Cancelled,3000))
+                    throw new Exception("package did not cancel");
+                System.Threading.Thread.Sleep(60);
+                File.Delete(stage);
+                throw new OperationCanceledException();
+            });
+            Check(started.WaitOne(3000),"preparation started");
+            package.CancelAndWait(worker);
+            Check(worker.IsCompleted && !File.Exists(stage),"unload waits for staging cleanup");
+        }
+        package.CancelAndWait(null);
+    }
     static void Main(){
         string root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
         try{
+            CancelPreparation(root);
             foreach(var bad in new[]{"../bad",@"dir\..\bad","C:/dir/file","//server/share","evil:stream","tmp//child","name.","NUL.png","dir/COM1"})
             {
                 bool blocked=false;

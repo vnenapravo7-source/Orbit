@@ -70,6 +70,11 @@ const ACTIONS: &[&str] = &[
     "clicker.F7",
     "clicker.F8",
     "camera.F9",
+    "camera.F13",
+    "camera.F14",
+    "camera.F15",
+    "camera.F16",
+    "camera.F17",
     "studio.F10",
     "studio.F8",
     "studio.Z",
@@ -979,7 +984,11 @@ mod tests {
         fs::write(&camera,br#"{"DeviceId":"secret","Photos":["secret"],"KeepTray":true,"ShareStudio":true,"Clap":true,"Mode":3,"Preset":6,"CameraEffects":4194304,"FrameSpeed":88,"CoverHold":450,"ShushHold":1200,"FistHold":1000,"TargetHeight":2160,"QualityFirst":true,"Barrel":-30,"Rate":1,"Temporal":92,"Exposure":-24,"QualityVersion":1,"Controls":{"secret":{"Value":3}}}"#)?;
         fs::write(&studio,br#"{"Rate":3,"Resolution":2,"Countdown":0,"Delay":false,"TrayOnly":true,"Camera":"secret","Mic":true,"SystemAudio":true,"Folder":"secret"}"#)?;
         let db = open(root)?;
-        db.execute_batch("INSERT INTO hotkeys VALUES('studio.Z',3,90),('studio.F8',0,116)")?;
+        db.execute_batch(
+            "INSERT INTO hotkeys VALUES('studio.Z',3,90),('studio.F8',0,116),
+             ('camera.F13',3,48),('camera.F14',3,49),('camera.F15',3,50),
+             ('camera.F16',3,51),('camera.F17',3,52)",
+        )?;
         let original = serde_json::to_string(&Snapshot::capture(root, &db)?)?;
         assert!(!original.contains("secret"));
         let key = save(root)?;
@@ -994,6 +1003,9 @@ mod tests {
         assert_eq!(original, serde_json::to_string(&restored)?);
         assert_eq!(restored.hotkeys["studio.Z"], (3, 90));
         assert_eq!(restored.hotkeys["studio.F8"], (0, 116));
+        for (i, code) in (48..=52).enumerate() {
+            assert_eq!(restored.hotkeys[&format!("camera.F{}", 13 + i)], (3, code));
+        }
         let c = fields("camera.json", &fs::read(camera)?)?;
         assert_eq!(c["TargetHeight"], 2160);
         assert_eq!(c["CameraEffects"], 4194304_i64);

@@ -79,7 +79,7 @@ partial class Tool : Orbit
             MediaStyle.Label("Запись",116),sound,system,trayOnly,micLabel,microphones,cover});
         foreach(int end in new[]{3,7,10,14,16}) controls.SetFlowBreak(controls.Controls[end],true);
         run.Padding=new Padding(1,10,1,6);
-        start=Button(StartLabel(),243,Toggle,true);
+        start=Button(StartLabel(),CompactHotkey(Keys.F10).Length>16 ? 344 : 243,Toggle,true);
         pause=Button("Пауза",132,()=>Pause(false));
         run.Controls.AddRange(new Control[]{start,pause});
         library.Controls.AddRange(new Control[]{
@@ -186,7 +186,7 @@ partial class Tool : Orbit
     string StartLabel()
     {
         string label=recording==null?"Записать":"Стоп";
-        return EffectiveKey(Keys.F10)==Keys.None?label:label+" · "+HotkeyLabel(Keys.F10);
+        return EffectiveKey(Keys.F10)==Keys.None?label:label+" · "+CompactHotkey(Keys.F10);
     }
     MediaButton Button(string label,int width,Action run,bool primary=false)
     {

@@ -16,21 +16,30 @@ sealed class CameraGroup : Panel
     internal bool Expanded {get{return expanded;}}
     internal event Action<bool> ExpansionChanged;
     bool arranging;
-    internal CameraGroup(string text,int width)
+    internal CameraGroup(string text,string summary,int width)
     {
-        Margin=new Padding(1,0,1,8);
+        Margin=new Padding(1,0,1,3);
         Width=width;
-        caption=new Button{Dock=DockStyle.Top,Text=text,Height=41,ForeColor=MediaStyle.Text,
+        caption=new Button{Dock=DockStyle.Top,Height=56,ForeColor=MediaStyle.Text,
             Padding=new Padding(5,0,29,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,
             Cursor=Cursors.Hand,TabStop=true,FlatStyle=FlatStyle.Flat,AccessibleName=text,
-            AccessibleDescription="Свернуто. Нажмите для раскрытия."};
+            AccessibleDescription="Свернуто. "+summary,AccessibleRole=AccessibleRole.PushButton};
+        AccessibleName=text;
+        AccessibleDescription=summary;
         caption.FlatAppearance.BorderSize=0;
         caption.FlatAppearance.MouseOverBackColor=MediaStyle.Field;
         caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
         caption.Paint+=delegate(object sender,PaintEventArgs e){
             var g=e.Graphics;
             using(var pen=new Pen(MediaStyle.Edge))g.DrawLine(pen,4,0,caption.Width-10,0);
-            float x=caption.Width-caption.Height*.47f,y=caption.Height*.52f,r=caption.Height*.12f;
+            int height=caption.Height,left=Math.Max(4,height/10);
+            int w=caption.Width-height*2/3-left;
+            Color title=SystemInformation.HighContrast?SystemColors.ControlText:MediaStyle.Text;
+            Color hint=SystemInformation.HighContrast?SystemColors.ControlText:MediaStyle.Sub;
+            MediaStyle.Draw(g,text,caption.Font,new Rectangle(left,expanded?0:height/14,w,expanded?height:height/2),title);
+            if(!expanded)
+                MediaStyle.Draw(g,summary,Font,new Rectangle(left,height/2,w,height*2/5),hint);
+            float x=caption.Width-height*.36f,y=height*.52f,r=height*.09f;
             float sign=expanded?-1:1;
             var old=g.SmoothingMode;
             g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -72,7 +81,7 @@ sealed class CameraGroup : Panel
         expanded=value;
         if(!value && Body.ContainsFocus)caption.Focus();
         Body.Visible=value;
-        caption.AccessibleDescription=value?"Развёрнуто. Нажмите, чтобы свернуть.":"Свернуто. Нажмите для раскрытия.";
+        caption.AccessibleDescription=(value?"Развёрнуто. ":"Свернуто. ")+AccessibleDescription;
         caption.Invalidate();
         Measure();
         if(ExpansionChanged!=null)ExpansionChanged(value);
@@ -93,10 +102,16 @@ sealed class CameraGroup : Panel
 partial class Tool
 {
     readonly MediaPage rail=new MediaPage();
-    readonly MediaChoice navigate=new MediaChoice("К настройке",FieldWidth);
-    readonly int[] navigation={0,4,5,6,7,1,2,3};
-    readonly string[] headings={"Изображение","Фон","Жесты","Передача в приложения","Датчик и объектив",
-        "Разрешение и скорость","Чистота и движение","Автокадрирование"};
+    const int ColorSection=0,BackgroundSection=1,GestureSection=2,OutputSection=3,
+        DeviceSection=4,ProcessingSection=5,FrameSection=6;
+    readonly MediaChoice navigate=new MediaChoice("К разделу",165);
+    readonly int[] navigation={FrameSection,ColorSection,BackgroundSection,ProcessingSection,
+        GestureSection,OutputSection,DeviceSection};
+    readonly string[] headings={"Свет и цвет","Фон","Жесты","Передача видео","Параметры устройства",
+        "Детали и обработка","Кадр и движение"};
+    readonly string[] summaries={"Экспозиция, баланс белого, цвет","Размытие, замена и удаление",
+        "Действия и время удержания","Виртуальная камера и Студия","Фокус и настройки драйвера",
+        "Шум, чёткость, выбор GPU или CPU","Автокадрирование, зум, стабилизация"};
     readonly Label insight=new Label{Dock=DockStyle.Bottom,Height=34,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,3,0),
         TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly FlowLayoutPanel profileForm=MediaStyle.Row();
@@ -116,16 +131,17 @@ partial class Tool
     {
         foreach(int i in navigation)
         {
-            pages[i]=new CameraGroup(headings[i],FieldWidth+13);
+            pages[i]=new CameraGroup(headings[i],summaries[i],FieldWidth+13);
             rail.Body.Controls.Add(pages[i]);
             var section=pages[i];
             section.ExpansionChanged+=delegate(bool open){
                 // The sensor and software corrections can expose the same controls.
                 // Keep both headings reachable without showing duplicate sliders.
-                if(open && (i==0 || i==4))pages[4-i].SetExpanded(false);
-                if(open && i==4)ReadHardware();
-                if(open && i==3 && !changing)InspectComponent();
+                if(open && i==ColorSection)pages[DeviceSection].SetExpanded(false);
+                if(open && i==DeviceSection){pages[ColorSection].SetExpanded(false);ReadHardware();}
+                if(open && i==OutputSection && !changing)InspectComponent();
                 Reflow();
+                if(open && !jumping && section.Bottom+rail.Body.Top>rail.Height)rail.ScrollToChild(section);
             };
             section.Body.ControlAdded+=(s,e)=>{
                 var control=e.Control;
@@ -137,8 +153,9 @@ partial class Tool
             };
         }
         var buttons=MediaStyle.Row();
-        buttons.Controls.AddRange(new Control[]{targetMode,qualityMode,navigate});
-        navigate.Set(new[]{"Перейти к настройке"}.Concat(navigation.Select(i=>headings[i])),0);
+        buttons.Controls.AddRange(new Control[]{targetMode,qualityMode,navigate,
+            Button("Все эффекты",169,OpenTable)});
+        navigate.Set(new[]{"К разделу"}.Concat(navigation.Select(i=>headings[i])),0);
         navigate.SelectedIndexChanged+=delegate{
             if(jumping || navigate.SelectedIndex<1)return;
             SelectTab(navigation[navigate.SelectedIndex-1]);

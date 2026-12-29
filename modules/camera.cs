@@ -69,7 +69,7 @@ partial class Tool : Orbit
         stats=new Label{Dock=DockStyle.Fill,AutoSize=false,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
             TextAlign=ContentAlignment.MiddleLeft};
     readonly Panel metrics=new Panel{Dock=DockStyle.Top,Height=32};
-    readonly CameraGroup[] pages=new CameraGroup[8];
+    readonly CameraGroup[] pages=new CameraGroup[7];
     readonly FlowLayoutPanel recovery=MediaStyle.Row();
     readonly MediaButton start,refresh,privacy,shot,compare,add,remove,handDownload,personDownload;
     readonly Stopwatch clock=new Stopwatch();
@@ -129,19 +129,15 @@ partial class Tool : Orbit
         body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight});
         Controls.AddRange(new Control[]{body,sidebar,profileForm,top});
 
-        pages[0].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom,improve,engine,preset});
-        softwareControls=new Control[]{auto,balance,protect,protectSkin,
-            temporal,noise,detail,exposure,shadows,highlights,contrast,saturation,warmth,
-            Help("Двойной щелчок по шкале сбрасывает значение. Остальные эффекты работают независимо от коррекции.")};
-        pages[0].Body.Controls.AddRange(softwareControls);
-        pages[1].Body.Controls.AddRange(new Control[]{
-            MediaStyle.Label("Распознавание",204),ai,
-            MediaStyle.Label("Общий режим для фона и жестов",FieldWidth),
+        pages[FrameSection].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom});
+        pages[ColorSection].Body.Controls.AddRange(new Control[]{improve,preset,auto,exposure,shadows,
+            highlights,contrast,protect,balance,warmth,saturation,protectSkin,
+            Help("Дважды нажмите на шкалу, чтобы сбросить значение.")});
+        pages[BackgroundSection].Body.Controls.AddRange(new Control[]{
             personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
             mode,blur,photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
-            MediaStyle.Label("При удалении фона PNG сохраняет прозрачность. На экране прозрачные участки выглядят чёрными.",FieldWidth,82),
-            MediaStyle.Label("Обработка на компьютере. Модели загружаются с GitHub.",FieldWidth,55)});
-        pages[2].Body.Controls.AddRange(new Control[]{
+            transparencyHint=Help("После удаления фона PNG сохраняет прозрачность. В звонке и на экране фон чёрный.")});
+        pages[GestureSection].Body.Controls.AddRange(new Control[]{
             Help("Время удержания настраивается отдельно для каждого жеста. Для повтора сначала уберите руку."),
             cover,waitCover,Help("Закройте объектив и уберите руку. Повторите, чтобы вернуть изображение."),
             handDownload=Button("Загрузить жесты",FieldWidth,()=>Fetch(true)),
@@ -151,12 +147,12 @@ partial class Tool : Orbit
             horns,waitHorns,Help("Указательный палец и мизинец запускают запись экрана. Включите «Студию записи» в каталоге."),
             fist,waitFist,Help("Чтобы завершить запись, сожмите кулак в стороне от лица. Лицо должно оставаться в кадре."),
             new GesturePairGuide(FieldWidth)});
-        CreateVirtualPanel(pages[3].Body);
+        CreateVirtualPanel(pages[OutputSection].Body);
         ClearHardware();
-        CreateResolutionPanel(pages[5].Body);
+        CreateResolutionPanel(pages[ProcessingSection].Body);
         hint.SetToolTip(ai,"Распознавание человека и руки выполняет Windows ML.");
         string timingHint="Если режим недоступен, приоритет «Кадры» сохраняет частоту, «Качество» — размер. Настройка устройства действует при подключении.";
-        hint.SetToolTip(size,"На входе с камеры. Выход настраивается в «Разрешение и скорость». "+timingHint);
+        hint.SetToolTip(size,"Вход с камеры. Размер выхода выбирается над настройками. "+timingHint);
         hint.SetToolTip(rate,timingHint);
         hint.SetToolTip(shot,"Открыть кадр в редакторе «Снимки»");
         hint.SetToolTip(remove,"Убрать фон из списка. Оригинал файла останется на диске.");
@@ -374,6 +370,7 @@ partial class Tool : Orbit
         if(faceInstalled)readyModels.Add(PortraitEngine.FaceModel.FileName);
         else readyModels.Remove(PortraitEngine.FaceModel.FileName);
     }
+    readonly Label transparencyHint;
     void Availability()
     {
         bool person=personInstalled;
@@ -388,6 +385,7 @@ partial class Tool : Orbit
         shush.Enabled=fist.Enabled=hands && faceInstalled;
         DelayVisibility();
         mode.Enabled=person || mode.SelectedIndex!=0;
+        transparencyHint.Visible=mode.SelectedIndex==(int)Backdrop.Remove;
         blur.Visible=mode.SelectedIndex==(int)Backdrop.Blur;
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
         remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
@@ -559,7 +557,7 @@ partial class Tool : Orbit
             if(attempt>0 || format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75)
                 State(String.Format("Камера выбрала {0} × {1}{2}. Ваш запрос сохранён.",format.Width,format.Height,
                     actual>0?" при "+actual.ToString("0.#")+" к/с":""));
-            else State("Изображение обрабатывается в sTools. Для звонков откройте «Передача в приложения».");
+            else State("Изображение обрабатывается в sTools. Для звонков откройте «Передача видео».");
             RestoreHardware();
             frames=0;clock.Restart();
             fpsTimer.Start();

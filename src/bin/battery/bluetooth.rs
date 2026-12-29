@@ -58,6 +58,20 @@ fn name_property(node: u32, key: &DEVPROPKEY) -> Option<String> {
     let name = String::from_utf16_lossy(&words);
     (!name.trim().is_empty()).then_some(name)
 }
+// Windows instance IDs are case-insensitive. Keep the original key for
+// stored profiles and normalize only the enumerator used for classification.
+fn enumerator(key: &str) -> String {
+    key.split('\\')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase()
+}
+fn remote(key: &str) -> bool {
+    matches!(
+        enumerator(key).as_str(),
+        "BTHENUM" | "BTHLE" | "BTHLEDEVICE" | "BTHHFENUM"
+    )
+}
 fn instance(node: u32) -> Option<String> {
     let mut id = [0; 512];
     if unsafe { CM_Get_Device_IDW(node, &mut id, 0) } != CR_SUCCESS {
@@ -115,10 +129,7 @@ pub(super) fn hid_identity(path: &str) -> Identity {
     for _ in 0..4 {
         let Some(next) = parent(current) else { break };
         let Some(key) = instance(next) else { break };
-        if !matches!(
-            key.split('\\').next(),
-            Some("BTHENUM" | "BTHLE" | "BTHLEDEVICE" | "BTHHFENUM")
-        ) {
+        if !remote(&key) {
             break;
         }
         identity.container = identity.container.or_else(|| id(next));
@@ -186,10 +197,7 @@ fn device(mut node: u32, key: String) -> Device {
         }
         let Some(next) = parent(node) else { break };
         let Some(text) = instance(next) else { break };
-        let Some(kind) = text.split('\\').next() else {
-            break;
-        };
-        if !matches!(kind, "BTHENUM" | "BTHLE" | "BTHLEDEVICE" | "BTHHFENUM") {
+        if !remote(&text) {
             break;
         }
         if identity.container.is_none() {
@@ -219,7 +227,7 @@ fn classic_connected(address: u64) -> Option<bool> {
     Some(info.fConnected.as_bool())
 }
 fn windows_reading(mut dev: Device, pct: u8) -> Option<Reading> {
-    if !dev.key.starts_with("BTHLE") {
+    if !enumerator(&dev.key).starts_with("BTHLE") {
         if let Some(value) = dev.identity.address.and_then(classic_connected) {
             dev.connected = Some(value);
         }
@@ -255,7 +263,7 @@ pub(super) fn windows(tx: Sender) -> Result<(), String> {
         let Some(key) = instance(data.DevInst) else {
             continue;
         };
-        if !key.starts_with("BTH") {
+        if !enumerator(&key).starts_with("BTH") {
             continue;
         }
         let Some([level]) = property::<1>(data.DevInst, &BATTERY, DEVPROP_TYPE_BYTE) else {
@@ -423,6 +431,14 @@ pub(super) fn ble(tx: Sender) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_case_bluetooth_parents_stop_at_the_radio() {
+        for kind in ["bthenum", "BtHle", "bthledevice", "bthhfenum"] {
+            assert!(remote(&format!(r"{kind}\DEV_AA11BB22CC33\7&0")));
+        }
+        assert!(!remote(r"BthUsb\radio\0"));
+        assert!(!remote(r"USB\BTHLE\0"));
+    }
     #[test]
     fn only_standard_battery_uuids() {
         let short = BTH_LE_UUID {

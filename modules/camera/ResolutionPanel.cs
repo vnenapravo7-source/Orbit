@@ -34,12 +34,13 @@ partial class Tool
     void CreateResolutionPanel(FlowLayoutPanel page)
     {
         page.Controls.AddRange(new Control[]{
-            qualityNote=MediaStyle.Label("",FieldWidth,66),
-            Button("Таблица эффектов",FieldWidth,OpenTable,true),
-            qualitySize=MediaStyle.Label("",FieldWidth,54),
-            strength,qualityInfo=MediaStyle.Label("",FieldWidth,64),
-            Help("Размер выхода и приоритет сохраняются отдельно от пресетов. Для сравнения перетащите границу «До / после» или включите лупу ×2 и ×4.")});
+            MediaStyle.Label("Коррекция",223),engine,
+            MediaStyle.Label("Фон и жесты",223),ai,
+            qualityNote=Help(""),noise,temporal,detail,
+            Help("Регулировка шума или чёткости включает коррекцию. Её можно выключить в разделе «Свет и цвет»."),
+            strength});
         CreateInspector();
+        page.Controls.AddRange(new Control[]{qualitySize=Help(""),qualityInfo=Help("")});
         hint.SetToolTip(qualityMode,"«Качество» обрабатывает все эффекты.\n«Кадры» сокращает нагрузку для плавности.");
         hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.");
         qualityMode.SelectedIndexChanged+=delegate{SyncOutput();};
@@ -285,8 +286,8 @@ partial class Tool
     {
         if(qualityInfo==null || qualityClosed || syncQuality || qualityInfo.IsDisposed)return;
         bool quality=qualityMode.SelectedIndex==1;
-        string note=quality?"Сохраняет выбранные эффекты и размер кадра. Частота может снизиться.":
-            "Временно упрощает обработку, если кадр не успевает к сроку. Ваш выбор сохранится.";
+        string note=quality?"Приоритет качества сохраняет эффекты и размер кадра. Частота может снизиться.":
+            "Приоритет кадров временно снижает нагрузку для плавности видео.";
         MediaStyle.Status(qualityNote,note);
         barrel.Visible=Selected(Effect.Lens);
         var sample=report.Current;

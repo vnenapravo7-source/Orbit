@@ -77,6 +77,17 @@ unsafe fn exercise(format: u32) -> Result<()> {
     factory.LockServer(true)?;
     let activation: IMFActivate = factory.CreateInstance(None)?;
     factory.LockServer(false)?;
+    // A standalone source may have no associated cameras. IMFAttributes
+    // accepts a null IUnknown even when replacing an existing object.
+    let key = MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES;
+    activation.SetUnknown(&key, &factory)?;
+    assert_eq!(activation.GetUnknown::<IClassFactory>(&key)?, factory);
+    activation.SetUnknown(&key, None)?;
+    assert_eq!(
+        activation.GetUnknown::<IUnknown>(&key).unwrap_err().code(),
+        MF_E_INVALIDTYPE
+    );
+    activation.cast::<IMFAttributes>()?;
     activation.SetUINT32(&FORMAT, format)?;
     activation.SetGUID(&PIPE, &GUID::zeroed())?;
     activation.SetUINT32(&PROCESS, 123)?;
@@ -85,7 +96,15 @@ unsafe fn exercise(format: u32) -> Result<()> {
         &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
         w!("synthetic-device"),
     )?;
+    activation.SetUINT32(&MF_DEVSOURCE_ATTRIBUTE_ENABLE_MS_CAMERA_EFFECTS, 1)?;
+    activation.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLASS)?;
+    activation.SetString(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_PASSWORD, w!("synthetic"))?;
     let base: IMFMediaSourceEx = activation.ActivateObject()?;
+    base.cast::<windows::Win32::Media::KernelStreaming::IKsControl>()?;
+    base.cast::<IMFGetService>()?;
+    base.cast::<IMFMediaEventGenerator>()?;
+    let primary: IMFMediaSource = activation.ActivateObject()?;
+    assert_eq!(primary.cast::<IUnknown>()?, base.cast::<IUnknown>()?);
     let controller: IMFSampleAllocatorControl = base.cast()?;
     let mut input = 99;
     let mut usage = MFSampleAllocatorUsage_DoesNotAllocate;
@@ -110,7 +129,19 @@ unsafe fn exercise(format: u32) -> Result<()> {
         MF_E_INVALIDSTREAMNUMBER
     );
     let public = base.GetSourceAttributes()?;
-    for key in [PIPE, PROCESS, SESSION, FORMAT] {
+    assert_eq!(
+        public.GetUINT32(&MF_DEVSOURCE_ATTRIBUTE_ENABLE_MS_CAMERA_EFFECTS)?,
+        1
+    );
+    assert_eq!(public.GetGUID(&MFT_TRANSFORM_CLSID_Attribute)?, CLASS);
+    assert_eq!(activation.GetUINT32(&PROCESS)?, 123);
+    for key in [
+        PIPE,
+        PROCESS,
+        SESSION,
+        FORMAT,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_PASSWORD,
+    ] {
         assert_eq!(
             public.GetItemType(&key).unwrap_err().code(),
             MF_E_ATTRIBUTENOTFOUND
@@ -128,16 +159,47 @@ unsafe fn exercise(format: u32) -> Result<()> {
     assert!(base.GetStreamAttributes(2).is_err());
     let pd = base.CreatePresentationDescriptor()?;
     assert_eq!(pd.GetStreamDescriptorCount()?, 1);
-    let at = PROPVARIANT::default();
-    assert!(base.Start(&pd, &CLASS, &at).is_err());
-    pd.DeselectStream(0)?;
-    assert!(base.Start(&pd, null(), &at).is_err());
-    pd.SelectStream(0)?;
     let mut selected = BOOL::default();
     let mut descriptor = None;
     pd.GetStreamDescriptorByIndex(0, &mut selected, &mut descriptor)?;
     let modes = descriptor.unwrap().GetMediaTypeHandler()?;
     let config = wire::Session::from(&activation);
+    // Check the initial descriptor before Start or SetCurrentMediaType.
+    assert!(selected.as_bool());
+    let preferred = modes.GetCurrentMediaType()?;
+    if format == 4 {
+        assert_eq!(preferred.GetGUID(&MF_MT_SUBTYPE)?, MFVideoFormat_NV12);
+        assert_eq!(
+            preferred.GetUINT64(&MF_MT_FRAME_SIZE)?,
+            (2560u64 << 32) | 1440
+        );
+        assert_eq!(preferred.GetUINT64(&MF_MT_FRAME_RATE)?, (30u64 << 32) | 1);
+        assert_eq!(preferred.GetUINT32(&MF_MT_SAMPLE_SIZE)?, 5_529_600);
+        assert_eq!(preferred.GetUINT32(&MF_MT_DEFAULT_STRIDE)?, 2560);
+        assert_eq!(preferred.GetUINT32(&MF_MT_AVG_BITRATE)?, 1_327_104_000);
+        assert_eq!(modes.GetMediaTypeCount()?, 3);
+    }
+    match public.GetUnknown::<IMFSensorProfileCollection>(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION) {
+        Ok(profiles) => {
+            let count = profiles.GetProfileCount();
+            assert!(count > 0);
+            let mut supported = false;
+            for index in 0..count {
+                let profile = profiles.GetProfile(index)?;
+                supported |= profile.IsMediaTypeSupported(0, &preferred)?.as_bool();
+            }
+            assert!(supported);
+        }
+        Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => {
+            // Plain MF readers can run without the sensor component.
+        }
+        Err(e) => return Err(e),
+    }
+    let at = PROPVARIANT::default();
+    assert!(base.Start(&pd, &CLASS, &at).is_err());
+    pd.DeselectStream(0)?;
+    assert!(base.Start(&pd, null(), &at).is_err());
+    pd.SelectStream(0)?;
     assert_eq!(modes.GetMediaTypeCount()? as usize, config.modes().count());
     for (cycle, selected) in config.modes().enumerate() {
         let mt = modes.GetMediaTypeByIndex(cycle as u32)?;
@@ -212,7 +274,7 @@ fn source_session_no_registration() {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
-        let result = [2, 6, 5].into_iter().try_for_each(|id| exercise(id));
+        let result = [4, 2, 6, 5].into_iter().try_for_each(|id| exercise(id));
         MFShutdown().unwrap();
         CoUninitialize();
         result.unwrap();

@@ -969,10 +969,35 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
     Err("Данные модуля заняты".into())
 }
 
-// Literal packages.sha256 from the nine published versions preceding 0.5.3.
+// Literal packages.sha256 from previous published versions.
 // Version names, module names and hashes must all match. No earlier folder
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
+    (
+        "v0.5.3",
+        "\
+85c54736ccd1a10d7b51d3f954ff308fb382c14503cb43be29108c45c4c13aa7  audio.exe
+0afb7f7fb4fc7d211e8f395d2e42938c44becfadabf99e574a647062fac706fb  battery.exe
+6362d9bc70351bee13c51f7f0bf4642b18a1eab6ab2035c1ddd1f91f7dd312cf  brightness.exe
+7466b3ebce6eb6dd6c58c3fa9ef766d028c58b044c8b720e121b71ed5d89d6cd  camera.exe
+081f7865e4d53b91793101794619ecb94608a025a8f47030324591153323337e  capture.exe
+e2e7471c64d4607f5333d5e83095eb85390a26074eabcb1ba24d9e3884615eeb  cat.exe
+b422575fe59edbcda8c02661b7fed6517b53eb881fd0ccb4075888b7b7366bdd  clicker.exe
+1483fb2c537e8add3e6ad0606f20fae3a509c56c961fac150879da97344d484c  convert.exe
+e950fb7ebd7c7851273da4dc08aa06ca5eb9830a7e976d7051fcc799eb1b61b2  cooling.exe
+8ec24b347d0a6cd7f55fd2ccf74ff6b55668e328c4718ce6558a2c2d9ba7c9b8  desktop.exe
+0a2961192709141ff56aac5a2cdb25d6f1dc473b97cd1e83cbb26e550cbc6777  history.exe
+84cdae1e0ff17134f273964af7c6731e02a8cd318dafbf2bcf8bdc63b270ff35  home.exe
+f8e6ec155a17e17bd4a814beb611f789e59cf4d2eaa90693e316fee5264c66b2  layout.exe
+d1d5b2459396aa8bccc612c158c9828f9feed1931c2f5c3afdd1f1f76c578aed  pets.exe
+44e7f6478f887dc3ba773c6b1da8362875ce7e441e0ac4998d224f4937b47187  preview.exe
+3c90f38b3f6f047e666ade53d0fc6dceb5adac5a3bd2a6885d3811d233c5cf51  studio.exe
+492410600bd511f9a9bcc260b023a3f12322c31143fe54ce696447d3103e0d17  tasks.exe
+56099de318e091b36cfe2510c13dd1a1e32bee0fb88d32de0214e97e9fd49e9f  timer.exe
+1c95c5c776f05aac97b51c86b5bc150390298439129fae827388a6c2f7f38915  trace.exe
+4b4336fcfa7d0a5da727e250f854254993893c3bdc2031ea8f5455df54f981e1  voice.exe
+e06f65f56160a70c9f7ac9983e15b6844b811060974554650ba74ba44342a014  wall.exe",
+    ),
     (
         "v0.5.2",
         "\

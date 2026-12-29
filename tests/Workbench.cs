@@ -49,7 +49,17 @@ partial class Tool
                 group.SetExpanded(false);Application.DoEvents();
                 check(!group.Body.Visible && group.Height<group.Font.Height*5,"fold "+index);
             }
-            ui.SelectTab(0);
+            check(ui.navigation.Distinct().Count()==ui.pages.Length &&
+                ui.headings.Length==ui.pages.Length && ui.summaries.Length==ui.pages.Length &&
+                !ui.headings.Contains("Автокадрирование"),"every group has one landmark and a hint");
+            ui.SelectTab(FrameSection);
+            var framing=ui.pages[FrameSection].Body;
+            check(new Control[]{ui.mirror,ui.zoom,ui.orientation,ui.frameSpeed,ui.barrel}.All(c=>c.Parent==framing) &&
+                ui.items.Count(e=>e.Switch.Parent==framing && (e.Item.Flag==Effect.Framing ||
+                e.Item.Flag==Effect.Lens || e.Item.Flag==Effect.Stabilize))==3,"all framing controls grouped together");
+            check(ui.items.All(x=>ui.items.Count(y=>y.Item.Flag==x.Item.Flag)==1) &&
+                ui.temporal.Parent==ui.pages[ProcessingSection].Body &&
+                ui.saturation.Parent==ui.pages[ColorSection].Body,"no duplicate effect controls");
             var mirrorText=TextRenderer.MeasureText(ui.mirror.Text,ui.mirror.Font,Size.Empty,
                 TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
             check(mirrorText.Width<=ui.mirror.Width-2*Math.Max(14,ui.mirror.Height/2)-12 &&
@@ -128,7 +138,12 @@ partial class Tool
             check(ui.transmission.Bottom<=ui.keepTray.Top && ui.keepTray.Bottom<ui.pages[3].Body.Height,
                 "virtual camera delivery counters do not cover the tray switch");
             ui.transmission.Text=defaultTransmission;
-            ui.SelectTab(0);
+            ui.OutputError("Пробная ошибка 0x80004003 при запуске камеры. Проверка повторного запуска.");
+            Application.DoEvents();
+            check(ui.transmission.Text.Contains("0x80004003") && !ui.state.Text.Contains("0x80004003") &&
+                ui.transmission.Bottom<=ui.keepTray.Top,"error detail only once, without covering controls");
+            ui.outputFailure=null;ui.OutputControls();
+            ui.SelectTab(FrameSection);
             check(ui.rail.Body.Top>=-6,"jump to top");
             ui.InputFailure("Test device busy");
             Application.DoEvents();
@@ -184,6 +199,8 @@ partial class Tool
             }
             if(args.Contains("--show"))
             {
+                foreach(var group in ui.pages)group.SetExpanded(false);
+                ui.rail.ShowStart();
                 ui.targetMode.SelectedIndex=2;
                 ui.qualityMode.SelectedIndex=1;
                 ui.Size=new Size(1184,778);

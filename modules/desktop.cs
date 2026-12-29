@@ -14,6 +14,7 @@ class Tool : Orbit
     static readonly string Home=Path.Combine(Root,"Smooth");
     static readonly string ProgramFile=Path.Combine(Home,"0.6.0","smooth.exe");
     readonly Portable package=new Portable();
+    Task preparation;
     Process child;
     Timer watch;
     bool showPending;
@@ -87,7 +88,8 @@ class Tool : Orbit
             CheckSingleInstance();
             if(!LocalProgram(ProgramFile))throw new IOException("Для панели нужен локальный профиль Windows.");
             Hotkey(Keys.Space,Open);
-            await Task.Run(delegate {Preload(package);});
+            preparation=Task.Run(delegate {Preload(package);});
+            await preparation;
             if(package.Cancelled||IsDisposed)return;
             CheckSingleInstance();
             Configure(Home);
@@ -115,7 +117,7 @@ class Tool : Orbit
     }
     protected override void StopModule()
     {
-        package.Dispose();
+        package.CancelAndWait(preparation);
         if(watch!=null)watch.Dispose();
         if(child==null)return;
         try

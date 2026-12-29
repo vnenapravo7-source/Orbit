@@ -41,7 +41,8 @@ float4 backgroundTap(float2 uv,float2 e)
                    max(matte.SampleLevel(edgeClamp,uv+float2(-e.x,e.y),0),
                        matte.SampleLevel(edgeClamp,uv+float2(e.x,-e.y),0)));
     float v = saturate(1.0-max(3.0*a,1.8*hi));
-    float support = v*v + (a<1.0 ? 1.0/16256.0 : 0.0);
+    // Keep sparse support representable through the FP16 pyramid.
+    float support = v*v + (a<1.0 ? 1.0/4096.0 : 0.0);
     return float4(video.SampleLevel(edgeClamp,uv,0).rgb,1.0)*support;
 }
 [numthreads(16,16,1)]
@@ -180,7 +181,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             {
                 float2 extent = 4.0*ceil(dim*.25);
                 float4 value = defocus.SampleLevel(edgeClamp,uv*dim/extent,0);
-                bg = saturate(tone(value.rgb/max(.000001,value.a)));
+                bg = value.a>.000001 ? saturate(tone(value.rgb/max(.000001,value.a))) : rgb;
             }
             rgb = lerp(bg,rgb,a);
         }

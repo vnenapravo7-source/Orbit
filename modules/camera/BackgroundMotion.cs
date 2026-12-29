@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 // Reproject an asynchronous segmentation onto the frame that will actually
 // be displayed. No optical-flow history or feedback from a synthetic frame.
 // Only a 54 KiB RGB reference from the same exposure travels with the model.
-sealed class BackgroundMotion
+sealed partial class BackgroundMotion
 {
     const int W=144,H=96,Count=W*H;
     internal sealed class Reference
@@ -62,7 +62,7 @@ sealed class BackgroundMotion
     readonly byte[] alpha=new byte[Count],active=new byte[Count];
     readonly byte[] small=new byte[192*192];
     byte[] full;
-    int floor;
+    int floor,changed,subjectChanges;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static int Clip(int v){return v<0?0:v>255?255:v;}
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -130,6 +130,7 @@ sealed class BackgroundMotion
         int noise=Median(0),threshold=Math.Max(22,Math.Min(55,noise*2+4));
         int contrast=Math.Max(24,Math.Min(95,noise*4-15));
         floor=contrast*contrast;
+        changed=subjectChanges=0;
         for(int y=0,i=0;y<H;y++)
         for(int x=0;x<W;x++,i++)
         {
@@ -137,7 +138,11 @@ sealed class BackgroundMotion
             bool edge=(a>3 && a<252) || (x>0 && Math.Abs(alpha[i-1]-a)>28) ||
                 (x+1<W && Math.Abs(alpha[i+1]-a)>28) || (y>0 && Math.Abs(alpha[i-W]-a)>28) ||
                 (y+1<H && Math.Abs(alpha[i+W]-a)>28);
-            active[i]=(byte)(active[i]>threshold?2:edge?1:0);
+            // The wall may dominate the exposure estimate when only its
+            // lighting changes. Do not invent motion on unchanged clothing.
+            bool moved=active[i]>threshold && (a<96 || Distance(current[i],source[i])>7);
+            active[i]=(byte)(moved?2:edge?1:0);
+            if(active[i]==2){changed++;if(a>=96)subjectChanges++;}
         }
         return true;
     }
@@ -231,17 +236,24 @@ sealed class BackgroundMotion
     readonly Fringe[] fringe=new Fringe[Count];
     int fringeCount;
 
-    unsafe void Align(BitmapData bits,PersonMask source,PersonMask recent)
+    unsafe void Align(BitmapData bits,PersonMask source,PersonMask recent,bool islands=false)
     {
         int n=source.Side;
         if(full==null || full.Length!=n*n)full=new byte[n*n];
-        Buffer.BlockCopy(source.Matte,0,full,0,n*n);
+        if(!islands)Buffer.BlockCopy(source.Matte,0,full,0,n*n);
         int* columns=stackalloc int[n];
         for(int x=0;x<n;x++)columns[x]=(2*x+1)*bits.Width/(2*n);
         fringeCount=0;
         for(int y=0,p=0;y<H;y++)
         for(int x=0;x<W;x++,p++)
         {
+            if(islands)
+            {
+                if(region[p]!=Local)continue;
+                int begin=Boundary(x,n,W),length=Boundary(x+1,n,W)-begin;
+                for(int j=Boundary(y,n,H);j<Boundary(y+1,n,H);j++)
+                    Buffer.BlockCopy(source.Matte,j*n+begin,full,j*n+begin,length);
+            }
             int fresh;
             bool prefer=PreferRecent(recent,p,x,y,out fresh);
             if(!prefer && active[p]==0 && (x==0 || active[p-1]==0) && (x+1==W || active[p+1]==0) &&
@@ -250,6 +262,8 @@ sealed class BackgroundMotion
             if(pair.Trust<=0 && !prefer)continue;
             int left=Boundary(x,n,W),right=Boundary(x+1,n,W),bottom=Boundary(y+1,n,H);
             bool clean=false;
+            bool moving=active[p]==2 || (x>0 && active[p-1]==2) || (x+1<W && active[p+1]==2) ||
+                (y>0 && active[p-W]==2) || (y+1<H && active[p+W]==2);
             for(int j=Boundary(y,n,H);j<bottom;j++)
             {
                 int* line=(int*)((byte*)bits.Scan0+((2*j+1)*bits.Height/(2*n))*bits.Stride);
@@ -258,8 +272,11 @@ sealed class BackgroundMotion
                     int value=full[k],weight=0;
                     int t=pair.Trust>0?pair.Project(line[columns[i]],out weight):value;
                     if(prefer && weight<96)value=fresh;
-                    else if(weight>0)
+                    else if(moving && weight>0)
                     {
+                        // Only a confident match to actual foreground or
+                        // background may flip an opaque semantic prediction.
+                        if((value<8 || value>247) && t>28 && t<227)continue;
                         t=t<18?0:t>237?255:t;
                         if(Math.Abs(value-t)<48 && value>0 && value<255)weight=weight*3>>2;
                         value+=((t-value)*weight+128)>>8;
@@ -308,14 +325,14 @@ sealed class BackgroundMotion
 
     // Capture thread only. Output planes are borrowed until the next call.
     // Always use a new wrapper so texture/row caches notice a new exposure.
-    internal PersonMask Follow(Bitmap frame,PersonMask source,PersonMask recent=null)
+    internal PersonMask Follow(Bitmap frame,PersonMask source,PersonMask recent=null,bool unmix=false)
     {
         if(source==null || source.Reference==null)return source;
         if(!Matches(source.Reference,frame))return null;
         if(recent==null || !Matches(recent.Reference,frame) ||
            unchecked(recent.Reference.Tick-source.Reference.Tick)<48 ||
            unchecked(Environment.TickCount-recent.Reference.Tick)>150)recent=null;
-        var bits=Pixels.Lock(frame,ImageLockMode.ReadWrite);
+        var bits=Pixels.Lock(frame,unmix?ImageLockMode.ReadWrite:ImageLockMode.ReadOnly);
         try
         {
             Read(bits,current);
@@ -324,8 +341,15 @@ sealed class BackgroundMotion
                 if(recent==null || !Compare(recent))return null;
                 source=recent;recent=null;
             }
-            Align(bits,source,recent);
-            Unmix(bits,source.Side);
+            // Ignore movement wholly outside the person (TV, curtains).
+            if(!unmix && subjectChanges<3 && recent==null)return source;
+            bool warped=changed>36 && subjectChanges>=3 && Estimate(bits);
+            fringeCount=0;
+            if(warped)Warp(source);
+            if(!warped || hasLocal)Align(bits,source,recent,warped);
+            // Defocus uses the same scene. Unmixing the camera RGB there
+            // paints the guessed shirt or wall colour onto real hair.
+            if(unmix)Unmix(bits,source.Side);
         }
         finally{frame.UnlockBits(bits);}
         var result=new PersonMask(source.Time,small,full,source.Side);

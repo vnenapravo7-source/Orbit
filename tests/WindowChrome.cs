@@ -29,6 +29,7 @@ internal sealed class Tool : Orbit
         Controls.Add(group);
     }
 
+    internal Timer Poll() { return Every(5000, delegate { }); }
     internal void RevealAgain() { Reveal(); }
     internal void Rebuild() { RecreateHandle(); }
 
@@ -146,8 +147,12 @@ internal static class WindowChromeTests
 
     static void Session()
     {
+        Timer polling;
+        int released=0;
         using (var form = new Tool())
         {
+            polling=form.Poll();
+            using (var temporary=form.Poll()) temporary.Disposed+=delegate { released++; };
             Styles(form, true); // same early hidden HWND as the hotkey host
             Check(!form.Visible, "early handle showed the window");
             form.RevealAgain();
@@ -173,6 +178,7 @@ internal static class WindowChromeTests
             Application.DoEvents();
             Styles(form, true);
             Check(Header(form).Controls.Count == 3, "handle recreation");
+            Check(polling.Enabled,"hiding or recreating a window stopped polling");
             foreach (int dpi in new[] { 96, 120, 144, 192, 144, 120, 96 })
             {
                 form.ChangeDpi(dpi, normal);
@@ -212,6 +218,7 @@ internal static class WindowChromeTests
             }
             Check(form.Enabled, "modal owner left disabled");
         }
+        Check(!polling.Enabled && released==1,"module timers survived disposal or were released twice");
         using (var overlay = new Tool(false, true))
         {
             overlay.Show();

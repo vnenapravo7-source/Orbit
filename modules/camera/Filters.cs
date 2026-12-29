@@ -314,7 +314,9 @@ sealed class BackdropMixer
     }
     struct Weighted
     {
-        internal int B,G,R,W;
+        // A matte can leave a fraction of a single background sample
+        // under a moving edge. Keep its weight through all six passes.
+        internal float B,G,R,W;
         internal void Pixel(int pixel,int alpha)
         {
             // Exclude the foreground and strongly reject mixed pixels.
@@ -326,21 +328,23 @@ sealed class BackdropMixer
         }
         internal int Color()
         {
-            return W<1?0:Math.Min(255,(B+W/2)/W)|(Math.Min(255,(G+W/2)/W)<<8)|(Math.Min(255,(R+W/2)/W)<<16);
+            if(W<=0)return -1;
+            float gain=1f/W;
+            return Math.Min(255,(int)(B*gain+.5f))|(Math.Min(255,(int)(G*gain+.5f))<<8)|
+                   (Math.Min(255,(int)(R*gain+.5f))<<16);
         }
     }
     static void BlurLine(Weighted[] source,Weighted[] target,int start,int stride,int length,int radius)
     {
-        int r=0,g=0,b=0,w=0,size=radius*2+1;
+        double r=0,g=0,b=0,w=0,scale=1.0/(radius*2+1);
         for(int i=-radius;i<length+radius;i++)
         {
             int p=start+Math.Min(length-1,Math.Max(0,i))*stride;
             b+=source[p].B;g+=source[p].G;r+=source[p].R;w+=source[p].W;
             if(i<radius)continue;
             int dest=start+(i-radius)*stride;
-            target[dest].B=(b+radius)/size;target[dest].G=(g+radius)/size;
-            target[dest].R=(r+radius)/size;
-            target[dest].W=(w+size/2)/size;
+            target[dest].B=(float)(b*scale);target[dest].G=(float)(g*scale);
+            target[dest].R=(float)(r*scale);target[dest].W=(float)(w*scale);
             int leave=start+Math.Max(0,i-2*radius)*stride;
             b-=source[leave].B;g-=source[leave].G;r-=source[leave].R;w-=source[leave].W;
         }
@@ -358,6 +362,30 @@ sealed class BackdropMixer
         int i=dy[y]>>8,t=dy[y]&255;
         int a=rows[i*width+x],b=rows[Math.Min(i+1,side-1)*width+x];
         return a+(((b-a)*t+128)>>8);
+    }
+    // Four reduced taps can all land on foreground even when there is a
+    // narrow opening between fingers. Check the original matte footprint
+    // before paying for more camera samples. Never include a solid pixel.
+    unsafe Weighted Aperture(BitmapData data,int x,int y)
+    {
+        int right=Math.Min(x+step,width),bottom=Math.Min(y+step,height);
+        int first=dx[x]>>8,last=Math.Min(side-1,(dx[right-1]>>8)+1);
+        int end=Math.Min(side-1,(dy[bottom-1]>>8)+1);
+        var plane=mask.Matte;
+        var sum=new Weighted();
+        bool gap=false;
+        for(int j=dy[y]>>8;j<=end && !gap;j++)
+        for(int i=first;i<=last;i++)
+            if(plane[j*side+i]<255){gap=true;break;}
+        if(!gap)return sum;
+        for(int j=y;j<bottom;j++)
+        {
+            int* line=(int*)((byte*)data.Scan0+j*data.Stride);
+            for(int i=x;i<right;i++)sum.Pixel(line[i],Opacity(i,j));
+        }
+        float scale=4f/((right-x)*(bottom-y));
+        sum.B*=scale;sum.G*=scale;sum.R*=scale;sum.W*=scale;
+        return sum;
     }
     // Three separable boxes approximate a Gaussian. Expand horizontal
     // rows once, leaving a single vertical blend per output pixel.
@@ -393,7 +421,7 @@ sealed class BackdropMixer
                 var sum=new Weighted();
                 sum.Pixel(top[left],Opacity(left,a));sum.Pixel(top[right],Opacity(right,a));
                 sum.Pixel(bottom[left],Opacity(left,b));sum.Pixel(bottom[right],Opacity(right,b));
-                reduced[row+x]=sum;
+                reduced[row+x]=sum.W==0 && step>2?Aperture(data,x*step,y*step):sum;
             }
         });
         for(int pass=0;pass<3;pass++)
@@ -411,9 +439,15 @@ sealed class BackdropMixer
             {
                 int pos=Math.Max(0,2*x+1-step),left=pos/pitch,right=Math.Min(sw-1,left+1);
                 int u=(pos&(pitch-1))*(256/pitch);
-                blurred[dst]=Blend(small[row+left],small[row+right],u);
+                blurred[dst]=Interpolate(small[row+left],small[row+right],u);
             }
         });
+    }
+    // A tile wholly inside the person has no background colour. It is
+    // missing data, not a black sample to interpolate into a nearby edge.
+    static int Interpolate(int a,int b,int t)
+    {
+        return a<0?b:b<0?a:Blend(a,b,t);
     }
     static int Blend(int a,int b,int t)
     {
@@ -458,7 +492,8 @@ sealed class BackdropMixer
                         line[x]=a==0 ? 0 : (line[x]&0xffffff) | a<<24;
                         continue;
                     }
-                    int bg=mode==Backdrop.Picture?scene[y*width+x]:Blend(blurred[top+x],blurred[bottom+x],v);
+                    int bg=mode==Backdrop.Picture?scene[y*width+x]:Interpolate(blurred[top+x],blurred[bottom+x],v);
+                    if(mode==Backdrop.Blur && bg<0)continue;
                     line[x]=unchecked((int)0xff000000)|Blend(bg,line[x],a);
                 }
             });

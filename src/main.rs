@@ -487,7 +487,14 @@ impl State {
                 self.go(ui, "")?;
                 ui.set_query(m.1.into());
                 self.catalog(ui);
-                ui.set_status("Сначала установите и включите модуль".into());
+                ui.set_status(
+                    if installed(id) {
+                        format!("Включите «{}» в каталоге.", m.1)
+                    } else {
+                        format!("Скачайте и включите «{}» в каталоге.", m.1)
+                    }
+                    .into(),
+                );
                 return Ok(());
             }
             if !native(id) {
@@ -684,6 +691,8 @@ impl State {
             "refresh" => self.request(ui, &page, Request::default()),
             "filter" => {
                 ui.set_scroll_y(0.0);
+                ui.set_removal("".into());
+                ui.set_status("".into());
                 self.catalog(ui)
             }
             "columns" => {

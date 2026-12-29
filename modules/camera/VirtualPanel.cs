@@ -67,7 +67,11 @@ partial class Tool
     {
         outputFailure=value;
         OutputControls();
-        State(value);
+        // The panel contains the exact stage and HRESULT. The line under
+        // the preview describes what still works instead of repeating it.
+        State(pages[OutputSection].Expanded && session!=null?
+            "Предпросмотр доступен. Видео в звонки не передаётся.":
+            "Не удалось подключить sTools Camera. Подробности в разделе «Передача видео».");
     }
     void ConfigureStudio()
     {
@@ -104,8 +108,8 @@ partial class Tool
         catch(Exception ex)
         {
             component=VirtualSetup.Availability.Unavailable;
-            outputFailure=VirtualMedia.Describe(ex,"Проверка источника");
-            State(outputFailure);
+            OutputError(VirtualMedia.Describe(ex,"Проверка источника"));
+            return;
         }
         OutputControls();
     }
@@ -117,7 +121,7 @@ partial class Tool
         bool outdated=component==VirtualSetup.Availability.Outdated;
         keepTray.Enabled=installed || active;
         publish.Enabled=active || installed && !changing && session!=null;
-        publish.Text=active?"Остановить передачу":"Начать передачу";
+        publish.Text=active?"Остановить передачу":installed && outputFailure!=null?"Повторить запуск":"Начать передачу";
         compare.Enabled=session!=null && !hidden;
         studioInfo.Text=SharingVideo
             ? "Идёт запись с эффектами. Закрытие окна или отключение передачи уберёт камеру из записи."
@@ -132,7 +136,8 @@ partial class Tool
         bool off=active && (hidden || broadcast.Frames.Hidden);
         componentState.Text="sTools Camera · "+(changing?"ожидание Windows":active?
             (!broadcast.Running?"подключение":off?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
-            installed?(session==null?"включите камеру":"готова"):outdated?"нужно обновление":missing?"не установлена":"недоступна");
+            installed?(outputFailure!=null?"передача остановлена":session==null?"включите камеру":"установлена"):
+            outdated?"нужно обновление":missing?"не установлена":"недоступна");
         transmission.ForeColor=outputFailure==null?MediaStyle.Sub:MediaStyle.Accent;
         transmission.Text=outputFailure??(active?
             OutputDescription(broadcast.TargetHeight,broadcast.Rate,broadcast.ConsumerHeight,
@@ -219,7 +224,7 @@ partial class Tool
         if(saveTimer.Enabled)Save();
         Configure(false);
     }
-    void ShowOutput(){Reveal();SelectTab(3);}
+    void ShowOutput(){Reveal();SelectTab(OutputSection);}
     ContextMenuStrip BroadcastMenu()
     {
         var menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=false,

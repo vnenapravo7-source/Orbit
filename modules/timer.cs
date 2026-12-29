@@ -17,6 +17,7 @@ class Tool:Orbit
     const string SingleInstance=@"Local\AgyTimerApp_SingleInstance_v1";
     static readonly string Home=Path.Combine(Root,"TaskTimer");
     readonly Portable package=new Portable();
+    Task preparation;
     Process child;
     System.Windows.Forms.Timer watch;
     bool pending;
@@ -70,10 +71,11 @@ class Tool:Orbit
             await Task.Yield();
             if(package.Cancelled||IsDisposed)return;
             CheckSingleInstance();
-            await Task.Run(delegate {
+            preparation=Task.Run(delegate {
                 Preload(package);
                 Unpack(package,Home);
             });
+            await preparation;
             if(package.Cancelled||IsDisposed)return;
             CheckSingleInstance();
             child=Portable.Start(new ProcessStartInfo(Path.Combine(Home,"Timer.exe")){
@@ -92,7 +94,7 @@ class Tool:Orbit
     protected override void Open(){if(!package.Cancelled)pending=!ShowOwn();}
     protected override void StopModule()
     {
-        package.Dispose();
+        package.CancelAndWait(preparation);
         if(watch!=null)watch.Dispose();
         if(child==null)return;
         try

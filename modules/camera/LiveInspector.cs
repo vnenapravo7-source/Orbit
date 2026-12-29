@@ -85,15 +85,17 @@ partial class Tool
     }
     void CreateInspector()
     {
-        AddEffect(5,Effect.Telemetry);
-        foreach(var id in new[]{Effect.Motion,Effect.Detail,Effect.MultiFrame,Effect.Stabilize,Effect.Lens})
-            AddEffect(6,id);
-        pages[6].Body.Controls.Add(barrel);
-        AddEffect(7,Effect.Framing);
-        pages[7].Body.Controls.Add(frameSpeed);
+        AddEffect(FrameSection,Effect.Framing);
+        pages[FrameSection].Body.Controls.Add(frameSpeed);
+        AddEffect(FrameSection,Effect.Stabilize);
+        AddEffect(FrameSection,Effect.Lens);
+        pages[FrameSection].Body.Controls.Add(barrel);
+        foreach(var id in new[]{Effect.Motion,Effect.Detail,Effect.MultiFrame,Effect.Telemetry})
+            AddEffect(ProcessingSection,id);
         hint.SetToolTip(frameSpeed,"Медленно для плавного плана, быстро для перемещений. 50% — обычная скорость.");
         frameSpeed.ValueChanged+=delegate{if(!initial && !syncQuality)Changed(false);};
-        AddEffect(1,Effect.VideoMatte);AddEffect(1,Effect.Hair);AddEffect(1,Effect.Depth);
+        foreach(var id in new[]{Effect.VideoMatte,Effect.Hair,Effect.Depth})
+            AddEffect(BackgroundSection,id);
     }
     void LoadInspector(){frameSpeed.Value=Math.Max(1,Math.Min(100,config.FrameSpeed));}
     void SaveInspector(){config.FrameSpeed=frameSpeed.Value;}
