@@ -92,13 +92,21 @@ struct Pipe {
     signal: Handle,
 }
 impl Pipe {
-    fn connect(config: Session) -> Result<Self> {
+    fn connect(config: Session, direct: bool) -> Result<Self> {
         if !config.valid() {
             return Err(E_INVALIDARG.into());
         }
         unsafe {
+            let path = if direct {
+                HSTRING::from(format!(
+                    r"\\.\pipe\sTools.Direct.{:032x}",
+                    config.id.to_u128()
+                ))
+            } else {
+                config.path()
+            };
             let file = Handle(CreateFileW(
-                &config.path(),
+                &path,
                 0x0010_0083,
                 FILE_SHARE_MODE(0),
                 None,
@@ -167,6 +175,7 @@ impl Pipe {
 
 pub struct Reader {
     config: Session,
+    direct: bool,
     next: Instant,
     pipe: Option<Pipe>,
 }
@@ -174,13 +183,20 @@ impl Reader {
     pub fn new(config: Session) -> Self {
         Self {
             config,
+            direct: false,
             next: Instant::now(),
             pipe: None,
         }
     }
+    pub fn direct(config: Session) -> Self {
+        Self {
+            direct: true,
+            ..Self::new(config)
+        }
+    }
     pub fn fill(&mut self, frame: &mut [u8]) {
         if self.pipe.is_none() && self.config.valid() && Instant::now() >= self.next {
-            self.pipe = Pipe::connect(self.config).ok();
+            self.pipe = Pipe::connect(self.config, self.direct).ok();
             self.next = Instant::now() + Duration::from_millis(300);
         }
         if let Some(pipe) = self.pipe.as_ref() {

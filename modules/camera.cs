@@ -181,7 +181,11 @@ partial class Tool : Orbit
         Shown+=delegate{ShowTelemetry(shownFormat,shownRate);};
         VisibleChanged+=delegate{
             if (!Visible) { ++recoveryToken; HideCamera(); }
-            else if(session!=null)Configure(false);
+            else if(session!=null)
+            {
+                if(quickOwner){quickOwner=false;ConfigureStudio();}
+                Configure(false);
+            }
         };
         bool minimized=false;
         Resize+=delegate{
@@ -465,7 +469,13 @@ partial class Tool : Orbit
         applying=false;
         Changed(true);
     }
-    protected override void StartModule() {BindCameraKeys();}
+    protected override void StartModule()
+    {
+        BindCameraKeys();
+        try{DirectRegistration.Cleanup();}
+        catch(Exception ex){Console.Error.WriteLine("Завершение прошлого сеанса DirectShow. "+ex.Message);}
+        quick=QuickCamera.Connect(this,QuickCommand);
+    }
     protected override void BindCameraKeys()
     {
         privacy.Text=PrivacyTitle();
@@ -481,7 +491,11 @@ partial class Tool : Orbit
         Reveal();
         if (session==null && !recovering) RefreshDevices();
     }
-    protected override void StopModule() { CloseSession(); }
+    protected override void StopModule()
+    {
+        if(quick!=null){quick.Close();quick=null;}
+        CloseSession();
+    }
     void InputFailure(string reason)
     {
         Disconnect();
@@ -561,7 +575,7 @@ partial class Tool : Orbit
             RestoreHardware();
             frames=0;clock.Restart();
             fpsTimer.Start();
-            ConfigureStudio();
+            if(!QuickOnly)ConfigureStudio();
             OutputControls();
             Configure(true);
             return null;
@@ -600,6 +614,8 @@ partial class Tool : Orbit
         bool unavailable=background!=Backdrop.Off && !personInstalled;
         if(hidden || unavailable || missing)CancelPendingSnapshot();
         if(mailbox==null)reset=true;
+        if(quickOriginal!=original)freshDisplay=true;
+        quickOriginal=original;
         if(reset)
         {
             revision++;
@@ -614,6 +630,7 @@ partial class Tool : Orbit
             mailbox=new FrameMailbox(this,(frame,before)=>{
                 if (session==null || hidden) {frame.Dispose();if(before!=null)before.Dispose();return;}
                 if(!splitPreview && before!=null){before.Dispose();before=null;}
+                QuickFrame(frame);
                 preview.Pair(frame,before);frames++;
                 shot.Enabled=!sending && !awaitingShot;
                 if(awaitingShot)CompletePendingSnapshot(frame);
@@ -632,7 +649,7 @@ partial class Tool : Orbit
         if(studio!=null)studio.Update(revision,hidden || missing || unavailable);
         bool compareOnly=original && output==null && !SharingVideo;
         var options=new CameraOptions{
-            Studio=studio,Output=output,Preview=Visible && WindowState!=FormWindowState.Minimized || awaitingShot,
+            Studio=studio,Output=output,Preview=quickPreview || Visible && WindowState!=FormWindowState.Minimized || awaitingShot,
             Revision=revision,Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,
             Hidden=hidden || missing || unavailable,Cover=cover.Checked,Flip=mirror.Checked,
             Hardware=engine.SelectedIndex!=1,VisionGpu=ai.SelectedIndex==0,
@@ -645,8 +662,10 @@ partial class Tool : Orbit
                 Noise=noise.Value,Detail=detail.Value,Temporal=temporal.Value,
                 AutoWhite=balance.Checked,Protect=protect.Checked,ProtectSkin=protectSkin.Checked}};
         SetResolutionOptions(options);
+        if(QuickOnly)options.Hands=false;
         ConfigureGestures(options);
         session.Configure(options);
+        if(reset || freshDisplay)QuickReset();
         RefreshTelemetry();
     }
     void RefreshTelemetry()
@@ -732,6 +751,8 @@ partial class Tool : Orbit
         OutputControls();
         if (mailbox!=null) { mailbox.Dispose();mailbox=null; }
         hidden=false;
+        quickOwner=quickPreview=quickOriginal=false;
+        QuickReset();
         preview.Black=false;
         preview.Pair(null,null);
         preview.Feedback(null);

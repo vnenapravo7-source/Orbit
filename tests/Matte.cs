@@ -270,6 +270,43 @@ static class MatteTests
     }
     // The same frame must reach a given model unchanged when another
     // model is enabled. Otherwise turning on light can move a hair edge.
+    // Moving periodic detail by a single camera pixel must not change
+    // the average colour of the wall. Exercise both uniform and mixed tiles.
+    static void BlurSampling(int width,int height,int amount,int period,bool vertical)
+    {
+        var mask=new PersonMask(0);
+        for(int i=0;i<mask.Alpha.Length;i++)
+            mask.Alpha[i]=(byte)(i%192<96?0:i%192<144?128:255);
+        var mixer=new BackdropMixer();
+        using(var frame=new Bitmap(width,height))
+        {
+            var input=new int[width*height];
+            for(int phase=0;phase<=1;phase++)
+            {
+                for(int y=0,k=0;y<height;y++)
+                for(int x=0;x<width;x++,k++)
+                {
+                    bool light=((vertical?x:y)+phase)%period<period/2;
+                    input[k]=unchecked((int)0xff000000)|(light?0xf06020:0x1080c0);
+                }
+                Put(frame,input);
+                mixer.Apply(frame,Backdrop.Blur,mask,null,amount);
+                var output=PixelsOf(frame);
+                int errors=0;
+                for(int y=height/3;y<height*2/3;y++)
+                for(int x=width/6;x<width*7/8;x++)
+                {
+                    if(Math.Abs(x-width/2)<width/10 || Math.Abs(x-width*3/4)<width/10)continue;
+                    int i=y*width+x;
+                    int expected=x<width/2?0x807070:x>=width*3/4?input[i]:
+                        (input[i]&255)==32?0xb86848:0x487898;
+                    if((output[i]>>24)!=-1 || (output[i]&0xffffff)!=(expected&0xffffff))errors++;
+                }
+                Check(errors==0,"blur phase "+phase+" at "+width+" period "+period+" amount "+amount);
+            }
+        }
+    }
+
     static void Sampling()
     {
         foreach(var size in new[]{new Size(410,512),new Size(1279,721),new Size(481,302)})
@@ -415,6 +452,10 @@ static class MatteTests
     public static void Main(string[] args)
     {
         Input();Contour();Motion();Occlusion(null);Fallback();Sampling();
+        BlurSampling(799,601,48,4,true);
+        BlurSampling(1280,720,5,4,false);
+        BlurSampling(2560,1440,48,8,true);
+        BlurSampling(2577,1451,80,16,false);
         if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance())Occlusion(gpu);
         else if(args.Length==1)Actual(args[0],"");
         else if(args.Length==2 && args[0]=="--pairs")Pairs(args[1]);

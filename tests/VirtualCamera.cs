@@ -28,6 +28,8 @@ static class VirtualCameraTests
         internal Guid ChannelId;
         internal readonly List<Guid> Channels=new List<Guid>();
         internal readonly List<uint> Modes=new List<uint>();
+        internal readonly List<bool> Defaults=new List<bool>();
+        internal bool LocalProbe=true;
         internal int Failure;
         internal VirtualVideoEvents Events;
         internal ManualResetEvent Entered,Resume;
@@ -47,10 +49,12 @@ static class VirtualCameraTests
         internal override string Probe(Guid id,uint mode)
         {
             VirtualCameraTests.Check(id==ChannelId && mode==Modes.Last(),"probe uses requested session");
+            ProbeSucceeded=LocalProbe;
             Step("Probe");return "Локальная проверка DLL";
         }
-        internal override int Create(out IntPtr camera)
+        internal override int Create(bool systemDefaults,out IntPtr camera)
         {
+            Defaults.Add(systemDefaults);
             camera=At=="Create" || At=="EmptyCamera"?IntPtr.Zero:Camera;
             return Step("Create");
         }
@@ -383,10 +387,11 @@ static class VirtualCameraTests
 
     static void Workers()
     {
-        foreach(string scenario in new[]{"recovered","denied","failed"})
+        foreach(string scenario in new[]{"recovered","denied","failed","local-failure"})
         {
             string error=null;
-            var api=new FakeMedia{At=scenario=="failed"?"Direct":"",Failure=scenario=="denied"?
+            bool doubleFailure=scenario=="failed" || scenario=="local-failure";
+            var api=new FakeMedia{At=doubleFailure?"Direct":"",LocalProbe=scenario!="local-failure",Failure=scenario=="denied"?
                 unchecked((int)0x80070005):VirtualMedia.Pointer};
             using(var output=new VirtualCameraSession(1440,false,s=>{},s=>error=s,api))
             {
@@ -396,6 +401,8 @@ static class VirtualCameraTests
                     output.Dispose();
                 }
                 Check(output.Wait(3500) && api.Count==0 && api.BadPointer==0,"retry finished "+scenario);
+                Check(output.CanOfferDirect==(scenario=="failed"),"manual fallback requires a successful probe after two E_POINTER results");
+                Check(!output.IsDirect && output.Consent==null,"no automatic DirectShow publication");
                 Check(api.Calls.Count(s=>s=="Callback")==1,"one COM event sink");
                 if(scenario=="denied")
                 {
@@ -404,8 +411,9 @@ static class VirtualCameraTests
                 }
                 Check(api.Calls.Count(s=>s=="Direct")==1 && api.Channels.Distinct().Count()==2 &&
                     api.Modes.SequenceEqual(new uint[]{4,4}),"new pipe but same 1440p30 format");
+                Check(api.Defaults.SequenceEqual(new[]{false,true}),"second creation requests Windows default categories");
                 Check(api.Calls.IndexOf("Uninit")<api.Calls.LastIndexOf("COM"),"old source fully closed first");
-                if(scenario=="failed")Check(error.Contains("0x80004003") && error.Contains("DLL") &&
+                if(doubleFailure)Check(error.Contains("0x80004003") && error.Contains("DLL") &&
                     api.Calls.Count(s=>s=="Probe")==1 && api.Calls.LastIndexOf("Release")<api.Calls.IndexOf("Probe") &&
                     api.Calls.LastIndexOf("Finish")>api.Calls.IndexOf("Probe"),"probe only after releasing failed camera");
                 else Check(error==null && !api.Calls.Contains("Probe") && api.Calls.Count(s=>s=="Stop")==1,
@@ -437,11 +445,44 @@ static class VirtualCameraTests
             }
         }
     }
+    static void DirectAccess()
+    {
+        int notifications=0;
+        var consent=new DirectConsent(text=>notifications++);
+        var app=new DirectConsent.Viewer(123,456,@"C:\Apps\Call.exe");
+        var again=new DirectConsent.Viewer(123,456,app.Path);
+        var reused=new DirectConsent.Viewer(123,457,app.Path);
+        var other=new DirectConsent.Viewer(124,456,app.Path);
+        var changed=new DirectConsent.Viewer(123,456,@"C:\Other\Call.exe");
+        Check(!consent.Request(null) && !consent.IsGranted(app),"empty authorization");
+        Check(!consent.Request(app) && !consent.Request(again) && notifications==1,"one prompt per pending viewer");
+        Check(!consent.Request(other) && !consent.Decide(again,true),"never switch pending identity");
+        Check(!consent.IsGranted(app) && consent.Decide(app,false) && !consent.Request(app),"deny blocks retries");
+        Check(!consent.Request(other) && consent.Decide(other,true),"explicitly accept new process");
+        Check(consent.IsGranted(other) && !consent.IsGranted(app),"one process only");
+        Check(!consent.Request(app) && consent.Decide(app,true) && consent.Request(again),"same process reconnects");
+        Check(!consent.IsGranted(other) && !consent.IsGranted(reused) && !consent.IsGranted(changed),"check birth time and path");
+        consent.Revoke();
+        Check(!consent.IsGranted(app) && !consent.Decide(app,true) && consent.Pending==null,"no permission across sessions");
+        Check(DirectConsent.AllowedValue(null) && DirectConsent.AllowedValue("Allow") &&
+            !DirectConsent.AllowedValue("Deny") && !DirectConsent.AllowedValue("Prompt") && !DirectConsent.AllowedValue(1),
+            "privacy policy cannot be overridden");
+        var id=Guid.NewGuid();
+        Check(DirectRegistration.PipeName(id)!=VirtualCameraSession.PipeName(id),"separate service and direct channels");
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+        {
+            Check(DirectConsent.Identify(0,0)==null && DirectConsent.Identify(12,0)==null,
+                "services cannot receive compatibility frames");
+            var rules=VirtualCameraSession.Access(true).GetAccessRules(true,true,typeof(System.Security.Principal.SecurityIdentifier));
+            Check(rules.Count==2,"direct pipe has no additional service ACL");
+        }
+    }
+
     [MTAThread]
     static void Main(string[] args)
     {
         if(args.Contains("--bench"))Benchmark();
-        Setup();Lifecycle();Frames();SmallerCalls();
+        Setup();Lifecycle();Frames();SmallerCalls();DirectAccess();
         foreach(int size in new[]{12,16,18,24,36,39})ColourAccuracy(size,size,12,12);
         ColourAccuracy(21,13,16,14);
         ColourAccuracy(23,31,20,16);

@@ -997,6 +997,7 @@ abstract class Orbit : Form
                 using(var owner=Process.GetProcessById(Int32.Parse(args[0])))
                 {
                     if(owner.HasExited)throw new OperationCanceledException("sTools закрыт.");
+                    DirectRegistration.Cleanup();
                     VirtualSetup.RemoveForUninstall(VirtualSetup.Status(), VirtualSetup.Change);
                 }
                 return 0;

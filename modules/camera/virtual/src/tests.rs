@@ -77,9 +77,20 @@ unsafe fn exercise(format: u32) -> Result<()> {
     factory.LockServer(true)?;
     let activation: IMFActivate = factory.CreateInstance(None)?;
     factory.LockServer(false)?;
+    // The platform can query this flag before supplying activation data.
+    assert_eq!(
+        activation.GetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES)?,
+        1
+    );
+    // No physical device is registered with the synthetic source. Both
+    // an absent collection and an empty collection must be usable.
+    let key = MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES;
+    assert_eq!(
+        activation.GetItemType(&key).unwrap_err().code(),
+        MF_E_ATTRIBUTENOTFOUND
+    );
     // A standalone source may have no associated cameras. IMFAttributes
     // accepts a null IUnknown even when replacing an existing object.
-    let key = MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES;
     activation.SetUnknown(&key, &factory)?;
     assert_eq!(activation.GetUnknown::<IClassFactory>(&key)?, factory);
     activation.SetUnknown(&key, None)?;
@@ -87,6 +98,12 @@ unsafe fn exercise(format: u32) -> Result<()> {
         activation.GetUnknown::<IUnknown>(&key).unwrap_err().code(),
         MF_E_INVALIDTYPE
     );
+    if format == 4 {
+        let empty = MFCreateCollection()?;
+        activation.SetUnknown(&key, &empty)?;
+    } else {
+        activation.DeleteItem(&key)?;
+    }
     activation.cast::<IMFAttributes>()?;
     activation.SetUINT32(&FORMAT, format)?;
     activation.SetGUID(&PIPE, &GUID::zeroed())?;

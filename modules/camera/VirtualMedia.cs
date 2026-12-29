@@ -202,23 +202,26 @@ class VirtualMedia
         int supported,hr=MFIsVirtualCameraTypeSupported(0,out supported);
         return hr<0 || supported!=0?hr:unchecked((int)0x80070032);
     }
-    internal virtual int Create(out IntPtr camera)
+    internal virtual int Create(bool systemDefaults,out IntPtr camera)
     {
-        // SoftwareCameraSource, Session, CurrentUser. Use the same three
-        // default device categories explicitly throughout this session.
+        // The SDK sample uses a null list and count=0 to request the
+        // default categories. Some builds fail inside the sensor service
+        // only after creation, so the retry uses that exact ABI as well.
         return MFCreateVirtualCamera(0,0,0,VirtualCameraSession.Name,VirtualSetup.SourceId,
-            Categories,(uint)Categories.Length,out camera);
+            systemDefaults?null:Categories,systemDefaults?0u:(uint)Categories.Length,out camera);
+    }
+    internal static uint InteractiveSession(uint pid)
+    {
+        uint session;
+        if(!ProcessIdToSessionId(pid,out session))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        Check(session==0?unchecked((int)0x80070005):0,"Нет пользовательского сеанса");
+        return session;
     }
     internal virtual void Configure(IntPtr camera,Guid id,uint mode)
     {
         using(var here=Process.GetCurrentProcess())
-        {
-            uint session;
-            if(!ProcessIdToSessionId((uint)here.Id,out session))
-                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            Check(session==0?unchecked((int)0x80070005):0,"Нет пользовательского сеанса");
-            Apply(camera,id,(uint)here.Id,session,mode);
-        }
+            Apply(camera,id,(uint)here.Id,InteractiveSession((uint)here.Id),mode);
     }
     internal virtual IntPtr Callback(VirtualVideoEvents sink)
     {
@@ -270,7 +273,8 @@ class VirtualMedia
                 Cleanup(ref error,"Выгрузка проверки",()=>Release(activation));
             }
         }
-        return error??"Локальный источник вернул дескриптор видео. Сбой при публикации через службу камеры Windows.";
+        ProbeSucceeded=error==null;
+        return error??"Локальная проверка пройдена. Служба Windows не опубликовала камеру.";
     }
 
     static bool Cleanup(ref string error,string stage,Action close)
@@ -287,10 +291,12 @@ class VirtualMedia
     // publishing a session without an optional IMFAsyncCallback. Retry
     // only a synchronous E_POINTER from Start, after complete teardown.
     internal bool RetryWithoutEvents {get;private set;}
+    protected bool ProbeSucceeded {get;set;}
+    internal bool CanOfferDirect {get;private set;}
     internal string Run(Guid id,uint mode,Func<bool> cancelled,Action<int> onFault,Action publish,
         bool withoutEvents=false)
     {
-        RetryWithoutEvents=false;
+        RetryWithoutEvents=ProbeSucceeded=CanOfferDirect=false;
         IntPtr camera=IntPtr.Zero,callback=IntPtr.Zero;
         bool apartment=false,mf=false,started=false,retry=false,probe=false,clean=true;
         string error=null,stage="Подготовка COM";
@@ -305,7 +311,7 @@ class VirtualMedia
             if(!cancelled())
             {
                 stage="Создание виртуальной камеры";
-                Check(Create(out camera),stage);
+                Check(Create(withoutEvents,out camera),stage);
                 Check(camera==IntPtr.Zero?Pointer:0,stage);
                 stage="Параметры источника";
                 Configure(camera,id,mode);
@@ -348,6 +354,7 @@ class VirtualMedia
             GC.KeepAlive(sink);
         }
         RetryWithoutEvents=retry && clean && !cancelled();
+        CanOfferDirect=probe && ProbeSucceeded && clean && !cancelled();
         return error;
     }
 }

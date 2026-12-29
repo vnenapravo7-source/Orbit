@@ -25,7 +25,7 @@ static class VirtualSetup
     static extern IntPtr GetProcAddress(IntPtr library,string function);
     [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr library);
     [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid key,uint flags,IntPtr token,out IntPtr path);
-    static string Destination()
+    internal static string Destination()
     {
         Guid key=new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
         IntPtr path;
@@ -74,6 +74,12 @@ static class VirtualSetup
     }
     internal static Availability Status()
     {
+        string path;
+        return Status(out path);
+    }
+    internal static Availability Status(out string verifiedPath)
+    {
+        verifiedPath=null;
         if(!Supported())return Availability.Unsupported;
         string digest=ReadHash();
         if(digest.Length==0 || !Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains(Resource))
@@ -104,7 +110,9 @@ static class VirtualSetup
             if((File.GetAttributes(Path.GetDirectoryName(file))&FileAttributes.ReparsePoint)!=0 ||
                (File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return Availability.Conflict;
             using(var input=File.OpenRead(file))
-                return input.Length<=2*1024*1024 && Hash(input)==digest?Availability.Ready:Availability.Outdated;
+                if(input.Length>2*1024*1024 || Hash(input)!=digest)return Availability.Outdated;
+            verifiedPath=file;
+            return Availability.Ready;
         }
     }
     internal static string Explain(int code)

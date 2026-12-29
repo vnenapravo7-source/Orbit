@@ -69,6 +69,10 @@ sealed class VirtualCameraSession : IDisposable
     internal string LastError {get{return lastError;}}
     internal int ConsumerHeight {get{return Connected?Frames.Height:0;}}
     internal readonly CameraDelivery Delivery=new CameraDelivery();
+    internal readonly DirectConsent Consent;
+    internal bool IsDirect {get{return Consent!=null;}}
+    internal bool CanOfferDirect {get;private set;}
+    internal string DisplayName {get{return IsDirect?DirectRegistration.Name:Name;}}
     internal static void Attributes(IntPtr obj,Guid id,uint pid,uint session,uint mode)
     {
         VirtualMedia.Apply(obj,id,pid,session,mode);
@@ -78,7 +82,7 @@ sealed class VirtualCameraSession : IDisposable
     // A test double supplies only the MF lifecycle. Access checks, cancellation
     // and stream ownership always use the same path as a real session.
     internal VirtualCameraSession(int height,bool fast,Action<string> message,Action<string> failure,
-        VirtualMedia media)
+        VirtualMedia media,bool directShow=false)
     {
         if(media==null || message==null || failure==null)throw new ArgumentNullException();
         Format=VirtualFrames.Format(height,fast);
@@ -87,6 +91,7 @@ sealed class VirtualCameraSession : IDisposable
         Frames=new VirtualFrames(height*16/9,height);
         note=message;
         failed=failure;
+        if(directShow)Consent=new DirectConsent(note);
         worker=new Thread(()=>Run(media)){Name="sTools virtual camera",IsBackground=true};
         worker.SetApartmentState(ApartmentState.MTA);
         try {worker.Start();}
@@ -107,7 +112,25 @@ sealed class VirtualCameraSession : IDisposable
             var wait=Stopwatch.StartNew();
             while(!closing && !(owned=device.Wait(75)))
                 if(wait.ElapsedMilliseconds>12000)throw new TimeoutException();
-            if(owned && !closing)
+            if(owned && !closing && IsDirect)
+            {
+                step="Подключение DirectShow";
+                DirectConsent.Require();
+                var acl=Access(true);
+                channel=Guid.NewGuid();
+                using(var current=Process.GetCurrentProcess())
+                using(var listener=Listen(acl))
+                using(DirectRegistration.Start(channel,(uint)current.Id,VirtualMedia.InteractiveSession((uint)current.Id),Format))
+                {
+                    if(!closing)
+                    {
+                        running=true;
+                        note("Выберите «"+DisplayName+"» в приложении и подтвердите запрос здесь.");
+                        Serve(listener,acl);
+                    }
+                }
+            }
+            else if(owned && !closing)
             {
                 step=VirtualMedia.Channel;
                 var acl=Access();
@@ -125,17 +148,25 @@ sealed class VirtualCameraSession : IDisposable
                                 "Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
                             Serve(listener,acl);
                         },direct);
-                    if(!media.RetryWithoutEvents)break;
+                    if(!media.RetryWithoutEvents)
+                    {
+                        CanOfferDirect=direct && media.CanOfferDirect && Volatile.Read(ref asyncError)==0;
+                        break;
+                    }
                 }
             }
         }
         catch(Exception ex)
         {
-            if(!closing)error=VirtualMedia.Describe(ex,step);
+            if(!closing)error=IsDirect && (ex is IOException || ex is UnauthorizedAccessException)?
+                step+". "+ex.Message:VirtualMedia.Describe(ex,step);
+            else if(IsDirect && ex is IOException && (ex.HResult&65535)!=995)
+                error="Закрытие DirectShow. "+ex.Message;
         }
         finally
         {
             running=connected=false;
+            if(Consent!=null)Consent.Revoke();
             Frames.Dispose();
             if(owned)device.Release();
             int fault=Volatile.Read(ref asyncError);
@@ -195,7 +226,7 @@ sealed class VirtualCameraSession : IDisposable
             GetNamedPipeClientSessionId(pipe.SafePipeHandle,out session) &&
             ValidClient(pid,session,FrameServerPid());
     }
-    internal static PipeSecurity Access()
+    internal static PipeSecurity Access(bool direct=false)
     {
         var acl=new PipeSecurity();
         acl.SetAccessRuleProtection(true,false);
@@ -207,6 +238,7 @@ sealed class VirtualCameraSession : IDisposable
             if(sid==null)throw new UnauthorizedAccessException("Нет пользователя Windows.");
             acl.AddAccessRule(new PipeAccessRule(sid,PipeAccessRights.FullControl,AccessControlType.Allow));
         }
+        if(direct)return acl;
         const PipeAccessRights transfer=PipeAccessRights.ReadData|PipeAccessRights.WriteData|
             PipeAccessRights.ReadAttributes|PipeAccessRights.Synchronize;
         foreach(var group in new[]{WellKnownSidType.LocalServiceSid,WellKnownSidType.LocalSystemSid})
@@ -227,7 +259,7 @@ sealed class VirtualCameraSession : IDisposable
     internal static string PipeName(Guid id){return "sTools.Camera."+id.ToString("N");}
     NamedPipeServerStream Listen(PipeSecurity acl)
     {
-        return new NamedPipeServerStream(PipeName(channel),PipeDirection.InOut,1,
+        return new NamedPipeServerStream(IsDirect?DirectRegistration.PipeName(channel):PipeName(channel),PipeDirection.InOut,1,
             PipeTransmissionMode.Byte,PipeOptions.Asynchronous,4096,65536,acl);
     }
     void Serve(NamedPipeServerStream listener,PipeSecurity acl)
@@ -253,7 +285,25 @@ sealed class VirtualCameraSession : IDisposable
                     }
                     pipe.EndWaitForConnection(pending);
                     if(closing)return;
-                    if(!IsFrameServer(pipe))
+                    DirectConsent.Viewer viewer=null;
+                    uint clientSession=0;
+                    int policyAt=Environment.TickCount;
+                    if(IsDirect)
+                    {
+                        uint pid;
+                        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out pid) ||
+                           !GetNamedPipeClientSessionId(pipe.SafePipeHandle,out clientSession))continue;
+                        viewer=DirectConsent.Identify(pid,clientSession);
+                        if(viewer==null)
+                        {
+                            if(!rejected)note("Не удалось подтвердить программу. Видео остаётся скрытым.");
+                            rejected=true;
+                            continue;
+                        }
+                        DirectConsent.Require(viewer.Path);
+                        if(!Consent.Request(viewer))continue;
+                    }
+                    else if(!IsFrameServer(pipe))
                     {
                         if(!rejected)note("Подключение отклонено. Не удалось подтвердить службу камеры Windows.");
                         rejected=true;
@@ -267,7 +317,19 @@ sealed class VirtualCameraSession : IDisposable
                             if(closing)return;
                             pending=pipe.BeginRead(request,0,1,null,null);
                         }
-                        if(pipe.EndRead(pending)!=1 || !Frames.Select(request[0]))break;
+                        if(pipe.EndRead(pending)!=1)break;
+                        if(IsDirect)
+                        {
+                            if(!Consent.IsGranted(viewer))break;
+                            int now=Environment.TickCount;
+                            if(unchecked((uint)(now-policyAt))>=500)
+                            {
+                                DirectConsent.Require(viewer.Path);
+                                if(!viewer.Same(DirectConsent.Identify(viewer.Pid,clientSession)))break;
+                                policyAt=now;
+                            }
+                        }
+                        if(!Frames.Select(request[0]))break;
                         if(output.Length!=Frames.Length)
                         {
                             Array.Clear(output,0,output.Length);
@@ -278,13 +340,14 @@ sealed class VirtualCameraSession : IDisposable
                         {
                             Delivery.Reset(Environment.TickCount);
                             connected=true;
-                            note("Служба камеры Windows получает изображение · "+Frames.Height+"p.");
+                            note((IsDirect?viewer.Title:"Служба камеры Windows")+" · "+Frames.Height+"p.");
                         }
                         bool first;
                         bool valid=Frames.Pull(output,out first);
                         lock(gate)
                         {
                             if(closing)return;
+                            if(IsDirect && !Consent.IsGranted(viewer))break;
                             pending=pipe.BeginWrite(output,0,output.Length,null,null);
                         }
                         pipe.EndWrite(pending);
@@ -304,7 +367,7 @@ sealed class VirtualCameraSession : IDisposable
                         connected=false;
                         Frames.Detach();
                         Array.Clear(output,0,output.Length);
-                        if(!closing)note("sTools Camera готова. Ожидаю подключение приложения.");
+                        if(!closing)note(DisplayName+" · жду подключения программы.");
                     }
                 }
             }
@@ -335,6 +398,6 @@ sealed class VirtualCameraSession : IDisposable
         Interrupt();
         // Keep the UI responsive even if a service is slow in Start/Stop.
         // The worker retains its references and the lease until COM teardown.
-        Wait(120);
+        Wait(IsDirect?550:120);
     }
 }

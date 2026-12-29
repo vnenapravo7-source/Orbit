@@ -14,6 +14,7 @@ use windows::Win32::System::Com::{
 };
 
 mod attributes;
+mod direct;
 mod profiles;
 mod sender;
 mod source;
@@ -76,15 +77,15 @@ pub unsafe extern "system" fn DllGetClassObject(
     if iid.is_null() || class.is_null() {
         return E_POINTER;
     }
-    if *class != CLASS {
+    if *class != CLASS && *class != direct::CLASS {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
-    let factory: IClassFactory = Factory(Lifetime::new()).into();
+    let factory: IClassFactory = Factory(*class, Lifetime::new()).into();
     factory.query(iid, out)
 }
 
 #[implement(IClassFactory)]
-struct Factory(Lifetime);
+struct Factory(GUID, Lifetime);
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(
         &self,
@@ -101,8 +102,18 @@ impl IClassFactory_Impl for Factory_Impl {
         if !outer.is_null() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
+        if self.0 == direct::CLASS {
+            return unsafe { direct::create()?.query(iid, out).ok() };
+        }
+        // Frame Server can inspect IMFActivate before copying session
+        // attributes. Initialize it before exposing any COM interface.
+        // No physical camera is associated or opened by this source.
+        let store = attributes(7)?;
+        unsafe {
+            store.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1)?;
+        }
         let camera: IMFActivate = Activation {
-            store: attributes(6)?,
+            store,
             active: Mutex::new(None),
             _life: Lifetime::new(),
         }

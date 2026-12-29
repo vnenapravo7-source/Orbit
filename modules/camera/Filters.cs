@@ -317,13 +317,17 @@ sealed class BackdropMixer
         // A matte can leave a fraction of a single background sample
         // under a moving edge. Keep its weight through all six passes.
         internal float B,G,R,W;
-        internal void Pixel(int pixel,int alpha)
+        internal static int Weight(int alpha)
         {
             // Exclude the foreground and strongly reject mixed pixels.
             // One unit of support keeps isolated wisps from turning black
             // when the entire neighbourhood is partially transparent.
             int visible=Math.Max(0,255-alpha*3);
-            int weight=alpha==255?0:1+((visible*visible+2)>>2);
+            return alpha==255?0:1+((visible*visible+2)>>2);
+        }
+        internal void Pixel(int pixel,int alpha)
+        {
+            int weight=Weight(alpha);
             B+=(pixel&255)*weight;G+=((pixel>>8)&255)*weight;R+=((pixel>>16)&255)*weight;W+=weight;
         }
         internal int Color()
@@ -363,27 +367,49 @@ sealed class BackdropMixer
         int a=rows[i*width+x],b=rows[Math.Min(i+1,side-1)*width+x];
         return a+(((b-a)*t+128)>>8);
     }
-    // Four reduced taps can all land on foreground even when there is a
-    // narrow opening between fingers. Check the original matte footprint
-    // before paying for more camera samples. Never include a solid pixel.
-    unsafe Weighted Aperture(BitmapData data,int x,int y)
+    // Average every camera pixel before decimation. Sparse taps can turn
+    // a one-pixel shift of blinds into a flash across the entire frame.
+    unsafe Weighted Tile(BitmapData data,int x,int y)
     {
         int right=Math.Min(x+step,width),bottom=Math.Min(y+step,height);
         int first=dx[x]>>8,last=Math.Min(side-1,(dx[right-1]>>8)+1);
         int end=Math.Min(side-1,(dy[bottom-1]>>8)+1);
         var plane=mask.Matte;
-        var sum=new Weighted();
-        bool gap=false;
-        for(int j=dy[y]>>8;j<=end && !gap;j++)
+        int start=dy[y]>>8,alpha=plane[start*side+first];
+        bool solid=true;
+        for(int j=start;j<=end && solid;j++)
         for(int i=first;i<=last;i++)
-            if(plane[j*side+i]<255){gap=true;break;}
-        if(!gap)return sum;
+            if(plane[j*side+i]!=alpha){solid=false;break;}
+        var sum=new Weighted();
+        float scale=4f/((right-x)*(bottom-y));
+        if(solid)
+        {
+            if(alpha==255)return sum;
+            // Each 16-bit lane fits 16*16*255. Ignore the camera alpha
+            // byte and use the same weight as Pixel(...,alpha) at mixed edges.
+            uint rb=0,g=0;
+            for(int j=y;j<bottom;j++)
+            {
+                uint* line=(uint*)((byte*)data.Scan0+j*data.Stride);
+                for(int i=x;i<right;i++)
+                {
+                    uint c=line[i];
+                    rb+=c&0xff00ff;
+                    g+=c&0xff00;
+                }
+            }
+            int weight=Weighted.Weight(alpha);
+            sum.B=(rb&0xffff)*scale*weight;
+            sum.R=(rb>>16)*scale*weight;
+            sum.G=(g>>8)*scale*weight;
+            sum.W=4*weight;
+            return sum;
+        }
         for(int j=y;j<bottom;j++)
         {
             int* line=(int*)((byte*)data.Scan0+j*data.Stride);
             for(int i=x;i<right;i++)sum.Pixel(line[i],Opacity(i,j));
         }
-        float scale=4f/((right-x)*(bottom-y));
         sum.B*=scale;sum.G*=scale;sum.R*=scale;sum.W*=scale;
         return sum;
     }
@@ -406,23 +432,7 @@ sealed class BackdropMixer
         int span=Math.Max(1,Math.Min(72,(int)Math.Round(3*(Math.Sqrt(s*s+.25)-.5))));
         Parallel.For(0,sh,Pixels.Options,y=>{
             int row=y*sw;
-            int phase=step>2?(y&1):0;
-            int a=Math.Min(height-1,y*step+step/4-phase);
-            int b=Math.Min(height-1,y*step+3*step/4-(step>2?1-phase:0));
-            int* top=(int*)((byte*)data.Scan0+a*data.Stride);
-            int* bottom=(int*)((byte*)data.Scan0+b*data.Stride);
-            for(int x=0;x<sw;x++)
-            {
-                // Sample both pixel phases on each axis to avoid locking onto a
-                // repeating pattern in the background (blinds, clothing).
-                int alternate=step>2?((x+y)&1):0;
-                int left=Math.Min(width-1,x*step+step/4-alternate);
-                int right=Math.Min(width-1,x*step+3*step/4-(step>2?1-alternate:0));
-                var sum=new Weighted();
-                sum.Pixel(top[left],Opacity(left,a));sum.Pixel(top[right],Opacity(right,a));
-                sum.Pixel(bottom[left],Opacity(left,b));sum.Pixel(bottom[right],Opacity(right,b));
-                reduced[row+x]=sum.W==0 && step>2?Aperture(data,x*step,y*step):sum;
-            }
+            for(int x=0;x<sw;x++)reduced[row+x]=Tile(data,x*step,y*step);
         });
         for(int pass=0;pass<3;pass++)
         {

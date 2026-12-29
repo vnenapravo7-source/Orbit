@@ -18,6 +18,10 @@ partial class Tool
     bool changing;
     NotifyIcon liveIcon;
     string outputFailure;
+    bool offerDirect;
+    MediaButton publishDirect,grantViewer,rejectViewer;
+    Label directInfo,viewerInfo;
+    DirectConsent.Viewer shownViewer;
 
     int BroadcastHeight
     {
@@ -36,8 +40,8 @@ partial class Tool
         old.Dispose();
         try
         {
-            Attach(height,fast);
-            State("Применяю "+height+"p. Если звонок прервёт видео, снова выберите sTools Camera.");
+            Attach(height,fast,old.IsDirect);
+            State("Применяю "+height+"p. При необходимости снова выберите "+broadcast.DisplayName+".");
         }
         catch(Exception ex)
         {
@@ -52,6 +56,11 @@ partial class Tool
             componentState=MediaStyle.Label("sTools Camera",FieldWidth,36),
             publish=Button("Начать передачу",FieldWidth,ToggleBroadcast,true),
             transmission=Help(""),
+            publishDirect=Button("Подключить DirectShow",FieldWidth,()=>BeginBroadcast(true)),
+            directInfo=Help(""),
+            viewerInfo=Help(""),
+            grantViewer=Button("Разрешить",161,()=>DecideViewer(true),true),
+            rejectViewer=Button("Отклонить",167,()=>DecideViewer(false)),
             keepTray,onClosing=Help(""),
             componentInfo=Help(""),
             install=Button("Установить · UAC",FieldWidth,()=>ChangeComponent(
@@ -62,6 +71,33 @@ partial class Tool
         });
         componentState.ForeColor=MediaStyle.Text;
         publish.Enabled=install.Enabled=removeSource.Enabled=false;
+    }
+    void DecideViewer(bool allow)
+    {
+        var consent=broadcast==null?null:broadcast.Consent;
+        var item=shownViewer;
+        if(consent==null || !consent.Decide(item,allow))return;
+        State(allow?"Разрешено до остановки передачи · "+item.Title:"Запрос отклонён · "+item.Title);
+        OutputControls();
+    }
+
+    void DirectControls(bool installed)
+    {
+        bool active=broadcast!=null && broadcast.IsDirect;
+        publishDirect.Visible=installed && offerDirect && broadcast==null;
+        publishDirect.Enabled=installed && session!=null && !changing;
+        directInfo.Visible=active || installed && offerDirect && broadcast==null;
+        directInfo.Text=active?
+            "Выберите «"+DirectRegistration.Name+"» в программе для звонков. Пока вы не разрешите доступ здесь, программа увидит чёрный кадр.":
+            "Для настольных программ x64 с поддержкой DirectShow. Устройство доступно только до остановки передачи.";
+        var consent=active?broadcast.Consent:null;
+        shownViewer=active?consent.Pending:null;
+        var permitted=active?consent.Granted:null;
+        var current=shownViewer??permitted;
+        viewerInfo.Visible=current!=null;
+        viewerInfo.Text=current==null?"":(shownViewer!=null?"Запрос видео · ":"Доступ разрешён · ")+current.Title;
+        hint.SetToolTip(viewerInfo,current==null?"":current.Path);
+        grantViewer.Visible=rejectViewer.Visible=shownViewer!=null;
     }
     void OutputError(string value)
     {
@@ -119,6 +155,9 @@ partial class Tool
         bool active=broadcast!=null;
         bool missing=component==VirtualSetup.Availability.Missing;
         bool outdated=component==VirtualSetup.Availability.Outdated;
+        bool direct=active && broadcast.IsDirect;
+        if(!installed)offerDirect=false;
+        DirectControls(installed);
         keepTray.Enabled=installed || active;
         publish.Enabled=active || installed && !changing && session!=null;
         publish.Text=active?"Остановить передачу":installed && outputFailure!=null?"Повторить запуск":"Начать передачу";
@@ -134,17 +173,17 @@ partial class Tool
         install.Enabled=checkSource.Enabled=removeSource.Enabled=!changing && !active;
         install.Text=missing?"Установить источник · UAC":"Обновить источник · UAC";
         bool off=active && (hidden || broadcast.Frames.Hidden);
-        componentState.Text="sTools Camera · "+(changing?"ожидание Windows":active?
+        componentState.Text=(direct?"DirectShow":"sTools Camera")+" · "+(changing?"ожидание Windows":active?
             (!broadcast.Running?"подключение":off?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
             installed?(outputFailure!=null?"передача остановлена":session==null?"включите камеру":"установлена"):
             outdated?"нужно обновление":missing?"не установлена":"недоступна");
         transmission.ForeColor=outputFailure==null?MediaStyle.Sub:MediaStyle.Accent;
-        transmission.Text=outputFailure??(active?
+        transmission.Text=outputFailure??(direct && !broadcast.Connected?"Ожидаю запрос видео · до "+broadcast.TargetHeight+"p, "+broadcast.Rate+" к/с.":active?
             OutputDescription(broadcast.TargetHeight,broadcast.Rate,broadcast.ConsumerHeight,
                 off,broadcast.Delivery.Read(Environment.TickCount)) :
             "Приложение для звонков может выбрать меньший размер. Вывод 4K доступен до 30 к/с.");
         hint.SetToolTip(transmission,transmission.Text+(active?
-            "\nПодсчёт на входе службы Windows. Повторы и защитные чёрные кадры не входят в число новых.":""));
+            "\nПовторы и защитные чёрные кадры не входят в число новых.":""));
         if(installed)
             componentInfo.Text="Видео доступно текущему пользователю. Удаление источника потребует прав администратора.";
         else if(missing)
@@ -172,7 +211,7 @@ partial class Tool
         OutputControls();
         try
         {
-            await Task.Run(()=>VirtualSetup.Change(action));
+            await Task.Run(()=>{DirectRegistration.Cleanup();VirtualSetup.Change(action);});
             if(!IsDisposed)State(action==VirtualSetup.Action.Install?"Источник установлен. Передача запускается отдельно.":
                 action==VirtualSetup.Action.Update?"Источник обновлён. Теперь можно включить передачу.":"Источник удалён из Windows.");
         }
@@ -250,7 +289,12 @@ partial class Tool
             else State(outputFailure??"Передача остановлена. Остался только предпросмотр.");
             return;
         }
-        if(changing || session==null)return;
+        BeginBroadcast(false);
+    }
+    void BeginBroadcast(bool direct)
+    {
+        if(changing || session==null || broadcast!=null || direct && !offerDirect)return;
+        if(!direct)offerDirect=false;
         outputFailure=null;
         InspectComponent();
         if(component!=VirtualSetup.Availability.Ready)return;
@@ -266,7 +310,7 @@ partial class Tool
             liveIcon.MouseClick+=(s,e)=>{
                 if(broadcast!=null && e.Button==MouseButtons.Left)ShowOutput();
             };
-            Attach(BroadcastHeight,rate.SelectedIndex==1);
+            Attach(BroadcastHeight,rate.SelectedIndex==1,direct);
             Configure(false);
             State("Подключаю sTools Camera. Управление доступно через красный значок в трее.");
         }
@@ -276,18 +320,24 @@ partial class Tool
             OutputError(VirtualMedia.Describe(ex,"Подключение sTools Camera"));
         }
     }
-    void Attach(int height,bool fast)
+    void Attach(int height,bool fast,bool direct)
     {
         int id=generation;
         VirtualCameraSession output=null;
         output=new VirtualCameraSession(height,fast,
-            text=>Post(id,()=>{if(broadcast==output){OutputControls();State(text);}}),
             text=>Post(id,()=>{
                 if(broadcast!=output)return;
+                OutputControls();State(text);
+                if(output.IsDirect && shownViewer!=null && liveIcon!=null && (!Visible || WindowState==FormWindowState.Minimized))
+                    liveIcon.ShowBalloonTip(4500,"Запрос камеры","Подтвердите доступ в sTools · Камера.",ToolTipIcon.Info);
+            }),
+            text=>Post(id,()=>{
+                if(broadcast!=output)return;
+                if(!direct)offerDirect=output.CanOfferDirect;
                 StopBroadcast();
                 if(!Visible || WindowState==FormWindowState.Minimized && !SharingVideo)Disconnect();
                 OutputError(text);
-            }));
+            }),new VirtualMedia(),direct);
         outputFailure=null;
         broadcast=output;
         OutputControls();

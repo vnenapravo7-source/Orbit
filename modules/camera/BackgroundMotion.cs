@@ -5,7 +5,7 @@ using System.Drawing.Imaging;
 using System.Runtime.CompilerServices;
 
 // Reproject an asynchronous segmentation onto the frame that will actually
-// be displayed. No optical-flow history or feedback from a synthetic frame.
+// be displayed. Motion is measured only from the original camera exposures.
 // Only a 54 KiB RGB reference from the same exposure travels with the model.
 sealed partial class BackgroundMotion
 {
@@ -276,7 +276,12 @@ sealed partial class BackgroundMotion
                     {
                         // Only a confident match to actual foreground or
                         // background may flip an opaque semantic prediction.
-                        if((value<8 || value>247) && t>28 && t<227)continue;
+                        if(value<8 || value>247)
+                        {
+                            if(t>28 && t<227)continue;
+                            if(Math.Abs(value-t)>160 &&
+                               !Supported(bits,line,columns[i],(2*j+1)*bits.Height/(2*n),pair,t>128))continue;
+                        }
                         t=t<18?0:t>237?255:t;
                         if(Math.Abs(value-t)<48 && value>0 && value<255)weight=weight*3>>2;
                         value+=((t-value)*weight+128)>>8;
@@ -327,8 +332,8 @@ sealed partial class BackgroundMotion
     // Always use a new wrapper so texture/row caches notice a new exposure.
     internal PersonMask Follow(Bitmap frame,PersonMask source,PersonMask recent=null,bool unmix=false)
     {
-        if(source==null || source.Reference==null)return source;
-        if(!Matches(source.Reference,frame))return null;
+        if(source==null || source.Reference==null){ForgetMask();return source;}
+        if(!Matches(source.Reference,frame)){ForgetMask();return null;}
         if(recent==null || !Matches(recent.Reference,frame) ||
            unchecked(recent.Reference.Tick-source.Reference.Tick)<48 ||
            unchecked(Environment.TickCount-recent.Reference.Tick)>150)recent=null;
@@ -338,15 +343,25 @@ sealed partial class BackgroundMotion
             Read(bits,current);
             if(!Compare(source))
             {
+                ForgetMask();
                 if(recent==null || !Compare(recent))return null;
                 source=recent;recent=null;
             }
             // Ignore movement wholly outside the person (TV, curtains).
-            if(!unmix && subjectChanges<3 && recent==null)return source;
-            bool warped=changed>36 && subjectChanges>=3 && Estimate(bits);
+            bool still=!unmix && subjectChanges<3 && recent==null;
+            bool warped=!still && changed>36 && subjectChanges>=3 && Estimate(bits);
             fringeCount=0;
-            if(warped)Warp(source);
-            if(!warped || hasLocal)Align(bits,source,recent,warped);
+            if(still)
+            {
+                if(full==null || full.Length!=source.Matte.Length)full=new byte[source.Matte.Length];
+                Buffer.BlockCopy(source.Matte,0,full,0,full.Length);
+            }
+            else
+            {
+                if(warped)Warp(source,!unmix);
+                if(!warped || hasLocal)Align(bits,source,recent,warped);
+            }
+            FilterMatte(source,unmix);
             // Defocus uses the same scene. Unmixing the camera RGB there
             // paints the guessed shirt or wall colour onto real hair.
             if(unmix)Unmix(bits,source.Side);

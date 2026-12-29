@@ -32,8 +32,56 @@ static class WorkbenchTests
 
 partial class Tool
 {
+    static void CheckQuick(string root)
+    {
+        Action<bool,string> check=WorkbenchTests.Check;
+        using(var ui=new Tool(root))
+        {
+            check(ui.QuickAction("info")==0 && !ui.Visible && ui.session==null,"info is passive");
+            foreach(string command in new[]{"","frame=2","blur=4","blur=-1","blur=101","preview=yes","blur=5x"})
+                check(ui.QuickAction(command)==5,"reject command "+command);
+            check(ui.QuickAction("frame=1")==3 && ui.QuickAction("blur=48")==2 &&
+                !ui.Selected(Effect.Framing) && ui.mode.SelectedIndex==0 &&
+                ui.fetching.Count==0 && ui.download==null,"missing models never trigger downloads");
+            ui.readyModels.Add(PortraitEngine.FaceModel.FileName);
+            ui.personInstalled=true;
+            check(ui.QuickAction("frame=1")==0 && ui.QuickAction("blur=5")==0 &&
+                ui.QuickAction("blur=100")==0,"available quick controls");
+            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 100 0\n","state header");
+            check(ui.QuickAction("frame=0")==0 && ui.QuickAction("blur=0")==0 &&
+                !ui.Selected(Effect.Framing) && ui.mode.SelectedIndex==0,"disable quick controls");
+            ui.mode.SelectedIndex=(int)Backdrop.Remove;
+            check(ui.QuickAction("blur=0")==0 && ui.mode.SelectedIndex==(int)Backdrop.Remove,
+                "disabling blur preserves background removal");
+            ui.hidden=true;
+            check(ui.QuickAction("preview=1")==4 && !ui.quickPreview && !ui.Visible,"privacy blocks preview");
+            ui.hidden=false;
+            ui.quickOwner=ui.quickPreview=true;
+            check(ui.QuickOnly && ui.QuickAction("preview=0")==0 && !ui.quickOwner && !ui.quickPreview,
+                "release background ownership");
+            using(var image=new Bitmap(180,180))
+            {
+                using(var g=Graphics.FromImage(image))
+                {
+                    g.Clear(Color.FromArgb(0,255,255,255));
+                    g.FillRectangle(Brushes.Red,0,45,180,45);
+                    g.FillRectangle(Brushes.Blue,0,90,180,45);
+                }
+                var packet=ui.QuickPacket(0,image);
+                int start=Array.IndexOf(packet,(byte)10)+1;
+                check(packet.Length-start==172800,"RGB frame size");
+                int top=start+3*(60*320+160),bottom=start+3*(120*320+160);
+                check(packet[top]==255 && packet[top+2]==0 && packet[bottom]==0 && packet[bottom+2]==255,
+                    "top down RGB order");
+                check(packet[top-480]==0 && packet[start+3*(10*320+160)]==0,"black bars and transparent cutout");
+            }
+        }
+
+    }
+
     internal static void CheckViews(string root,string[] args)
     {
+        CheckQuick(Directory.CreateDirectory(Path.Combine(root,"quick")).FullName);
         using(var ui=new Tool(root))
         {
             Action<bool,string> check=WorkbenchTests.Check;
@@ -142,6 +190,20 @@ partial class Tool
             Application.DoEvents();
             check(ui.transmission.Text.Contains("0x80004003") && !ui.state.Text.Contains("0x80004003") &&
                 ui.transmission.Bottom<=ui.keepTray.Top,"error detail only once, without covering controls");
+            var actual=ui.component;
+            ui.component=VirtualSetup.Availability.Ready;
+            ui.OutputControls();
+            check(!ui.publishDirect.Visible,"text of an error alone cannot enable compatibility mode");
+            ui.offerDirect=true;
+            ui.OutputControls();Application.DoEvents();
+            check(ui.publishDirect.Visible && !ui.publishDirect.Enabled &&
+                ui.transmission.Bottom<=ui.publishDirect.Top && ui.publishDirect.Bottom<=ui.directInfo.Top &&
+                ui.directInfo.Bottom<=ui.keepTray.Top && !ui.grantViewer.Visible && !ui.rejectViewer.Visible,
+                "fallback is visible, below the failure message, disabled without a camera");
+            ui.component=VirtualSetup.Availability.Outdated;
+            ui.OutputControls();
+            check(!ui.publishDirect.Visible && !ui.offerDirect,"outdated source invalidates the probe");
+            ui.component=actual;
             ui.outputFailure=null;ui.OutputControls();
             ui.SelectTab(FrameSection);
             check(ui.rail.Body.Top>=-6,"jump to top");

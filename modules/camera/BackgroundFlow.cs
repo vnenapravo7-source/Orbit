@@ -242,7 +242,7 @@ sealed partial class BackgroundMotion
 
     // Bilinear sampling of both the displacement and the matte. Read
     // from the immutable model, never the previously displayed mask.
-    void Warp(PersonMask source)
+    void Warp(PersonMask source,bool defocus)
     {
         int n=source.Side;
         if(full==null || full.Length!=n*n)full=new byte[n*n];
@@ -271,7 +271,16 @@ sealed partial class BackgroundMotion
                     int sy=(j<<8)+y0+((dy*u+128)>>8);
                     // This strip has just entered the frame. Repeating the
                     // old edge pixel would expose the wall as foreground.
-                    if((uint)sx>(n-1)*256 || (uint)sy>(n-1)*256){full[k]=0;continue;}
+                    if((uint)sx>(n-1)*256 || (uint)sy>(n-1)*256)
+                    {
+                        // A head can move while a plain shirt remains still at
+                        // the bottom. In defocus only, retain the original mask
+                        // inside a stationary, solid region. Never stretch an
+                        // edge or expose the room in a replacement background.
+                        full[k]=defocus && input[k]>=240 && StableBorder(i,j,n,source.Reference.Rgb)?
+                            input[k]:(byte)0;
+                        continue;
+                    }
                     int low=sx>>8,high=Math.Min(n-1,low+1),top=(sy>>8)*n,bot=Math.Min(top+n,n*(n-1));
                     int f=sx&255,t=sy&255;
                     int c=input[top+low]*(256-f)+input[top+high]*f;
@@ -280,5 +289,17 @@ sealed partial class BackgroundMotion
                 }
             }
         }
+    }
+
+    bool StableBorder(int x,int y,int side,int[] reference)
+    {
+        int u=(2*x+1)*W/(2*side),v=(2*y+1)*H/(2*side);
+        for(int j=Math.Max(0,v-1);j<=Math.Min(H-1,v+1);j++)
+        for(int i=Math.Max(0,u-1);i<=Math.Min(W-1,u+1);i++)
+        {
+            int p=j*W+i;
+            if(alpha[p]<240 || Distance(current[p],reference[p])>18)return false;
+        }
+        return true;
     }
 }

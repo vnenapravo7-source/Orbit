@@ -287,6 +287,11 @@ static class BackgroundMotionTests
         }))
         {
             var source=Mask(reference,n,(x,y)=>(left?x<n/3:x>=2*n/3)?255:0);
+            var blurred=new BackgroundMotion().Follow(frame,source);
+            int exposed=0;
+            for(int y=0;y<n;y++)
+            for(int x=0;x<24;x++)if(blurred.Matte[y*n+(left?x:n-1-x)]>0)exposed++;
+            Check(exposed==0,"defocus must not retain an edge after the subject moves away");
             var mask=new BackgroundMotion().Follow(frame,source,null,true);
             int leaked=0,holes=0;
             for(int y=0;y<n;y++)
@@ -299,6 +304,26 @@ static class BackgroundMotionTests
             Check(leaked==0 && holes==0,"a newly visible strip cannot inherit a solid edge");
             new BackdropMixer().Apply(frame,Backdrop.Remove,mask,null,0);
             Check(frame.GetPixel(left?20:w-20,100).ToArgb()==0,"no hidden RGB on revealed wall");
+        }
+    }
+
+    static void StationaryHem()
+    {
+        // The textured upper body moves up but the shirt still fills the
+        // bottom of the frame. Extrapolating the head vector opens a hole.
+        const int w=864,h=576,n=384;
+        Func<int,int,int> color=(x,y)=>x<w/4 || x>=w*3/4?0x514171:
+            y>h*3/4?0x884433:Texture(x,y);
+        using(var reference=Image(w,h,color))
+        using(var frame=Image(w,h,(x,y)=>color(x,y+9)))
+        {
+            var source=Mask(reference,n,(x,y)=>x>=n/4 && x<n*3/4?255:0);
+            var mask=new BackgroundMotion().Follow(frame,source);
+            int holes=0;
+            for(int y=n-6;y<n;y++)
+            for(int x=n/3;x<n*2/3;x++)
+                if(mask.Matte[y*n+x]<225)holes++;
+            Check(holes==0,"a moving head must not blur a stationary shirt at the frame edge: "+holes);
         }
     }
 
@@ -378,6 +403,61 @@ static class BackgroundMotionTests
         }
     }
 
+    // At 1440p a patterned background was classified as opaque dots up
+    // to 340 camera pixels away from the head. Move the pattern by one
+    // camera pixel as the subject's exposure changes.
+    static void FalseForeground(int n)
+    {
+        const int w=2560,h=1440;
+        using(var reference=Image(w,h,(x,y)=>0x010101*(x>=960 && x<1600 || (x+7*y)%11==0?195:60)))
+        {
+            var source=Mask(reference,n,(x,y)=>x>=3*n/8 && x<5*n/8?255:0);
+            var motion=new BackgroundMotion();
+            for(int phase=0;phase<=2;phase++)
+            using(var target=Image(w,h,(x,y)=>0x010101*(x>=960 && x<1600?150:(x+7*y+phase)%11==0?195:60)))
+            {
+                var mask=motion.Follow(target,source);
+                int specks=0,holes=0;
+                for(int y=0,p=0;y<n;y++)
+                for(int x=0;x<n;x++,p++)
+                {
+                    if(x<3*n/8-2 || x>=5*n/8+2){if(mask.Matte[p]>32)specks++;}
+                    else if(x>3*n/8+2 && x<5*n/8-2 && mask.Matte[p]<220)holes++;
+                }
+                Console.WriteLine("Texture phase {0} grid {1}: {2} false foreground, {3} holes",phase,n,specks,holes);
+                Check(specks==0 && holes==0,"periodic background cannot borrow the foreground");
+            }
+        }
+    }
+
+    static void StillContours()
+    {
+        const int n=384;
+        using(var frame=Image(768,432,(x,y)=>0x808080))
+        {
+            var motion=new BackgroundMotion();
+            int raw=0,filtered=0,prior=0;
+            for(int i=0;i<15;i++)
+            {
+                int a=(i&1)==0?80:168;
+                var original=Mask(frame,n,(x,y)=>
+                  x>=145 && x<=250 && y>=70 || x==188 && y>=16 || x==110 && y>=90 && y<=120 ||
+                  (Math.Abs(x-54)<=10 && Math.Abs(y-193)<=18) || (x==80 && y==40)?255:
+                  x==144 && y>=70?a:0);
+                int j=40*n+80;
+                var shown=motion.Follow(frame,original);
+                Check(original.Matte[j]==255 && shown.Matte[j]==0,"no single-pixel island, immutable ML output");
+                Check(shown.Matte[17*n+188]==255 && shown.Matte[193*n+54]==255,"connected hair and independent hand survive");
+                int value=shown.Matte[120*n+144];
+                if(i>0){raw+=88;filtered+=Math.Abs(value-prior);}
+                prior=value;
+            }
+            Check(filtered<raw*.45,"stationary contour flicker reduced");
+            var empty=Mask(frame,n,(x,y)=>0);
+            Check(Array.TrueForAll(motion.Follow(frame,empty).Matte,a=>a==0),"no trailing opacity after person leaves");
+        }
+    }
+
     static void Benchmark()
     {
         using(var original=Scene(1280,720,0))
@@ -399,8 +479,9 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
+        FalseForeground(384);FalseForeground(512);StillContours();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
-        WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();
+        WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();
         if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}
         if(Array.IndexOf(args,"--bench")>=0)Benchmark();
         Console.WriteLine("BackgroundMotion: "+checks+" checks passed");
