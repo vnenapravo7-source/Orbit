@@ -173,14 +173,14 @@ partial class Tool
         install.Enabled=checkSource.Enabled=removeSource.Enabled=!changing && !active;
         install.Text=missing?"Установить источник · UAC":"Обновить источник · UAC";
         bool off=active && (hidden || broadcast.Frames.Hidden);
-        componentState.Text=(direct?"DirectShow":"sTools Camera")+" · "+(changing?"ожидание Windows":active?
+        componentState.Text=(direct?"DirectShow":active?broadcast.DisplayName:"sTools Camera")+" · "+(changing?"ожидание Windows":active?
             (!broadcast.Running?"подключение":off?"чёрный кадр":broadcast.Connected?"в эфире":"ожидание звонка"):
             installed?(outputFailure!=null?"передача остановлена":session==null?"включите камеру":"установлена"):
             outdated?"нужно обновление":missing?"не установлена":"недоступна");
         transmission.ForeColor=outputFailure==null?MediaStyle.Sub:MediaStyle.Accent;
         transmission.Text=outputFailure??(direct && !broadcast.Connected?"Ожидаю запрос видео · до "+broadcast.TargetHeight+"p, "+broadcast.Rate+" к/с.":active?
             OutputDescription(broadcast.TargetHeight,broadcast.Rate,broadcast.ConsumerHeight,
-                off,broadcast.Delivery.Read(Environment.TickCount)) :
+                off,broadcast.Delivery.Read(Environment.TickCount),broadcast.DisplayName) :
             "Приложение для звонков может выбрать меньший размер. Вывод 4K доступен до 30 к/с.");
         hint.SetToolTip(transmission,transmission.Text+(active?
             "\nПовторы и защитные чёрные кадры не входят в число новых.":""));
@@ -225,10 +225,11 @@ partial class Tool
             if(!IsDisposed)InspectComponent();
         }
     }
-    internal static string OutputDescription(int maximum,int rate,int height,bool privacy,string speed)
+    internal static string OutputDescription(int maximum,int rate,int height,bool privacy,string speed,
+        string name=VirtualCameraSession.Name)
     {
         string title="Выход до "+maximum+"p, "+rate+" к/с.";
-        if(height==0)return title+" В звонке выберите sTools Camera.";
+        if(height==0)return title+" В звонке выберите "+name+".";
         return title+" Запрос "+height+"p.\n"+(privacy?"Включён чёрный кадр.":
             speed.Length==0?"Измеряю частоту…":speed);
     }

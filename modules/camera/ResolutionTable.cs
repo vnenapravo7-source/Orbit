@@ -28,7 +28,7 @@ sealed class CameraTable : Orbit
         new Entry(Effect.Stabilize,"Стабилизация","Компенсирует дрожание, слегка обрезает края"),
         new Entry(Effect.Lens,"Коррекция объектива","Выпрямляет края широкоугольного кадра"),
         new Entry(Effect.Hair,"Маска волос","Более точное выделение для раздела «Фон»"),
-        new Entry(Effect.Depth,"Глубина резкости","Меняет размытие в зависимости от расстояния"),
+        new Entry(Effect.Depth,"Глубина резкости","MiDaS сильнее размывает то, что дальше от камеры."),
         new Entry(Effect.Telemetry,"Статистика","Скорость, задержка и размер кадра"),
     };
     sealed class Line : Panel

@@ -459,9 +459,43 @@ sealed class BackdropMixer
         sum.B*=scale;sum.G*=scale;sum.R*=scale;sum.W*=scale;
         return sum;
     }
-    // Three separable boxes approximate a Gaussian. Expand horizontal
-    // rows once, leaving a single vertical blend per output pixel.
-    unsafe void Blur(BitmapData data,int amount)
+    // Three separable boxes approximate a Gaussian. Both the base and
+    // far planes use normalised, premultiplied samples of the background.
+    // In particular, "0% extra" never copies unblurred video back in.
+    int[] near;
+    void Spread(double sigma)
+    {
+        double s=sigma/step;
+        int span=Math.Max(1,Math.Min(216,(int)Math.Round(3*(Math.Sqrt(s*s+.25)-.5))));
+        for(int pass=0;pass<3;pass++)
+        {
+            int radius=(span+pass)/3;
+            if(radius==0)continue;
+            Parallel.For(0,sh,Pixels.Options,y=>BlurLine(reduced,work,y*sw,1,sw,radius));
+            Parallel.For(0,sw,Pixels.Options,x=>BlurLine(work,reduced,x,sw,sh,radius));
+        }
+    }
+    int Average()
+    {
+        double b=0,g=0,r=0,w=0;
+        for(int i=0;i<reduced.Length;i++)
+        {
+            b+=reduced[i].B;g+=reduced[i].G;r+=reduced[i].R;w+=reduced[i].W;
+        }
+        return w<=0 ? -1 : (int)(b/w+.5)|((int)(g/w+.5)<<8)|((int)(r/w+.5)<<16);
+    }
+    static int Distance(byte[] map,int x,int y,int w,int h)
+    {
+        // MiDaS predicts relative distance, square 256x256, pixel centres.
+        int u=Math.Max(0,Math.Min(255*256,(2*x+1)*32768/w-128));
+        int v=Math.Max(0,Math.Min(255*256,(2*y+1)*32768/h-128));
+        int top=(v>>8)*256,bottom=Math.Min(255*256,top+256),lo=u>>8,hi=Math.Min(255,lo+1);
+        u&=255;v&=255;
+        int a=map[top+lo]*(256-u)+map[top+hi]*u;
+        int b=map[bottom+lo]*(256-u)+map[bottom+hi]*u;
+        return (a*(256-v)+b*v+32768)>>16;
+    }
+    unsafe void Blur(BitmapData data,int amount,int power,byte[] distance,int depth)
     {
         int longSide=Math.Max(width,height);
         float sigma=Sigma(amount,height);
@@ -474,22 +508,36 @@ sealed class BackdropMixer
             reduced=new Weighted[sw*sh];work=new Weighted[sw*sh];
         }
         if(blurred==null || blurred.Length!=width*sh)blurred=new int[width*sh];
-        double s=sigma/step;
-        int span=Math.Max(1,Math.Min(72,(int)Math.Round(3*(Math.Sqrt(s*s+.25)-.5))));
         Parallel.For(0,sh,Pixels.Options,y=>{
             int row=y*sw;
             for(int x=0;x<sw;x++)reduced[row+x]=Tile(data,x*step,y*step);
         });
-        for(int pass=0;pass<3;pass++)
+        int veil=(Math.Max(0,Math.Min(100,power))*250+50)/100;
+        int average=veil==0 ? -1 : Average();
+        Spread(sigma);
+        bool variable=distance!=null && depth>0;
+        if(variable)
         {
-            int radius=(span+pass)/3;
-            if(radius==0)continue;
-            Parallel.For(0,sh,Pixels.Options,y=>BlurLine(reduced,work,y*sw,1,sw,radius));
-            Parallel.For(0,sw,Pixels.Options,x=>BlurLine(work,reduced,x,sw,sh,radius));
+            if(distance.Length!=256*256)throw new ArgumentException("distance");
+            depth=Math.Min(100,depth);
+            if(near==null || near.Length!=small.Length)near=new int[small.Length];
+            for(int i=0;i<small.Length;i++)near[i]=reduced[i].Color();
+            // The second Gaussian adds variance only to the far plane.
+            Spread(Math.Max(2.4*sigma,height/29.0));
         }
         Parallel.For(0,sh,Pixels.Options,y=>{
             int row=y*sw;
-            for(int x=0;x<sw;x++)small[row+x]=reduced[row+x].Color();
+            for(int x=0;x<sw;x++)
+            {
+                int i=row+x;
+                int c=reduced[i].Color();
+                if(variable)
+                {
+                    int far=(Distance(distance,x,y,sw,sh)*depth+50)/100;
+                    c=Interpolate(near[i],c,far);
+                }
+                small[i]=average<0 ? c : Interpolate(c,average,veil);
+            }
             int pitch=step*2;
             for(int x=0,dst=y*width;x<width;x++,dst++)
             {
@@ -513,11 +561,10 @@ sealed class BackdropMixer
         int g=(((a&0xff00)*(256-t)+(b&0xff00)*t+0x8000)>>8)&0xff00;
         return rb|g;
     }
-    public unsafe void Apply(Bitmap frame,Backdrop mode,PersonMask person,string picture,int amount,int mix=100,int[] prepared=null)
+    public unsafe void Apply(Bitmap frame,Backdrop mode,PersonMask person,string picture,int amount,int power=0,int[] prepared=null,
+        byte[] distance=null,int depth=0)
     {
         if (mode==Backdrop.Off) return;
-        mix=Math.Max(0,Math.Min(100,mix));
-        if(mode==Backdrop.Blur && mix==0)return;
         if (person==null) throw new ArgumentNullException("person");
         if (frame.Width>8192 || frame.Height>8192 || (long)frame.Width*frame.Height>9000000)
             throw new ArgumentException();
@@ -534,7 +581,7 @@ sealed class BackdropMixer
         var bits=Pixels.Lock(frame,ImageLockMode.ReadWrite);
         try
         {
-            if (mode==Backdrop.Blur) Blur(bits,amount);
+            if (mode==Backdrop.Blur) Blur(bits,amount,power,distance,depth);
             Parallel.For(0,height,Pixels.Options,y=>{
                 int* line=(int*)((byte*)bits.Scan0+y*bits.Stride);
                 int i=dy[y]>>8,t=dy[y]&255,lo=i*width,hi=Math.Min(side-1,i+1)*width;
@@ -558,9 +605,6 @@ sealed class BackdropMixer
                     }
                     int bg=mode==Backdrop.Picture?scene[y*width+x]:Interpolate(blurred[top+x],blurred[bottom+x],v);
                     if(mode==Backdrop.Blur && bg<0)continue;
-                    // Mix only at the final composite. Scaling the input matte
-                    // would also smear the person into the blur kernel.
-                    if(mode==Backdrop.Blur && mix<100)a=255-((255-a)*mix+50)/100;
                     line[x]=unchecked((int)0xff000000)|Blend(bg,line[x],a);
                 }
             });

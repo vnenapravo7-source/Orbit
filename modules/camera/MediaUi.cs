@@ -14,13 +14,15 @@ using Microsoft.Win32.SafeHandles;
 static class MediaStyle
 {
     internal static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
-    internal static readonly Color Surface = Dark ? Color.FromArgb(27,29,33) : Color.FromArgb(233,230,226);
-    internal static readonly Color Field = Dark ? Color.FromArgb(41,44,49) : Color.FromArgb(249,248,247);
-    internal static readonly Color Edge = Dark ? Color.FromArgb(71,75,82) : Color.FromArgb(195,190,186);
-    internal static readonly Color Text = Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
-    internal static readonly Color Sub = Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
-    internal static readonly Color Accent = Dark ? Color.FromArgb(255,123,78) : Color.FromArgb(193,62,20);
-    internal static readonly Color Primary = Color.FromArgb(224,68,22);
+    internal static readonly Color Surface = MintTheme.Enabled ? MintTheme.Base : Dark ? Color.FromArgb(27,29,33) : Color.FromArgb(233,230,226);
+    internal static readonly Color Field = MintTheme.Enabled ? MintTheme.Card : Dark ? Color.FromArgb(41,44,49) : Color.FromArgb(249,248,247);
+    internal static readonly Color Edge = MintTheme.Enabled ? MintTheme.Edge : Dark ? Color.FromArgb(71,75,82) : Color.FromArgb(195,190,186);
+    internal static readonly Color Text = MintTheme.Enabled ? MintTheme.Text : Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
+    internal static readonly Color Sub = MintTheme.Enabled ? MintTheme.Sub : Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
+    internal static readonly Color Accent = MintTheme.Enabled ? MintTheme.Accent : Dark ? Color.FromArgb(255,123,78) : Color.FromArgb(193,62,20);
+    internal static readonly Color Primary = MintTheme.Enabled ? MintTheme.Primary : Color.FromArgb(224,68,22);
+
+    internal static readonly Color OnPrimary = MintTheme.Enabled ? MintTheme.OnPrimary : Color.White;
 
     internal static GraphicsPath Round(Rectangle r, int radius)
     {
@@ -111,9 +113,12 @@ class MediaButton : Button
         g.SmoothingMode=SmoothingMode.AntiAlias;
         Color fill=Primary && Enabled ? MediaStyle.Primary : MediaStyle.Field;
         bool active=Enabled && (hover || highlighted || pressed || Focused && ShowFocusCues);
-        MediaStyle.Pill(g,new Rectangle(1,1,Width-3,Height-3), Height/2, fill,
+        if(MintTheme.Enabled && active && !Primary)
+            fill=highlighted || pressed ? MintTheme.Tint : MintTheme.Hover;
+        int radius=MintTheme.Enabled && this is MediaChoice ? Math.Min(Height/2,13) : Height/2;
+        MediaStyle.Pill(g,new Rectangle(1,1,Width-3,Height-3),radius,fill,
                         active ? MediaStyle.Accent : Primary && Enabled ? fill : MediaStyle.Edge);
-        DrawContent(g, !Enabled ? MediaStyle.Sub : Primary ? Color.White :
+        DrawContent(g, !Enabled ? MediaStyle.Sub : Primary ? MediaStyle.OnPrimary :
             active ? MediaStyle.Accent : MediaStyle.Text);
     }
     protected virtual void DrawContent(Graphics g, Color color)
@@ -150,7 +155,7 @@ sealed class MediaChoice : MediaButton
             if (!e.Item.Selected) return;
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             MediaStyle.Pill(e.Graphics,new Rectangle(1,1,e.Item.Width-3,e.Item.Height-3),
-                            8,MediaStyle.Surface,MediaStyle.Edge);
+                            MintTheme.Enabled?13:8,MintTheme.Enabled?MintTheme.Tint:MediaStyle.Surface,MediaStyle.Edge);
         }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
@@ -274,7 +279,7 @@ sealed class MediaCheck : CheckBox
         Color fill=Checked && Enabled ? MediaStyle.Primary : MediaStyle.Field;
         MediaStyle.Pill(g,new Rectangle(2,y,w,h),h/2,fill,
                         Focused && ShowFocusCues ? MediaStyle.Accent : Checked ? fill : MediaStyle.Edge);
-        using (var b=new SolidBrush(Checked ? Color.White : MediaStyle.Sub))
+        using (var b=new SolidBrush(Checked && (Enabled || !MintTheme.Enabled) ? MediaStyle.OnPrimary : MediaStyle.Sub))
             g.FillEllipse(b,Checked?w-h+5:5,y+3,h-6,h-6);
         MediaStyle.Draw(g,Text,Font,new Rectangle(w+10,0,Width-w-12,Height),Enabled?MediaStyle.Text:MediaStyle.Sub);
     }
@@ -587,7 +592,7 @@ class MediaView : Control
         var g=e.Graphics;
         g.Clear(BackColor);
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        int radius=Math.Max(8,(int)Font.Size);
+        int radius=MintTheme.Enabled?19:Math.Max(8,(int)Font.Size);
         using (var shape=MediaStyle.Round(new Rectangle(0,0,Width-1,Height-1),radius))
         {
             g.FillPath(Brushes.Black,shape);

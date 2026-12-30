@@ -57,6 +57,7 @@ sealed class PortraitEngine : IDisposable
     PortraitImage pending,spare;
     PersonMask mask;
     readonly MatteCadence cadence=new MatteCadence();
+    readonly DepthEnvelope depthEnvelope=new DepthEnvelope();
     byte[] distance;
     RectangleF face,outputFace;
     PointF[] landmarks=NoPoints,outputLandmarks=NoPoints;
@@ -141,7 +142,7 @@ sealed class PortraitEngine : IDisposable
     {
         epoch++;
         maskSource=unavailable=cpuModels=0;usedDepth=false;
-        mask=null;cadence.Reset();distance=null;face=outputFace=RectangleF.Empty;
+        mask=null;cadence.Reset();distance=null;depthEnvelope.Reset();face=outputFace=RectangleF.Empty;
         landmarks=outputLandmarks=NoPoints;
         pending=spare=null;next=0;
         focus.Reset();
@@ -263,7 +264,35 @@ sealed class PortraitEngine : IDisposable
     internal static bool DepthFlag(int flags){return (flags&Depth)!=0;}
     internal static bool HairFlag(int flags){return (flags&Matte)!=0;}
     internal static bool VideoFlag(int flags){return (flags&Video)!=0;}
-    public void Apply(ref Bitmap frame,int speed=50)
+    // At low inference rates avoid a one-frame jump from full defocus to
+    // none at the freshness cutoff. Never extend the life of a stale map.
+    // Compute before mixing so the preview, CPU and D3D use the same gain.
+    internal sealed class DepthEnvelope
+    {
+        long last=-1;
+        int gain;
+        internal void Reset(){last=-1;gain=0;}
+        internal int Strength(long now,long stamp,int requested)
+        {
+            long age=now-stamp;
+            int target=age<0 || age>=MaxAge?0:(int)Math.Min(100,(MaxAge-age)*100/160);
+            int rise=last<0?100:(int)Math.Max(0,Math.Min(100,(now-last)*100/120));
+            last=now;
+            gain=Math.Min(target,gain+rise);
+            return (gain*Math.Max(0,Math.Min(100,requested))+50)/100;
+        }
+    }
+    // Completed maps are immutable. Subsequent inferences publish a new array.
+    internal byte[] RecentDepth(int requested,out int strength)
+    {
+        lock(gate)
+        {
+            strength=stopped || (mode&Depth)==0 || distance==null?0:
+                depthEnvelope.Strength(clock.ElapsedMilliseconds,depthTime,requested);
+            return strength>0?distance:null;
+        }
+    }
+    public void Apply(ref Bitmap frame,int speed=50,bool allowStandaloneDepth=true,int amount=100)
     {
         RectangleF current,crop;
         PointF[] points;
@@ -277,10 +306,13 @@ sealed class PortraitEngine : IDisposable
             current=now-faceTime<=MaxAge?face:RectangleF.Empty;
             points=current.IsEmpty?NoPoints:landmarks;
             crop=(mode&Crop)!=0?focus.Step(current,now,speed):PortraitFocus.Full;
-            depth=now-depthTime<=MaxAge?distance:null;
+            if(allowStandaloneDepth && distance!=null && (mode&Depth)!=0)
+                amount=depthEnvelope.Strength(now,depthTime,amount);
+            else amount=0;
+            depth=amount>0?distance:null;
             usedDepth=depth!=null;
         }
-        effects.Apply(ref frame,crop,depth,quality);
+        effects.Apply(ref frame,crop,depth,quality,amount);
         lock(gate)if(!stopped && epoch==version)
         {
             outputFace=PortraitFocus.Project(current,crop);

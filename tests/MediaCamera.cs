@@ -26,6 +26,7 @@ static class MediaCamera
     }
     static void Geometry()
     {
+        VideoInput.VerifyPin(Check);
         Check(VideoInput.RequestedInterval(1000000,166666,1000000,60)==166667,"60 Hz negotiation");
         Check(VideoInput.CameraName(2,()=>{throw new System.Runtime.InteropServices.COMException();})=="2 · Камера","missing camera metadata");
         Check(VideoInput.CameraName(3,()=>" USB ")=="3 · USB","unshifted camera index");
@@ -817,5 +818,74 @@ partial class Tool
             expect(form.photos.SelectedIndex==0 && form.config.Photos.Count==1 && form.config.Photos[0]==one,
                 "background removal after restart");
         }
+    }
+}
+
+// Exercise IAMStreamConfig's native VIDEOINFOHEADER layout without a device.
+public sealed partial class VideoInput
+{
+    sealed class ModePin : StreamConfig
+    {
+        public int Current=-1,Sets;
+        public bool Unknown,Reject,Smaller;
+        public int[] Actual={666667,333333};
+        public readonly Guid Info=new Guid("05589F80-C356-11CE-BF01-00AA0055595A");
+        public int GetNumberOfCapabilities(out int count,out int size)
+        {count=Actual.Length;size=128;return 0;}
+        public int GetStreamCaps(int index,out IntPtr ptr,IntPtr caps)
+        {
+            Marshal.WriteInt64(caps,104,333333);
+            Marshal.WriteInt64(caps,112,333333);
+            ptr=Create(index,333333);return 0;
+        }
+        IntPtr Create(int index,int interval)
+        {
+            var m=new Media {format=Info,length=88,data=Marshal.AllocCoTaskMem(88),
+                subtype=new Guid(index==0?"47504A4D-0000-0010-8000-00AA00389B71":"32595559-0000-0010-8000-00AA00389B71")};
+            Marshal.WriteInt64(m.data,40,interval);
+            Marshal.WriteInt32(m.data,52,2560);Marshal.WriteInt32(m.data,56,1440);
+            Marshal.WriteInt32(m.data,64,index);
+            IntPtr ptr=Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(Media)));
+            Marshal.StructureToPtr(m,ptr,false);return ptr;
+        }
+        public int SetFormat(IntPtr ptr)
+        {
+            int index=Marshal.ReadInt32(((Media)Marshal.PtrToStructure(ptr,typeof(Media))).data,64);
+            Sets++;
+            if(Reject && index==0)return -1;
+            Current=index;return 0;
+        }
+        public int GetFormat(out IntPtr ptr)
+        {
+            ptr=Unknown?IntPtr.Zero:Create(Current,Actual[Current]);
+            if(!Unknown && Smaller && Current==0)
+            {
+                var m=(Media)Marshal.PtrToStructure(ptr,typeof(Media));
+                Marshal.WriteInt32(m.data,52,1920);Marshal.WriteInt32(m.data,56,1080);
+            }
+            return Unknown?-1:0;
+        }
+    }
+    VideoInput(ModePin pin){ChooseMode(pin,pin.Info,30,1440,false);}
+    internal static void VerifyPin(Action<bool,string> check)
+    {
+        var pin=new ModePin();
+        using(var input=new VideoInput(pin))
+            check(pin.Current==1 && pin.Sets==2,"driver silently reduced 30 to 15; use working alternative");
+        pin=new ModePin{Actual=new[]{333333,333333}};
+        using(var input=new VideoInput(pin))
+        {
+            check(pin.Current==0 && pin.Sets==1 && input.alternate,"one choice on a working profile");
+            input.ChooseMode(pin,pin.Info,30,1440,false);
+            check(pin.Current==1,"decoder fallback uses another encoding");
+        }
+        pin=new ModePin{Smaller=true,Actual=new[]{333333,333333}};
+        using(var input=new VideoInput(pin))check(pin.Current==1,"readback 1080p despite accepted 1440p");
+        pin=new ModePin{Unknown=true};
+        using(var input=new VideoInput(pin))check(pin.Current==0 && pin.Sets==1,"optional readback rejected");
+        pin=new ModePin{Reject=true};
+        using(var input=new VideoInput(pin))check(pin.Current==1,"SetFormat failed");
+        pin=new ModePin{Actual=new[]{500000,666667,666667,666667}};
+        using(var input=new VideoInput(pin))check(pin.Current==0 && pin.Sets==4,"bounded probes restore best mode");
     }
 }

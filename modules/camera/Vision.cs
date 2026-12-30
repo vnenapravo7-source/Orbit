@@ -26,15 +26,23 @@ sealed partial class VisionImage
             if (bits.Scan0==IntPtr.Zero || bits.Stride<w*4 || w>8192 || h>8192 ||
                 (long)h*bits.Stride>Int32.MaxValue)
                 throw new InvalidOperationException("Неверная геометрия кадра.");
+            int taps=track?BackgroundGuide.Footprint(w,h,Width,Height):1;
             if(track)backgroundReference=new BackgroundMotion.Reference(bits);
+            int* columns=stackalloc int[Width];
+            for(int x=0;x<Width;x++)columns[x]=((2*x+1)*w)/(2*Width)*4;
             int i=0;
             for (int y=0;y<Height;y++)
             {
                 byte* row=(byte*)bits.Scan0+(((2*y+1)*h)/(2*Height))*bits.Stride;
                 for (int x=0;x<Width;x++)
                 {
-                    byte* p=row+(((2*x+1)*w)/(2*Width))*4;
-                    rgb[i++]=p[2];rgb[i++]=p[1];rgb[i++]=p[0];
+                    byte* p=row+columns[x];
+                    if(taps==1){rgb[i++]=p[2];rgb[i++]=p[1];rgb[i++]=p[0];}
+                    else
+                    {
+                        int c=BackgroundGuide.Average((uint*)p,bits.Stride/4,taps);
+                        rgb[i++]=(byte)(c>>16);rgb[i++]=(byte)(c>>8);rgb[i++]=(byte)c;
+                    }
                 }
             }
         }

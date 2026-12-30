@@ -228,6 +228,12 @@ partial class Tool : Orbit
         if (Environment.OSVersion.Platform==PlatformID.Win32NT)
             commands=new StudioCommands(this,Accept,text=>Post(()=>State(text)));
     }
+    protected override void CatalogAction(char code,int hostPid)
+    {
+        // Explicit pause/finish only. Never toggle an idle recorder on.
+        if(code=='P')Accept(2);
+        else if(code=='X')Accept(3);
+    }
     protected override void Open()
     {
         if (editor!=null) {editor.ActivateEditor();return;}

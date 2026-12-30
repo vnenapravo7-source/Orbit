@@ -430,8 +430,30 @@ static class BackgroundMotionTests
         }
     }
 
+    // RVM can leave a disconnected, high-contrast line hundreds of
+    // pixels long but one sample wide on a periodic background. The same
+    // width at a connected tuft of hair must remain intact.
+    static void StripeRemnants()
+    {
+        foreach(int n in new[]{384,512})
+        using(var frame=Image(640,360,(x,y)=>0xa3a3a3))
+        {
+            int half=n/2;
+            var raw=Mask(frame,n,(x,y)=>x==12 && y<170 || y==8 && x>half?153:
+                x>=half-40 && x<half+40 && y>=half?255:
+                x==half+8 && y>=half-120?185:
+                x==y && x>40 && x<half-30?191:0);
+            var clean=new BackgroundMotion().Follow(frame,raw,null,false,0,0);
+            Check(clean.Matte[55*n+12]==0 && clean.Matte[8*n+half+57]==0,
+                "drop an isolated scanline regardless of its total opacity");
+            Check(clean.Matte[(half-55)*n+half+8]==185 && clean.Matte[72*n+72]==191,
+                "preserve connected and oblique strands");
+        }
+    }
+
     static void StillContours()
     {
+        StripeRemnants();
         const int n=384;
         using(var frame=Image(768,432,(x,y)=>0x808080))
         {
@@ -514,6 +536,224 @@ static class BackgroundMotionTests
         Check(cadence.Select(restarted,compact,50)==restarted,"new camera epoch clears recovery");
     }
 
+    static void OpaqueDisagreement()
+    {
+        const int n=384;
+        using(var frame=Image(768,432,(x,y)=>x<236?0x292f42:0x9caab2))
+        using(var moved=Image(768,432,(x,y)=>x>84 && x<158 && y<170?0xdea774:
+            x<236?0x292f42:0x9caab2))
+        {
+            Func<int,int,int> subject=(x,y)=>x>=144 && x<246 && y>=70?255:0;
+            // Both networks agree on the face. Only the larger one sees a
+            // tall static object, and an isolated hand to the right.
+            var source=Mask(frame,n,(x,y)=>x>40 && x<90 && y<220 ||
+                x>290 && x<332 && y>91 && y<152?255:subject(x,y));
+            int backdrop=64*n+60,face=108*n+192,hand=130*n+310;
+            foreach(int strength in new[]{0,50,100})
+            {
+                var tracker=new BackgroundMotion();
+                var guide=Mask(frame,n,subject);
+                for(int i=0;i<8;i++)
+                    Check(tracker.Follow(frame,source,guide,false,strength,0).Matte[backdrop]==255,
+                        "one compact observation is not a consensus");
+                for(int i=0;i<7;i++)
+                {
+                    guide=Mask(frame,n,subject);
+                    source.Reference.Tick=unchecked(guide.Reference.Tick-190);
+                    var output=tracker.Follow(frame,source,guide,false,strength,0);
+                    Check(output.Matte[face]==255 && output.Matte[hand]==255,"protect face and hand");
+                    if(i==6)Check(output.Matte[backdrop]==(strength==0?255:strength==50?64:0),
+                        "adjustable sustained background contradiction");
+                }
+                if(strength>0)
+                    Check(tracker.Follow(frame,source,guide,false,99,100).Matte[backdrop]<10,
+                        "slider changes do not flash an already rejected object");
+                var arriving=Mask(moved,n,(x,y)=>x>40 && x<90 && y<220?255:subject(x,y));
+                Check(tracker.Follow(moved,arriving,guide,false,99,100).Matte[backdrop]==255,
+                    "release immediately when a hand enters");
+                guide.Reference.Tick=unchecked(Environment.TickCount-600);
+                Check(tracker.Follow(frame,source,guide,false,strength,0).Matte[backdrop]==255,
+                    "ignore an expired compact observation");
+            }
+        }
+    }
+
+    static void CutoutObjects(GpuEnhance gpu)
+    {
+        const int n=384;
+        using(var frame=Image(n,n,(x,y)=>0xa46e40))
+        {
+            Func<int,int,int> subject=(x,y)=>x>=144 && x<246 && y>=70?255:
+                x>=138 && x<144 && y>=70?113:0;
+            var source=Mask(frame,n,(x,y)=>x>40 && x<89 && y<210 ||
+                x>290 && x<332 && y>91 && y<152?255:subject(x,y));
+            var tracker=new BackgroundMotion();
+            PersonMask matte=null;
+            for(int i=0;i<8;i++)
+            {
+                var guide=Mask(frame,n,subject);
+                source.Reference.Tick=guide.Reference.Tick;
+                using(var copy=(Bitmap)frame.Clone())
+                    matte=tracker.Follow(copy,source,guide,true,0,0);
+            }
+            Check(matte.Matte[64*n+60]==0 && matte.Matte[64*n+88]==0,
+                "remove static disagreement through its outer edge");
+            Check(matte.Matte[110*n+140]==113 && matte.Matte[130*n+310]==255,
+                "retain translucent hair and isolated hand");
+            var mixer=new BackdropMixer();
+            using(var cut=(Bitmap)frame.Clone())
+            {
+                Apply(gpu,mixer,cut,Backdrop.Remove,matte,null);
+                Check(cut.GetPixel(60,64).ToArgb()==0 && cut.GetPixel(140,110).A==113,
+                    "no hidden RGB behind removed object, keep soft alpha");
+            }
+            using(var photo=(Bitmap)frame.Clone())
+            {
+                var ready=new int[n*n];
+                for(int k=0;k<ready.Length;k++)ready[k]=unchecked((int)0xff2050ae);
+                if(gpu==null)mixer.Apply(photo,Backdrop.Picture,matte,"ready.png",0,0,ready);
+                else gpu.Apply(photo,null,new FrameTone(),Backdrop.Picture,matte,"ready.png",0,0,ready);
+                Check(photo.GetPixel(60,64).ToArgb()==ready[0] &&
+                    photo.GetPixel(310,130)==frame.GetPixel(310,130),"replace object only");
+            }
+        }
+    }
+
+    static void StaticEdge()
+    {
+        const int n=384;
+        using(var frame=Image(n,n,(x,y)=>0x804830))
+        {
+            var source=Mask(frame,n,(x,y)=>x>=40 && x<92 && y<214 ||
+                x>=144 && x<246 && y>=70?255:0);
+            var tracker=new BackgroundMotion();
+            foreach(int strength in new[]{50,70,100})
+            {
+                PersonMask result=null;
+                for(int i=0;i<8;i++)
+                {
+                    var guide=Mask(frame,n,(x,y)=>x>=144 && x<246 && y>=70?255:0);
+                    // One row of less certain background inside a tall
+                    // disagreement should not remain as a sharp bar.
+                    for(int x=54;x<70;x++)guide.Matte[66*n+x]=guide.Matte[67*n+x]=115;
+                    PortraitInference.RefreshAlpha(guide);
+                    source.Reference.Tick=guide.Reference.Tick;
+                    result=tracker.Follow(frame,source,guide,false,strength,0);
+                }
+                int level=result.Matte[56*n+60];
+                Check(result.Matte[66*n+60]==level,"no one-cell bar inside the rejected object");
+                Check(result.Matte[56*n+91]==level,"partial edge strength applied exactly once");
+                Check(result.Matte[95*n+190]==255,"no change to agreed foreground");
+            }
+        }
+    }
+
+    static void Controls()
+    {
+        const int n=384;
+        using(var frame=Image(768,432,(x,y)=>x>=320 && x<496?0xdead90:
+            x>=220 && x<320?0x303540:0x9caab2))
+        {
+            // A strip of chair reaches the shoulder on the right, but the
+            // same fabric is exposed above and below it. A separate opaque
+            // hand must survive, even when absent from the compact model.
+            var source=Mask(frame,n,(x,y)=>x>=160 && x<248 && y>=70 ||
+                x>=61 && x<79 && y>=120 && y<170?255:
+                x>=110 && x<160 && y>=130 && y<166?177:0);
+            var guide=Mask(frame,n,(x,y)=>x>=160 && x<248 && y>=70?255:0);
+            var tracker=new BackgroundMotion();
+            int p=n*145+138;
+            int first=tracker.Follow(frame,source,null,false,0,0).Matte[p];
+            int middle=tracker.Follow(frame,source,null,false,40,0).Matte[p];
+            var strong=tracker.Follow(frame,source,null,false,100,0);
+            Check(first==177 && middle<first && strong.Matte[p]<middle,"connected chair control");
+            Check(strong.Matte[145*n+70]==255 && strong.Matte[145*n+190]==255,"hand and face survive");
+            // A different-colour patch has no colour path to known
+            // background. Only an independent and current vote can trim it.
+            var uncertain=Mask(frame,n,(x,y)=>x>=160 && x<248?255:
+                x>=110 && x<160?175:0);
+            guide.Reference.Tick=uncertain.Reference.Tick=Environment.TickCount;
+            int alone=tracker.Follow(frame,uncertain,null,false,70,0).Matte[p];
+            int fused=tracker.Follow(frame,uncertain,guide,false,70,0).Matte[p];
+            guide.Reference.Tick=unchecked(uncertain.Reference.Tick-400);
+            int expired=tracker.Follow(frame,uncertain,guide,false,70,0).Matte[p];
+            Check(alone==175 && fused<alone && expired==alone,"require a current compact vote");
+            Check(uncertain.Matte[p]==175,"fusion preserves original model");
+            var cutout=tracker.Follow(frame,source,null,true,100,100);
+            Check(cutout.Matte[p]==177,"replacement keeps its matte");
+        }
+        using(var frame=Image(768,432,(x,y)=>0x808080))
+        {
+            var a=Mask(frame,n,(x,y)=>x<175?0:x==175?90:255);
+            var b=Mask(frame,n,(x,y)=>x<175?0:x==175?166:255);
+            var gone=Mask(frame,n,(x,y)=>0);
+            int prev=256;
+            foreach(int strength in new[]{0,50,100})
+            {
+                var tracker=new BackgroundMotion();
+                tracker.Follow(frame,a,null,false,0,strength);
+                int blended=tracker.Follow(frame,b,null,false,0,strength).Matte[110*n+175];
+                Check(blended<prev && (strength!=0 || blended==166),"adjustable edge history");
+                prev=blended;
+                Check(tracker.Follow(frame,gone,null,false,0,strength).Matte[110*n+175]==0,
+                      "full release at every stability");
+            }
+            // Fresh models can disagree even with an unchanged exposure.
+            // One model update gets one vote, regardless of preview FPS.
+            var edge=Mask(frame,n,(x,y)=>x<175?0:255);
+            var held=new BackgroundMotion();
+            a.Reference.Tick=edge.Reference.Tick=Environment.TickCount;
+            held.Follow(frame,a,null,false,0,100);
+            int next=held.Follow(frame,edge,null,false,0,100).Matte[110*n+175];
+            Check(next>90 && next<150,"static edge tolerates a large inference jump");
+            Check(next==held.Follow(frame,edge,null,false,0,100).Matte[110*n+175],
+                  "repainting does not undo a large edge correction");
+        }
+    }
+
+    static void SensorTexture()
+    {
+        var signal=new float[3*192*192];
+        var high=new float[3*512*288];
+        for(int phase=0;phase<2;phase++)
+        using(var frame=Image(2048,1152,(x,y)=>(x+phase)%2==0?0xff0000:0x0000ff))
+        {
+            new VisionImage(frame,true).Input(signal,true);
+            Check(Math.Abs(signal[0])<.01 && signal[192*192]==-1 && Math.Abs(signal[2*192*192])<.01,
+                "compact input rejects periodic colour aliases");
+            var sample=new PortraitImage();
+            sample.Capture(frame,512,true);
+            sample.ColorInput(high,512,288,false);
+            Check(high[0]>.1 && high[0]<.9 && high[512*288]==0 && Math.Abs(high[0]+high[2*512*288]-1)<.01,
+                "portrait input retains a bounded local mixture");
+        }
+    }
+
+    static unsafe void SamplingLanes()
+    {
+        const int stride=7;
+        uint* pixels=stackalloc uint[4*stride];
+        var random=new Random(10493);
+        int errors=0;
+        foreach(int taps in new[]{2,4})
+        for(int sample=0;sample<500;sample++)
+        {
+            int area=taps*taps,r=0,g=0,b=0;
+            for(int y=0;y<taps;y++)for(int x=0;x<taps;x++)
+            {
+                int alpha=sample%2==0?255:random.Next(3)*125;
+                int c=random.Next(1<<24);
+                pixels[y*stride+x+1]=((uint)alpha<<24)|(uint)c;
+                if(alpha==0)continue;
+                r+=c>>16;g+=(c>>8)&255;b+=c&255;
+            }
+            int expected=(((r+area/2)/area)<<16)|(((g+area/2)/area)<<8)|((b+area/2)/area);
+            int actual=BackgroundGuide.Average(pixels+1+(stride+1)*(taps/2),stride,taps);
+            if(expected!=actual)errors++;
+        }
+        Check(errors==0,"packed RGB matches scalar average including hidden and unaligned pixels");
+    }
+
     static void Benchmark()
     {
         using(var original=Scene(1280,720,0))
@@ -535,11 +775,11 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
-        ObservationCadence();DelayedMatting();
+        Controls();StaticEdge();OpaqueDisagreement();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
         FalseForeground(384);FalseForeground(512);StillContours();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
         WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();
-        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}
+        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){CutoutObjects(gpu);Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}
         if(Array.IndexOf(args,"--bench")>=0)Benchmark();
         Console.WriteLine("BackgroundMotion: "+checks+" checks passed");
     }

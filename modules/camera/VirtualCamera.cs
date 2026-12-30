@@ -72,7 +72,8 @@ sealed class VirtualCameraSession : IDisposable
     internal readonly DirectConsent Consent;
     internal bool IsDirect {get{return Consent!=null;}}
     internal bool CanOfferDirect {get;private set;}
-    internal string DisplayName {get{return IsDirect?DirectRegistration.Name:Name;}}
+    volatile string mediaName=Name;
+    internal string DisplayName {get{return IsDirect?DirectRegistration.Name:mediaName;}}
     internal static void Attributes(IntPtr obj,Guid id,uint pid,uint session,uint mode)
     {
         VirtualMedia.Apply(obj,id,pid,session,mode);
@@ -136,21 +137,21 @@ sealed class VirtualCameraSession : IDisposable
                 var acl=Access();
                 for(int attempt=0;attempt<2 && !closing;attempt++)
                 {
-                    bool direct=attempt!=0;
-                    if(direct)note("Windows вернула 0x80004003. Повторяю запуск без уведомлений.");
+                    bool retry=attempt!=0;
+                    if(retry)note("Windows вернула 0x80004003. Создаю отдельный источник Media Foundation.");
                     // A service may open the source synchronously in Start.
                     // Never reuse a possibly connected listener after failure.
                     channel=Guid.NewGuid();
                     using(var listener=Listen(acl))
                         error=media.Run(channel,Format,()=>closing,PipelineError,()=>{
+                            mediaName=media.DeviceName;
                             running=true;
-                            note(direct?"Передача в режиме совместимости. В звонке выберите sTools Camera.":
-                                "Выберите «sTools Camera» в приложении для звонков. Окно можно свернуть.");
+                            note("Выберите «"+mediaName+"» в приложении для звонков. Окно можно свернуть.");
                             Serve(listener,acl);
-                        },direct);
+                        },retry);
                     if(!media.RetryWithoutEvents)
                     {
-                        CanOfferDirect=direct && media.CanOfferDirect && Volatile.Read(ref asyncError)==0;
+                        CanOfferDirect=retry && media.CanOfferDirect && Volatile.Read(ref asyncError)==0;
                         break;
                     }
                 }

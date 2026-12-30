@@ -9,6 +9,19 @@ using System.Threading.Tasks;
 // A frameless, owner-drawn surface. Image coordinates and UI dimensions are independent.
 internal sealed class ShotEditor : Form
 {
+    internal sealed class Theme
+    {
+        internal Color Surface {get;set;}
+        internal Color Ink {get;set;}
+        internal Color Muted {get;set;}
+        internal Color Accent {get;set;}
+        internal Color Panel {get;set;}
+        internal Color Well {get;set;}
+        internal Color Edge {get;set;}
+        internal Color Primary {get;set;}
+        internal Color OnPrimary {get;set;}
+    }
+    readonly Theme theme;
     readonly ShotDocument doc;
     readonly Color surface, ink, muted, accent, panel, well, edge;
     readonly Color[] palette = { Color.FromArgb(229,68,24), Color.FromArgb(245,190,43),
@@ -55,7 +68,7 @@ internal sealed class ShotEditor : Form
     internal bool SaveFile { get; private set; }
 
     internal ShotEditor(Bitmap image, Rectangle bounds, bool dark, Action<IWin32Window> folderPicker=null,
-        Func<Bitmap,bool,Task> output=null,Action<string> showError=null)
+        Func<Bitmap,bool,Task> output=null,Action<string> showError=null,Theme theme=null)
     {
         doc = new ShotDocument(image);
         while(outputPercent>25 && doc.OutputSize(outputPercent).IsEmpty)outputPercent-=25;
@@ -74,6 +87,12 @@ internal sealed class ShotEditor : Form
         panel=dark ? Color.FromArgb(42,44,49) : Color.FromArgb(249,247,244);
         well=dark ? Color.FromArgb(18,19,22) : Color.FromArgb(216,212,208);
         edge=dark ? Color.FromArgb(58,61,66) : Color.FromArgb(197,192,187);
+        this.theme=theme;
+        if(theme!=null)
+        {
+            surface=theme.Surface;ink=theme.Ink;muted=theme.Muted;accent=theme.Accent;
+            panel=theme.Panel;well=theme.Well;edge=theme.Edge;
+        }
         BackColor=surface;
         Text="sTools · Редактор снимка";
         FormBorderStyle=FormBorderStyle.None;
@@ -175,9 +194,16 @@ internal sealed class ShotEditor : Form
     void Command(Graphics g,int id,Rectangle r,string name,bool active=true,bool primary=false)
     {
         if (active) buttons[id]=r;
-        Pill(g,r, primary ? (hover==id ? Color.FromArgb(176,45,11): Color.FromArgb(204,56,14)) :
-             hover==id && active ? edge : panel,16);
-        Label(g,name,r,primary?Color.White:active?ink:muted,13,true);
+        Color fill=hover==id && active?edge:panel;
+        Color text=active?ink:muted;
+        if(primary)
+        {
+            fill=theme!=null ? (hover==id?accent:theme.Primary) :
+                (hover==id?Color.FromArgb(176,45,11):Color.FromArgb(204,56,14));
+            text=theme!=null?theme.OnPrimary:Color.White;
+        }
+        Pill(g,r,fill,16);
+        Label(g,name,r,text,13,true);
     }
     void Glyph(Graphics g, int id, int x, int y, Color color)
     {

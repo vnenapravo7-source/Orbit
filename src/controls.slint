@@ -1,0 +1,247 @@
+export struct Shortcut {title:string,binding:string}
+export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
+export struct RouteRow {key:string,title:string,online:bool,selected:bool}
+export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool}
+export global Theme {
+ in-out property<bool> dark;
+ in-out property<bool> mint;
+ out property<color> base:mint ? (dark ? #151619:#f5f6f8) : (dark ? #1b1d21:#e9e6e2);
+ out property<color> high:mint ? (dark ? #202226:#ffffff) : (dark ? #292c31:#ffffff);
+ out property<color> low:mint ? (dark ? #414650:#d7dbe0) : (dark ? #0f1013:#c7c2bd);
+ out property<color> edge:mint ? (dark ? #353941:#dfe2e7) : (dark ? #393b42:#d1ccc8);
+ out property<color> ink:mint ? (dark ? #f3f4f6:#202328) : (dark ? #f5f4f3:#262528);
+ out property<color> sub:mint ? (dark ? #b2b7c0:#575f69) : (dark ? #bbbcc2:#625f60);
+ out property<color> accent:mint ? (dark ? #83dcca:#006b60) : (dark ? #ff794e:#bc3710);
+ out property<color> primary:mint ? (dark ? #e5e8ee:#222831) : (dark ? #ff794e:#ce4014);
+ out property<color> on-primary:dark ? (mint ? #1b2025:#321308) : #ffffff;
+ out property<color> tint:mint ? (dark ? #343b43:#e7edf0) : (dark ? #382923:#f5ded3);
+ out property<color> hover:mint ? (dark ? #2c3037:#eef0f4) : (dark ? #32363d:#f6f3ef);
+ out property<color> card:mint ? high : base;
+ out property<color> danger: dark ? #ff9a87 : #b52e25;
+}
+export component Txt inherits Text {
+ color:Theme.ink;font-size:15px;vertical-alignment:center;overflow:elide;
+}
+export component Soft inherits Rectangle {
+ in property<bool> inset;
+ border-radius:20px;
+ if !Theme.mint: Rectangle{x:-3px;y:-3px;width:root.width;height:root.height;border-radius:root.border-radius;background:(root.inset ? Theme.low : Theme.high).with-alpha(0.52);}
+ if !Theme.mint: Rectangle{x:3px;y:4px;width:root.width;height:root.height;border-radius:root.border-radius;background:(root.inset ? Theme.high : Theme.low).with-alpha(0.60);}
+ Rectangle{x:0;y:0;width:root.width;height:root.height;border-radius:root.border-radius;
+ background:Theme.mint ? (root.inset ? Theme.tint : Theme.high) : Theme.base;
+ border-width:Theme.mint ? 1px : 0px;border-color:Theme.edge;}
+ @children
+}
+export component Btn inherits Soft {
+ in property<string> label;
+ in property<image> glyph;
+ in property<bool> icon-only;
+ in property<bool> selected;
+ in property<bool> primary;
+ callback hit;
+ min-width:36px;height:38px;border-radius:Theme.mint ? 12px:19px;
+ inset:tap.pressed || selected;
+ accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
+ Rectangle{border-radius:root.border-radius;background:root.primary ? (tap.has-hover ? Theme.primary.darker(0.08):Theme.primary) : Theme.mint && tap.has-hover ? Theme.hover : transparent;
+ border-color:focus.has-focus ? Theme.accent : transparent;border-width:1px;
+ if root.icon-only:Image{source:root.glyph;width:20px;height:20px;colorize:root.selected ? Theme.accent : Theme.ink;}
+ if !root.icon-only:Txt{text:root.label;horizontal-alignment:center;font-size:14px;font-weight:600;
+ color:root.primary ? Theme.on-primary : root.selected || tap.has-hover ? Theme.accent : Theme.ink;}}
+ focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
+ tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+export component FlatButton inherits Rectangle {
+ in property<string> label;
+ in property<image> glyph;
+ in property<bool> icon-only;
+ in property<bool> accent;
+ callback hit();
+ height:28px;border-radius:10px;
+ background:tap.pressed ? Theme.low : tap.has-hover ? Theme.high.brighter(0.06) : Theme.high.with-alpha(0.72);
+ border-width:1px;border-color:focus.has-focus || tap.has-hover ? Theme.accent : Theme.sub.with-alpha(0.23);
+ accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
+ if root.icon-only:Image{source:root.glyph;width:16px;height:16px;colorize:tap.has-hover ? Theme.accent : Theme.sub;}
+ if !root.icon-only:Txt{text:root.label;horizontal-alignment:center;font-size:13px;font-weight:600;color:root.accent || tap.has-hover ? Theme.accent : Theme.ink;}
+ focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
+ tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+export component Switch inherits Rectangle {
+ in property<bool> on;
+ in property<string> label;
+ in property<bool> theme;
+ callback hit();
+ width:Theme.mint && !theme ? 40px:50px;height:Theme.mint && !theme ? 22px:26px;border-radius:self.height/2;
+ background:!root.theme && root.on ? Theme.accent : Theme.low;
+ border-width:1px;border-color:focus.has-focus || target.has-hover ? Theme.accent : Theme.sub.with-alpha(0.25);
+ accessible-role:checkbox;accessible-label:label;accessible-checked:on;accessible-action-default=>{hit();}
+ Rectangle{x:root.on ? root.width - self.width - 3px : 3px;y:3px;width:root.height - 6px;height:self.width;border-radius:self.height/2;
+  background:root.theme ? Theme.base : (root.on ? Theme.on-primary : Theme.dark ? Theme.sub : #ffffff);
+  if root.theme:Image{width:15px;height:15px;colorize:Theme.accent;source:root.on ? @image-url("../assets/moon.svg") : @image-url("../assets/brightness.svg");}
+ }
+ focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
+ target:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+export component ScrollPane inherits Rectangle {
+ in property<length> viewport-height;
+ in-out property<length> position <=> flick.viewport-y;
+ in property<bool> dark:Theme.dark;
+ out property<length> visible-width:self.width - (overflowing ? 17px : 0px);
+ out property<length> visible-height:self.height;
+ private property<length> limit:max(0px, viewport-height - self.height);
+ private property<bool> overflowing:limit>0px;
+ clip:true;vertical-stretch:1;horizontal-stretch:1;min-width:0px;min-height:0px;preferred-width:200px;preferred-height:90px;
+ flick:=Flickable{
+   x:0px;width:root.visible-width;height:root.height;viewport-width:self.width;viewport-height:root.viewport-height;
+   @children
+ }
+ if root.overflowing:track:=Rectangle{
+   x:root.width - 14px;y:2px;height:max(1px,root.height - 4px);width:13px;
+   private property<length> thumb:min(self.height,max(36px,self.height * root.height / max(1px,root.viewport-height)));
+   private property<length> travel:max(1px,self.height - self.thumb);
+   private property<length> scroll:clamp(-root.position * self.travel / max(1px,root.limit),0px,self.travel);
+   Rectangle{width:9px;border-radius:5px;background:Theme.edge;}
+   Rectangle{y:track.scroll;height:track.thumb;width:bar.has-hover || bar.pressed ? 11px:8px;
+    background:bar.has-hover || bar.pressed ? Theme.accent : Theme.sub.with-alpha(0.8);border-radius:5px;}
+   bar:=TouchArea{mouse-cursor:pointer;
+    property<length> anchor;
+    pointer-event(event)=>{
+     if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {
+      self.anchor=self.mouse-y>=track.scroll && self.mouse-y<=track.scroll + track.thumb ? self.mouse-y - track.scroll : track.thumb / 2;
+      root.position= -root.limit * clamp((self.mouse-y - self.anchor)/track.travel,0,1);
+     }
+    }
+    moved=>{if self.pressed {root.position= -root.limit * clamp((self.mouse-y - self.anchor)/track.travel,0,1);}}
+    scroll-event(e)=>{root.position=clamp(root.position + e.delta-y,-root.limit,0px);return accept;}
+   }
+ }
+}
+export component Rail inherits Rectangle {
+ in property<color> tint:Theme.accent;
+ in property<color> track:Theme.low;
+ in property<color> grip:Theme.high;
+ in property<int> value;
+ in property<int> step:2;
+ in property<int> minimum:0;
+ in property<bool> live:false;
+ in property<bool> small:false;
+ in property<string> label:"Уровень";
+ callback set(int);
+ height:root.small ? 23px:32px;min-width:60px;
+ accessible-role:slider;accessible-label:label;accessible-value:value;
+ accessible-value-minimum:minimum;accessible-value-maximum:100;accessible-value-step:step;
+ private property<float> fraction:t.pressed ? clamp(t.mouse-x / max(1px,t.width),0,1) : clamp(root.value / 100,0,1);
+ private property<int> pointer-level:clamp(round(100 * root.fraction),root.minimum,100);
+ Rectangle{height:root.small ? 4px:6px;border-radius:3px;background:root.track;
+  Rectangle{x:0;width:parent.width * root.fraction;border-radius:3px;background:root.tint;}}
+ Rectangle{x:(parent.width - self.width) * root.fraction;width:root.small ? 14px:18px;height:self.width;border-radius:self.width/2;
+    background:root.grip;border-width:focus.has-focus || t.has-hover || t.pressed ? 3px:2px;border-color:root.tint;}
+ function change(delta:int){root.set(clamp(root.value + delta,root.minimum,100));}
+ focus:=FocusScope{key-pressed(e)=>{
+    if e.text==Key.LeftArrow || e.text==Key.DownArrow {root.change(-root.step);return accept;}
+    if e.text==Key.RightArrow || e.text==Key.UpArrow {root.change(root.step);return accept;}
+    if e.text==Key.Home {root.set(root.minimum);return accept;}
+    if e.text==Key.End {root.set(100);return accept;}
+    return reject;
+ }}
+ t:=TouchArea{mouse-cursor:pointer;
+    pointer-event(event)=>{
+      if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {focus.focus();}
+      if event.kind==PointerEventKind.up && event.button==PointerEventButton.left {
+        root.set(clamp(round(100 * self.mouse-x / max(1px,self.width)),root.minimum,100));
+      }
+    }
+    moved=>{if root.live && self.pressed && root.value!=root.pointer-level {root.set(root.pointer-level);}}
+    scroll-event(e)=>{if e.delta-y==0px {return reject;}root.change(e.delta-y>0px ? root.step : -root.step);return accept;}
+ }
+}
+export component Drop inherits Rectangle {
+ in property<[string]> options;
+ in property<int> current;
+ in property<string> label;
+ in property<bool> up;
+ in property<length> menu-width:root.width;
+ in property<bool> align-right;
+ in property<bool> enabled:true;
+ callback pick(int);
+ height:34px;min-width:80px;
+ background:Theme.high.with-alpha(0.82);border-radius:12px;
+ border-width:1px;border-color:area.has-hover || focus.has-focus ? Theme.accent : Theme.sub.with-alpha(0.32);
+ accessible-role:button;accessible-label:root.label+" · "+display.text;
+ accessible-action-default=>{if root.enabled {choices.show();}}
+ opacity:root.enabled ? 1:0.6;
+ display:=Txt{x:11px;width:root.width - 39px;text:root.current>=0 && root.current<root.options.length ? root.options[root.current] : root.label;font-size:13px;font-weight:600;}
+ Image{x:root.width - 23px;y:13px;width:12px;height:8px;source:@image-url("../assets/drop.svg");colorize:Theme.sub;}
+ focus:=FocusScope{key-pressed(e)=>{
+    if root.enabled && (e.text==Key.Return||e.text==" "){choices.show();return accept;}
+    if root.enabled && e.text==Key.UpArrow {root.pick(max(0,root.current - 1));return accept;}
+    if root.enabled && e.text==Key.DownArrow {root.pick(min(root.options.length - 1,root.current + 1));return accept;}
+    return reject;
+ }}
+ area:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{choices.show();}}
+ choices:=PopupWindow{
+   x:root.align-right ? root.width - self.width : 0px;y:root.up ? -self.height - 4px : root.height + 4px;
+   width:root.menu-width;height:min(7,root.options.length)*34px + 12px;
+   Rectangle{background:Theme.base;border-radius:13px;border-width:1px;border-color:Theme.sub.with-alpha(0.48);
+     scroll:=ScrollPane{x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;viewport-height:root.options.length*34px;
+      for option[i] in root.options:Rectangle{
+        y:34px*i;height:33px;width:scroll.visible-width;border-radius:8px;
+        background:pick-area.has-hover ? Theme.high : i==root.current ? Theme.low.with-alpha(0.62):transparent;
+        Txt{x:10px;width:parent.width - 18px;font-size:13px;text:option;color:i==root.current ? Theme.accent:Theme.ink;}
+        pick-area:=TouchArea{mouse-cursor:pointer;clicked=>{root.pick(i);choices.close();}}
+      }
+     }
+   }
+ }
+}
+export component NumberField inherits Rectangle{
+ in property<int> value;
+ in property<string> suffix;
+ in property<bool> enabled:true;
+ callback set(int);
+ height:34px;min-width:82px;
+ background:Theme.low.with-alpha(0.7);border-radius:10px;
+ border-width:1px;border-color:input.has-focus ? Theme.accent : Theme.sub.with-alpha(0.22);
+ opacity:root.enabled ? 1 : 0.53;
+ changed value=>{if !input.has-focus {input.text=""+root.value / 10;}}
+ Text{x:parent.width - 33px;width:31px;color:Theme.sub;vertical-alignment:center;text:root.suffix;font-size:12px;}
+ input:=TextInput{x:7px;width:parent.width - 43px;vertical-alignment:center;single-line:true;enabled:root.enabled;
+   accessible-label:root.suffix;
+   color:Theme.ink;text:""+root.value / 10;font-size:13px;horizontal-alignment:right;
+   accepted=>{root.commit();}
+   changed has-focus=>{if self.has-focus {self.select-all();}else{root.commit();}}
+ }
+ function commit(){
+    if input.text.is-float() && round(input.text.to-float()*10)!=root.value {root.set(round(input.text.to-float()*10));}
+    input.text=""+root.value/10;
+ }
+}
+export component Glyph inherits Image {
+ in property<string> code;
+ width:18px;height:self.width;colorize:Theme.accent;
+  source:root.code=="grid" ? @image-url("../assets/grid.svg") :
+  root.code=="settings" ? @image-url("../assets/settings.svg") :
+  root.code=="exit" ? @image-url("../assets/exit.svg") :
+  root.code=="open" ? @image-url("../assets/open.svg") :
+  root.code=="cross" ? @image-url("../assets/cross.svg") :
+  root.code=="download" ? @image-url("../assets/download.svg") :
+  root.code=="done" ? @image-url("../assets/done.svg") :
+  root.code=="audio" ? @image-url("../assets/audio.svg") : root.code=="battery" ? @image-url("../assets/battery.svg") : root.code=="brightness" ? @image-url("../assets/monitor.svg") : root.code=="preview" ? @image-url("../assets/preview.svg") : root.code=="layout" ? @image-url("../assets/layout.svg") : root.code=="capture" ? @image-url("../assets/capture.svg") : root.code=="convert" ? @image-url("../assets/convert.svg") :   root.code=="camera" ? @image-url("../assets/camera.svg") :
+  root.code=="studio" ? @image-url("../assets/studio.svg") :
+  root.code=="clicker" ? @image-url("../assets/clicker.svg") :
+  root.code=="desktop" ? @image-url("../assets/desktop.svg") :
+  root.code=="cat" ? @image-url("../assets/cat.svg") :
+  root.code=="pets" ? @image-url("../assets/pets.svg") :
+  root.code=="timer" ? @image-url("../assets/timer.svg") :
+  root.code=="history" ? @image-url("../assets/history.svg") :
+  root.code=="tasks" ? @image-url("../assets/tasks.svg") :
+  root.code=="cooling" ? @image-url("../assets/cooling.svg") :
+  root.code=="home" ? @image-url("../assets/home.svg") :
+  root.code=="wall" ? @image-url("../assets/wall.svg") :
+  root.code=="voice" ? @image-url("../assets/voice.svg") :
+  root.code=="trace" ? @image-url("../assets/trace.svg") : @image-url("../assets/logo.svg");
+}
+export component Icon inherits Soft {
+ in property<string> code;
+ width:34px;height:34px;border-radius:13px;
+ Glyph{code:root.code;width:20px;}
+}

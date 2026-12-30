@@ -330,10 +330,19 @@ sealed partial class BackgroundMotion
 
     // Capture thread only. Output planes are borrowed until the next call.
     // Always use a new wrapper so texture/row caches notice a new exposure.
-    internal PersonMask Follow(Bitmap frame,PersonMask source,PersonMask recent=null,bool unmix=false)
+    internal PersonMask Follow(Bitmap frame,PersonMask source,PersonMask recent=null,bool unmix=false,
+        int separation=50,int edgeStability=50)
     {
         if(source==null || source.Reference==null){ForgetMask();return source;}
         if(!Matches(source.Reference,frame)){ForgetMask();return null;}
+        // Stable background votes can accumulate while the portrait model
+        // is warming up. Require agreement with the current exposure.
+        var compact=(!unmix || recent!=source) && recent!=null && Matches(recent.Reference,frame) &&
+            unchecked((uint)(Environment.TickCount-recent.Reference.Tick))<=350?recent:null;
+        // Edge refinement still requires near-synchronous observations.
+        var guide=compact!=null && recent!=source &&
+            unchecked((uint)(recent.Reference.Tick-source.Reference.Tick+75))<=225 &&
+            unchecked((uint)(Environment.TickCount-recent.Reference.Tick))<=150 ? recent:null;
         if(recent==null || !Matches(recent.Reference,frame) ||
            unchecked(recent.Reference.Tick-source.Reference.Tick)<48 ||
            unchecked(Environment.TickCount-recent.Reference.Tick)>150)recent=null;
@@ -345,7 +354,7 @@ sealed partial class BackgroundMotion
             {
                 ForgetMask();
                 if(recent==null || !Compare(recent))return null;
-                source=recent;recent=null;
+                source=recent;recent=guide=null;
             }
             // Ignore movement wholly outside the person (TV, curtains).
             bool still=!unmix && subjectChanges<3 && recent==null;
@@ -361,7 +370,9 @@ sealed partial class BackgroundMotion
                 if(warped)Warp(source,!unmix);
                 if(!warped || hasLocal)Align(bits,source,recent,warped);
             }
-            FilterMatte(source,unmix);
+            if(!unmix || compact!=null)ReadStable(bits);
+            FilterMatte(source,unmix,guide,compact,Math.Max(0,Math.Min(100,separation)),
+                Math.Max(0,Math.Min(100,edgeStability)));
             // Defocus uses the same scene. Unmixing the camera RGB there
             // paints the guessed shirt or wall colour onto real hair.
             if(unmix)Unmix(bits,source.Side);

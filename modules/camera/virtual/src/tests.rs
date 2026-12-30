@@ -80,8 +80,9 @@ unsafe fn exercise(format: u32) -> Result<()> {
     // The platform can query this flag before supplying activation data.
     assert_eq!(
         activation.GetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES)?,
-        1
+        0
     );
+    assert_eq!(activation.GetGUID(&MFT_TRANSFORM_CLSID_Attribute)?, CLASS);
     // No physical device is registered with the synthetic source. Both
     // an absent collection and an empty collection must be usable.
     let key = MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES;
@@ -286,12 +287,45 @@ unsafe fn exercise(format: u32) -> Result<()> {
     Ok(())
 }
 
+unsafe fn integer_transport() -> Result<()> {
+    let attrs = attributes(9)?;
+    attrs.SetUINT32(&PROCESS, 123)?;
+    attrs.SetUINT32(&SESSION, 3)?;
+    attrs.SetUINT32(&FORMAT, 4)?;
+    let expected = GUID::from_u128(0x00112233_4455_6677_8899_aabbccddeeff);
+    for (i, key) in WORDS.iter().enumerate() {
+        assert!(!wire::Session::from(&attrs).valid());
+        attrs.SetUINT32(key, (expected.to_u128() >> (96 - 32 * i)) as u32)?;
+    }
+    let session = wire::Session::from(&attrs);
+    assert!(session.accepts(123, 3));
+    assert_eq!(session.id, expected);
+    assert_eq!(session.dimensions(), (2560, 1440));
+    assert!(!session.accepts(123, 4));
+    let source = source::create(&attrs)?;
+    let public = source.GetSourceAttributes()?;
+    for key in WORDS {
+        assert_eq!(
+            public.GetItemType(&key).unwrap_err().code(),
+            MF_E_ATTRIBUTENOTFOUND
+        );
+    }
+    source.Shutdown()?;
+    attrs.SetGUID(&PIPE, &expected)?;
+    assert!(!wire::Session::from(&attrs).valid());
+    attrs.DeleteItem(&PIPE)?;
+    attrs.SetGUID(&WORDS[2], &expected)?;
+    assert!(!wire::Session::from(&attrs).valid());
+    Ok(())
+}
+
 #[test]
 fn source_session_no_registration() {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
-        let result = [4, 2, 6, 5].into_iter().try_for_each(|id| exercise(id));
+        let result = integer_transport()
+            .and_then(|_| [4, 2, 6, 5].into_iter().try_for_each(|id| exercise(id)));
         MFShutdown().unwrap();
         CoUninitialize();
         result.unwrap();

@@ -254,7 +254,8 @@ partial class Tool
         if(!Selected(id))return "Выкл";
         if(Missing(id)>0)return "Нужны файлы";
         if(CameraAssets.Has(id,Effect.VideoMatte|Effect.Hair) && mode.SelectedIndex==0)return "Нужен фон";
-        if(id==Effect.Depth && mode.SelectedIndex!=0)return "Фон выбран";
+        if(id==Effect.Depth && mode.SelectedIndex!=0 && mode.SelectedIndex!=(int)Backdrop.Blur)return "Фон выбран";
+        if(id==Effect.Depth && depthAmount.Value==0)return "Глубина 0%";
         if((CameraAssets.Has(id,CameraAssets.Compact|Effect.MultiFrame) && strength.Value==0) ||
             (id==Effect.Lens && barrel.Value==0))return "Сила 0";
         if(session==null)return "Выбрано";
@@ -290,6 +291,7 @@ partial class Tool
             "Приоритет кадров временно снижает нагрузку для плавности видео.";
         MediaStyle.Status(qualityNote,note);
         barrel.Visible=Selected(Effect.Lens);
+        RefreshDepthControl();
         var sample=report.Current;
         string actual=session==null || sample==null?"":sample.Width+" × "+sample.Height+"   ·   "+sample.Ms.ToString("0.#")+" мс";
         MediaStyle.Status(qualitySize,actual==""?(ResolutionHeight==0?"Исходное разрешение":

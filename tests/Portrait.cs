@@ -134,6 +134,16 @@ static class PortraitTests
     }
     static void Rendering()
     {
+        var envelope=new PortraitEngine.DepthEnvelope();
+        Check(envelope.Strength(450,200,80)==80,"fresh depth follows slider");
+        Check(envelope.Strength(600,200,80)==40,"gradual fade as map gets old");
+        Check(envelope.Strength(680,200,80)==0,"never extend map after 480 ms");
+        Check(envelope.Strength(710,704,80)==20 && envelope.Strength(710,704,80)==20,
+            "recovery depends on time, not repaint count");
+        Check(envelope.Strength(800,798,80)==80,"full depth after sustained fresh maps");
+        Check(envelope.Strength(805,798,0)==0,"off always immediate");
+        envelope.Reset();
+        Check(envelope.Strength(0,0,100)==100,"no previous session's temporal state");
         Check(PortraitEffects.Sample(0x0000ff00,0x000000ff,0,0,127,99)==0,"transparent means zero RGB");
         uint alpha=PortraitEffects.Sample(0xffff0000,0x0000ff00,0xffff0000,0x000000ff,128,64);
         Check(alpha==0x80ff0000,"transparent pixels do not tint edges");
@@ -146,7 +156,18 @@ static class PortraitTests
             var map=new byte[256*256];
             for(int y=0;y<256;y++)for(int x=0;x<132;x++)map[y*256+x]=255;
             frame.SetPixel(20,25,Color.FromArgb(0,255,255,0));
+            effects.Apply(ref frame,PortraitFocus.Full,map,0,0);
+            Check(frame.GetPixel(23,50).R==0,"standalone depth at zero preserves the input");
+            Bitmap halfway=(Bitmap)frame.Clone();
+            int middle;
+            try
+            {
+                effects.Apply(ref halfway,PortraitFocus.Full,map,0,50);
+                middle=halfway.GetPixel(23,50).R;
+            }
+            finally{halfway.Dispose();}
             effects.Apply(ref frame,PortraitFocus.Full,map,0);
+            Check(middle>0 && middle<frame.GetPixel(23,50).R,"standalone depth responds to the same slider");
             Check(frame.GetPixel(23,50).R>35 && frame.GetPixel(23,50).R<220,"distant texture is blurred");
             Check(frame.GetPixel(136,50).ToArgb()==Color.Blue.ToArgb(),"foreground untouched");
             Check(frame.GetPixel(20,25).ToArgb()==0,"depth preserves alpha and clears RGB");

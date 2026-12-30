@@ -239,10 +239,11 @@ fn profile_key(id: &str) -> bool {
 }
 fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
     Some(match key {
-        "dark" | "auto" | "sync" | "battery.widget" | "top-tabs" | "smooth-full" => 0..=1,
+        "dark" | "auto" | "sync" | "battery.widget" | "top-tabs" | "smooth-full" | "mint"
+        | "mint-tabs" | "overview" => 0..=1,
         "limit" => 5..=100,
         "step" => 1..=20,
-        "columns" => 3..=4,
+        "columns" | "mint-columns" => 2..=4,
         "battery.scale" => 75..=200,
         "brightness.panel.scale" => 75..=175,
         "brightness.panel.x" | "brightness.panel.y" => -100000..=100000,
@@ -857,6 +858,16 @@ fn apply(root: &Path, db: &mut Connection, s: &Snapshot) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_styles_keep_separate_layout_preferences() {
+        for name in ["mint", "dark", "overview", "mint-tabs", "top-tabs"] {
+            assert_eq!(super::setting(name), Some(0..=1));
+        }
+        for name in ["columns", "mint-columns"] {
+            assert_eq!(super::setting(name), Some(2..=4));
+        }
+    }
+
     use super::*;
     struct Example(PathBuf);
     impl Drop for Example {

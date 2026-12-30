@@ -10,7 +10,9 @@ use windows::Win32::{
     },
     System::{
         Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId},
-        Threading::{CreateEventW, ResetEvent, WaitForSingleObject},
+        Threading::{
+            CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        },
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
 };
@@ -23,10 +25,28 @@ pub(crate) struct Session {
     pub format: u32,
 }
 impl Session {
+    fn nonce(store: &IMFAttributes) -> GUID {
+        unsafe {
+            if !WORDS.iter().any(|key| store.GetItemType(key).is_ok()) {
+                return store.GetGUID(&PIPE).unwrap_or_default();
+            }
+            if store.GetItemType(&PIPE).is_ok() {
+                return GUID::zeroed();
+            }
+            let mut value = 0u128;
+            for key in WORDS {
+                let Ok(word) = store.GetUINT32(&key) else {
+                    return GUID::zeroed();
+                };
+                value = (value << 32) | u128::from(word);
+            }
+            GUID::from_u128(value)
+        }
+    }
     pub fn from(store: &IMFAttributes) -> Self {
         unsafe {
             Self {
-                id: store.GetGUID(&PIPE).unwrap_or_default(),
+                id: Self::nonce(store),
                 process: store.GetUINT32(&PROCESS).unwrap_or_default(),
                 user_session: store.GetUINT32(&SESSION).unwrap_or_default(),
                 format: store
@@ -66,6 +86,24 @@ impl Session {
     }
     pub fn valid(self) -> bool {
         self.id != GUID::zeroed() && self.process != 0 && self.user_session != 0
+    }
+    // Optional one-bit progress marks during IMFVirtualCamera::Start only.
+    // No registry/files, no data, no blocking. The publisher has already
+    // closed these events when a local in-process diagnostic is performed.
+    pub fn mark(self, phase: u8) {
+        if !self.valid() {
+            return;
+        }
+        let name = HSTRING::from(format!(
+            r"Global\sTools.Camera.{:032x}.m{phase}",
+            self.id.to_u128()
+        ));
+        unsafe {
+            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
+                let handle = Handle(event);
+                let _ = SetEvent(handle.0);
+            }
+        }
     }
     pub fn accepts(self, pid: u32, sid: u32) -> bool {
         self.valid() && self.process == pid && self.user_session == sid

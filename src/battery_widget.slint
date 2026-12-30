@@ -9,6 +9,7 @@ export component ChargeWindow inherits Window {
     title: "sTools · Заряд";
     no-frame:true; always-on-top:true; default-font-family:"sTools Sans";
     in property<bool> night;
+    in property<bool> mint;
     in property<float> factor:1;
     in property<[Meter]> meters;
     in property<int> last-start;
@@ -16,14 +17,16 @@ export component ChargeWindow inherits Window {
     preferred-width:(max(1,root.meters.length) * 67px + (root.last-start>0 ? 19px : 0px)) * factor;
     preferred-height:26px * factor;
     private property<length> u:root.height / 26;
-    private property<color> ink:night ? #f3f5f6 : #232428;
-    private property<color> outline:night ? #b7bec3 : #696a70;
-    background:night ? #1b1d21 : #f1efed;
+    private property<color> ink:mint ? (night ? #f3f4f6 : #202328) : night ? #f3f5f6 : #232428;
+    private property<color> outline:mint ? (night ? #b2b7c0 : #60656e) : night ? #b7bec3 : #696a70;
+    private property<color> accent:mint ? (night ? #83dcca : #006b60) : night ? #40dbb1 : #0e9a80;
+    private property<color> warning:mint ? (night ? #ffad95 : #b73b1c) : #f15a31;
+    background:mint ? (night ? #202226 : #ffffff) : night ? #1b1d21 : #f1efed;
     callback drag(int);
     callback edit(string);
     callback cycle(int);
     Rectangle {
-        border-width:1px;
+        border-width:root.mint ? 0px : 1px;
         border-color:root.outline.with-alpha(0.23);
         border-radius:root.u * 9;
         if root.meters.length==0:Text {
@@ -37,19 +40,19 @@ export component ChargeWindow inherits Window {
             accessible-role:text;
             accessible-label:m.title + " · " + (m.level == -2 ? "Заряжается" : m.level < 0 ? "Нет данных" : m.level + "%");
             if i>0:Rectangle{x:0;width:1px;height:root.u * 14;background:root.outline.with-alpha(0.3);}
-            if m.icon>0:Symbol{x:6 * root.u;width:16 * root.u;height:self.width;index:m.icon;colorize:m.level>=0 && m.level<=20 ? #f15a31 : root.ink;}
+            if m.icon>0:Symbol{x:6 * root.u;width:16 * root.u;height:self.width;index:m.icon;colorize:m.level>=0 && m.level<=20 ? root.warning : root.mint && m.level>=0 ? root.accent : root.ink;}
             if m.icon==0:Rectangle {
                 x:5 * root.u;width:17 * root.u;height:10 * root.u;
                 border-radius:2.5 * root.u;border-width:max(1px,root.u);border-color:root.outline;
                 if m.level>0:Rectangle {
                     x:2 * root.u;y:2 * root.u;width:max(root.u,13 * root.u * m.level / 100);height:6 * root.u;
-                    border-radius:root.u;background:m.level<=20 ? #f15a31 : root.night ? #40dbb1 : #0e9a80;
+                    border-radius:root.u;background:m.level<=20 ? root.warning : root.accent;
                 }
                 Rectangle{x:18 * root.u;width:1.5 * root.u;height:4 * root.u;border-radius:root.u;background:root.outline;}
             }
             Text {
                 x:25 * root.u;width:parent.width - self.x - 3 * root.u;
-                color:m.level == -1 ? root.outline : root.ink;
+                color:m.level == -1 ? root.outline : root.mint && m.level>=0 && m.level<=20 ? root.warning : root.ink;
                 text:m.level == -2 ? "Заряд" : m.level < 0 ? "—" : m.level+"%";
                 font-size:(m.level == -2 ? 10 : 12) * root.u;font-weight:600;
                 horizontal-alignment:center;vertical-alignment:center;
@@ -80,7 +83,7 @@ export component ChargeWindow inherits Window {
             Rectangle{x:0;width:1px;height:root.u * 14;background:root.outline.with-alpha(0.3);}
             Text {
                 text:"›";font-size:17 * root.u;
-                color:next.has-hover ? #ed6937 : root.ink;
+                color:next.has-hover ? (root.mint ? root.accent : #ed6937) : root.ink;
                 horizontal-alignment:center;vertical-alignment:center;
             }
             next:=TouchArea {
@@ -99,14 +102,20 @@ component OptionButton inherits Rectangle {
     in property<string> label;
     in property<bool> selected;
     in property<bool> night;
+    in property<bool> mint;
     in property<int> symbol:-1;
     callback hit();
     height:32px;border-radius:12px;
-    background:selected ? #da4518 : (night ? #292d33 : #faf9f7);
+    private property<color> primary:night ? #83dcca : #222831;
+    background:mint ? (selected ? primary : area.pressed ? (night ? #343b43 : #e1e6eb)
+        : area.has-hover ? (night ? #2c3037 : #eef0f4) : night ? #202226 : #ffffff)
+        : selected ? #da4518 : (night ? #292d33 : #faf9f7);
     border-width:1px;
-    border-color:focus.has-focus || area.has-hover ? #ff794e : (night ? #41444a : #d1cfca);
+    border-color:mint ? (focus.has-focus ? (selected ? root.ink : primary) : transparent)
+        : focus.has-focus || area.has-hover ? #ff794e : (night ? #41444a : #d1cfca);
     accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
-    private property<color> ink:night || selected ? #f9f8f6 : #242426;
+    private property<color> ink:mint ? (selected ? (night ? #132c29 : #ffffff) : night ? #f3f4f6 : #202328)
+        : night || selected ? #f9f8f6 : #242426;
     if root.symbol<0:Text{text:root.label;vertical-alignment:center;horizontal-alignment:center;font-size:13px;font-weight:600;color:root.ink;}
     if root.symbol>=0:Symbol{width:18px;height:18px;index:root.symbol;colorize:root.ink;}
     focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
@@ -118,8 +127,10 @@ export component ChargeEditor inherits Window {
     width:306px;height:root.message=="" ? 181px:213px;
     no-frame:true;always-on-top:true;default-font-family:"sTools Sans";
     in property<bool> night;
-    background:night ? #1b1d21 : #e9e6e2;
-    private property<color> fg:night ? #f9f8f6 : #232429;
+    in property<bool> mint;
+    background:mint ? (night ? #151619 : #f5f6f8) : night ? #1b1d21 : #e9e6e2;
+    private property<color> fg:mint ? (night ? #f3f4f6 : #202328) : night ? #f9f8f6 : #232429;
+    private property<color> accent:mint ? (night ? #83dcca : #006b60) : #f2774d;
     in property<string> device;
     in-out property<string> alias;
     in-out property<bool> included;
@@ -132,22 +143,22 @@ export component ChargeEditor inherits Window {
         padding:14px;spacing:9px;
         Text {color:root.fg;text:root.device;overflow:elide;font-weight:600;font-size:15px;height:23px;}
         if !root.icons:Rectangle{
-            height:34px;background:root.night ? #111317 : #f6f5f4;border-radius:10px;
-            border-width:1px;border-color:name.has-focus ? #f2774d : transparent;
+            height:34px;background:root.mint ? (root.night ? #282b31 : #ffffff) : root.night ? #111317 : #f6f5f4;border-radius:10px;
+            border-width:1px;border-color:name.has-focus ? root.accent : transparent;
             if root.alias=="" && !name.has-focus:Text{x:10px;color:root.fg.with-alpha(0.65);text:"Исходное название";font-size:13px;vertical-alignment:center;}
             name:=TextInput{x:10px;width:parent.width - 20px;single-line:true;color:root.fg;text<=>root.alias;vertical-alignment:center;font-size:14px;
                 accepted=>{root.save();}}
         }
         if root.icons:HorizontalLayout{spacing:8px;
             for title[i] in ["Батарея","Мышь","Клавиатура","Наушники","Геймпад"]:OptionButton{
-                night:root.night;symbol:i;label:title;selected:root.symbol==i;hit=>{root.symbol=i;}
+                night:root.night;mint:root.mint;symbol:i;label:title;selected:root.symbol==i;hit=>{root.symbol=i;}
             }
         }
-        OptionButton{night:root.night;label:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";hit=>{root.included=!root.included;}}
-        if root.message!="":Text{color:root.night ? #ff794e : #bb3a11;text:root.message;wrap:word-wrap;font-size:12px;height:24px;}
+        OptionButton{night:root.night;mint:root.mint;label:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";hit=>{root.included=!root.included;}}
+        if root.message!="":Text{color:root.mint ? (root.night ? #ffad95 : #b73b1c) : root.night ? #ff794e : #bb3a11;text:root.message;wrap:word-wrap;font-size:12px;height:24px;}
         HorizontalLayout{spacing:10px;
-            OptionButton{night:root.night;label:"Отмена";hit=>{root.cancel();}}
-            OptionButton{night:root.night;label:"Сохранить";selected:true;hit=>{root.save();}}
+            OptionButton{night:root.night;mint:root.mint;label:"Отмена";hit=>{root.cancel();}}
+            OptionButton{night:root.night;mint:root.mint;label:"Сохранить";selected:true;hit=>{root.save();}}
         }
     }
 }

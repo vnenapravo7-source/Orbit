@@ -13,9 +13,10 @@ sealed class PortraitImage
     Size matteSize;
     internal BackgroundMotion.Reference Reference;
 
-    unsafe void Copy(BitmapData bits,int width,int height,ref int[] plane)
+    unsafe void Copy(BitmapData bits,int width,int height,ref int[] plane,bool smooth=false)
     {
         int w=bits.Width,h=bits.Height;
+        int taps=smooth?BackgroundGuide.Footprint(w,h,width,height):1;
         if(plane==null || plane.Length<width*height)plane=new int[width*height];
         if(columns==null || columns.Length<width)columns=new int[width];
         for(int x=0;x<width;x++)columns[x]=(2*x+1)*w/(2*width);
@@ -25,6 +26,17 @@ sealed class PortraitImage
             int* line=(int*)((byte*)bits.Scan0+row*bits.Stride);
             for(int x=0;x<width;x++)
             {
+                if(taps>1)
+                {
+                    int center=line[columns[x]];
+                    int mean=BackgroundGuide.Average((uint*)(line+columns[x]),bits.Stride/4,taps);
+                    if(((uint)center>>24)==0)center=0;
+                    // Preserve fine strands in the higher-resolution networks:
+                    // 3/4 centre sample and 1/4 local mean, without lane carry.
+                    int half=(mean&center)+(((mean^center)&0xfefefe)>>1);
+                    plane[dst++]=(half&center)+(((half^center)&0xfefefe)>>1);
+                    continue;
+                }
                 int p=line[columns[x]];
                 // A PNG may contain hidden RGB under fully transparent pixels.
                 plane[dst++]=((uint)p>>24)==0?0:p;
@@ -53,7 +65,7 @@ sealed class PortraitImage
             {
                 if(Reference==null)Reference=new BackgroundMotion.Reference(bits);
                 else Reference.Refresh(bits);
-                Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels);
+                Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels,true);
             }
             else {mattePixels=null;Reference=null;}
             if(depth)Copy(bits,256,256,ref depthPixels);

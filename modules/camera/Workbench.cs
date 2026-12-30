@@ -27,14 +27,20 @@ sealed class CameraGroup : Panel
         AccessibleName=text;
         AccessibleDescription=summary;
         caption.FlatAppearance.BorderSize=0;
-        caption.FlatAppearance.MouseOverBackColor=MediaStyle.Field;
+        if(MintTheme.Enabled)
+        {
+            BackColor=MintTheme.Card;
+            Body.BackColor=MintTheme.Well;
+        }
+        caption.FlatAppearance.MouseOverBackColor=MintTheme.Enabled?MintTheme.Hover:MediaStyle.Field;
         caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
         caption.Paint+=delegate(object sender,PaintEventArgs e){
             var g=e.Graphics;
             using(var pen=new Pen(MediaStyle.Edge))g.DrawLine(pen,4,0,caption.Width-10,0);
             int height=caption.Height,left=Math.Max(4,height/10);
             int w=caption.Width-height*2/3-left;
-            Color title=SystemInformation.HighContrast?SystemColors.ControlText:MediaStyle.Text;
+            Color title=SystemInformation.HighContrast?SystemColors.ControlText:
+                MintTheme.Enabled && expanded?MediaStyle.Accent:MediaStyle.Text;
             Color hint=SystemInformation.HighContrast?SystemColors.ControlText:MediaStyle.Sub;
             MediaStyle.Draw(g,text,caption.Font,new Rectangle(left,expanded?0:height/14,w,expanded?height:height/2),title);
             if(!expanded)
@@ -153,8 +159,8 @@ partial class Tool
             };
         }
         var buttons=MediaStyle.Row();
-        buttons.Controls.AddRange(new Control[]{targetMode,qualityMode,navigate,
-            Button("Все эффекты",169,OpenTable)});
+        if(!MintTheme.Enabled)buttons.Controls.AddRange(new Control[]{targetMode,qualityMode});
+        buttons.Controls.AddRange(new Control[]{navigate,Button("Все эффекты",169,OpenTable)});
         navigate.Set(new[]{"К разделу"}.Concat(navigation.Select(i=>headings[i])),0);
         navigate.SelectedIndexChanged+=delegate{
             if(jumping || navigate.SelectedIndex<1)return;

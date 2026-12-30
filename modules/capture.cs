@@ -36,15 +36,27 @@ partial class Tool : Orbit
             if(!choosing && !busy && !saving && folderSignal.WaitOne(0)) ChooseFolder(this);
         });
         Hotkey(Keys.S, RegionShot);
-        Hotkey(Keys.F, delegate { Take(SystemInformation.VirtualScreen); });
-        Hotkey(Keys.M, delegate { Take(Screen.FromPoint(Cursor.Position).Bounds); });
-        Hotkey(Keys.W, delegate {
+        Hotkey(Keys.F,()=>CatalogAction('F',0));
+        Hotkey(Keys.M,()=>CatalogAction('M',0));
+        Hotkey(Keys.W,()=>CatalogAction('W',0));
+    }
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+    protected override void CatalogAction(char code,int hostPid)
+    {
+        if(code=='S')RegionShot();
+        else if(code=='F')Take(SystemInformation.VirtualScreen);
+        else if(code=='M')Take(Screen.FromPoint(Cursor.Position).Bounds);
+        else if(code=='W')
+        {
             RECT r;
-            var target = GetForegroundWindow();
-            if (DwmGetWindowAttribute(target, 9, out r, Marshal.SizeOf(typeof(RECT))) == 0 ||
-                GetWindowRect(target, out r))
-                Take(Rectangle.Intersect(SystemInformation.VirtualScreen, Rectangle.FromLTRB(r.l, r.t, r.r, r.b)));
-        });
+            var target=GetForegroundWindow();
+            int pid;
+            if(target==IntPtr.Zero || hostPid!=0 &&
+               (GetWindowThreadProcessId(target,out pid)==0 || pid==hostPid))return;
+            if(DwmGetWindowAttribute(target,9,out r,Marshal.SizeOf(typeof(RECT)))==0 ||
+                GetWindowRect(target,out r))
+                Take(Rectangle.Intersect(SystemInformation.VirtualScreen,Rectangle.FromLTRB(r.l,r.t,r.r,r.b)));
+        }
     }
     protected override void Open()
     {

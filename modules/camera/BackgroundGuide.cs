@@ -1,11 +1,51 @@
 using System;
 using System.Runtime.CompilerServices;
 
-// Restore edge detail in the 192 px PPHumanSeg result using colours from
-// the SAME input frame. All work happens on the ML worker, never on the
-// capture thread or for frames that reuse the same result.
+// Shared source sampling and colour-guided refinement of PPHumanSeg.
 static class BackgroundGuide
 {
+    // A single nearest pixel aliases a 4K or 1440p texture directly into
+    // both person networks. Average a bounded footprint before decimation.
+    // Two 16-bit lanes hold R/B, another holds green, with room for 16 taps.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Lanes(uint c)
+    {
+        if((c>>24)==0)return 0;
+        return (c&0xff00ffu)|((ulong)(c&0xff00u)<<24);
+    }
+    // Two adjacent little-endian BGRA pixels per load. The ordinary
+    // opaque-camera path sums four pixels without branching on each alpha.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static unsafe ulong Four(uint* left,uint* right)
+    {
+        const ulong alpha=0xff000000ff000000UL;
+        ulong a=*(ulong*)left,b=*(ulong*)right;
+        if((a&b&alpha)!=alpha)
+            return Lanes(left[0])+Lanes(left[1])+Lanes(right[0])+Lanes(right[1]);
+        const ulong rb=0x00ff00ff00ff00ffUL,g=0x0000ff000000ff00UL;
+        ulong pairs=(a&rb)+(b&rb),green=(a&g)+(b&g);
+        return (uint)pairs+(pairs>>32) | (((uint)green+(green>>32))<<24);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static unsafe int Average(uint* center,int stride,int taps)
+    {
+        ulong sum;
+        if(taps==4)
+        {
+            uint* p=center-2;
+            sum=Four(p-2*stride,p-2*stride+2)+Four(p-stride,p-stride+2)+
+                Four(p,p+2)+Four(p+stride,p+stride+2);
+            sum=(sum+0x800080008UL)>>4;
+        }
+        else sum=(Four(center-1-stride,center-1)+0x200020002UL)>>2;
+        return (int)((sum&0xff00ffUL)|((sum>>24)&0xff00UL));
+    }
+    internal static int Footprint(int w,int h,int targetW,int targetH)
+    {
+        int ratio=Math.Min(w/targetW,h/targetH);
+        return ratio>=4?4:ratio>=2?2:1;
+    }
+
     const int N=192,Side=N*2;
     static readonly byte[] weights=BuildWeights();
     static byte[] BuildWeights()

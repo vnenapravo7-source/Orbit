@@ -35,9 +35,9 @@ partial class Tool
     static void CheckLiveBackground()
     {
         Action<bool,string> check=WorkbenchTests.Check;
-        var blur=new CameraOptions{Background=Backdrop.Blur,Blur=48,BlurMix=75};
+        var blur=new CameraOptions{Background=Backdrop.Blur,Blur=48,Diffusion=75};
         var raw=new CameraOptions();
-        var zero=new CameraOptions{Background=Backdrop.Blur,BlurMix=0};
+        var zero=new CameraOptions{Background=Backdrop.Blur,Diffusion=0};
         var picture=new CameraOptions{Background=Backdrop.Picture,Image="local.png"};
         var remove=new CameraOptions{Background=Backdrop.Remove};
         var hidden=new CameraOptions{Background=Backdrop.Blur,Hidden=true};
@@ -45,16 +45,16 @@ partial class Tool
             blur.RequiresCut(hidden),"flush on first frame, privacy or missing file");
         check(!blur.RequiresCut(picture) && !picture.RequiresCut(remove) &&
             !remove.RequiresCut(blur),"retain filtered video on backdrop changes");
-        check(remove.RequiresCut(zero) && picture.RequiresCut(zero),"zero intensity is not a cutout");
+        check(!remove.RequiresCut(zero) && !picture.RequiresCut(zero),"zero diffusion still uses the masked blur");
         foreach(var feature in new[]{Effect.Hair,Effect.VideoMatte,Effect.Depth,Effect.Framing})
         {
-            var next=new CameraOptions{Background=Backdrop.Blur,Features=feature,Blur=50,BlurMix=30};
+            var next=new CameraOptions{Background=Backdrop.Blur,Features=feature,Blur=50,Diffusion=30};
             check(!next.RequiresCut(blur) && !blur.RequiresCut(next),"hot switch "+feature);
             check(blur.CanFinish(next),"slider input does not starve the pipeline");
             next.Revision++;
             check(!blur.CanFinish(next),"reject stale version");
         }
-        check(!raw.CanFinish(blur) && !blur.CanFinish(picture) && !zero.CanFinish(blur) &&
+        check(!raw.CanFinish(blur) && !blur.CanFinish(picture) && zero.CanFinish(blur) &&
             !blur.CanFinish(hidden),"discard outdated unfiltered or wrong backdrop");
         check(!blur.CanFinish(new CameraOptions{Background=Backdrop.Blur,Zoom=125}) &&
             !blur.CanFinish(new CameraOptions{Background=Backdrop.Blur,CompareSplit=true}) &&
@@ -68,22 +68,49 @@ partial class Tool
         using(var ui=new Tool(root))
         {
             check(ui.QuickAction("info")==0 && !ui.Visible && ui.session==null,"info is passive");
-            foreach(string command in new[]{"","frame=2","blur=4","blur=-1","blur=101","preview=yes","blur=5x"})
+            foreach(string command in new[]{"","frame=2","blur=4","blur=-1","blur=101","preview=yes","blur=5x",
+                "power=ON","blur=off","blur=ON","power=","power=+1","power=01","power=-1","power=101","power=Off","power=4\0","power=off\npreview=1"})
                 check(ui.QuickAction(command)==5,"reject command "+command);
-            check(ui.QuickAction("frame=1")==3 && ui.QuickAction("blur=48")==2 &&
+            check(ui.QuickAction("frame=1")==3 && ui.QuickAction("blur=48")==2 && ui.QuickAction("blur=on")==2 &&
                 !ui.Selected(Effect.Framing) && ui.mode.SelectedIndex==0 &&
                 ui.fetching.Count==0 && ui.download==null,"missing models never trigger downloads");
+            check(ui.QuickAction("power=3")==0 && ui.boostBlur.Checked && ui.BlurPower==3 &&
+                ui.mode.SelectedIndex==0 && ui.session==null && !ui.Visible && ui.fetching.Count==0,
+                "passive diffusion does not start camera or change backdrop");
+            check(ui.QuickAction("power=off")==0 && !ui.boostBlur.Checked && ui.diffusion.Value==3 &&
+                ui.BlurPower==0,"disable preserves previous slider value");
+            check(ui.QuickAction("power=on")==0 && ui.BlurPower==3 && ui.mode.SelectedIndex==0 &&
+                ui.session==null && ui.QuickAction("power=off")==0,"restore diffusion without startup");
             ui.readyModels.Add(PortraitEngine.FaceModel.FileName);
             ui.personInstalled=true;
             check(ui.QuickAction("frame=1")==0 && ui.QuickAction("blur=5")==0 &&
                 ui.QuickAction("blur=100")==0,"available quick controls");
-            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 100 0\n","state header");
+            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 100 -1 0\n","state header");
+            for(int i=0;i<=100;i++)
+            {
+                check(ui.QuickAction("power="+i)==0 && ui.BlurPower==i && ui.boostBlur.Checked,
+                    "diffusion "+i);
+                check(ui.QuickAction("blur="+Math.Max(5,100-i))==0 && ui.BlurPower==i &&
+                    ui.mode.SelectedIndex==(int)Backdrop.Blur && ui.session==null,"independent radius");
+            }
+            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 5 100 0\n",
+                "explicit 100 differs from off");
             check(ui.QuickAction("frame=0")==0 && ui.QuickAction("blur=0")==0 &&
                 !ui.Selected(Effect.Framing) && ui.mode.SelectedIndex==0,"disable quick controls");
+            check(ui.QuickAction("blur=on")==0 && ui.mode.SelectedIndex==(int)Backdrop.Blur &&
+                ui.blur.Value==5 && ui.session==null,"restore radius without startup");
+            check(ui.QuickAction("power=0")==0 && ui.BlurPower==0,"explicit zero");
+            ui.quickReady=true;
+            check(ui.QuickAction("power=off")==0 && ui.quickReady && ui.BlurPower==0 &&
+                ui.QuickAction("power=on")==0 && ui.BlurPower==0,"preserve filtered preview on disable, restore zero");
             ui.mode.SelectedIndex=(int)Backdrop.Remove;
             check(ui.QuickAction("blur=0")==0 && ui.mode.SelectedIndex==(int)Backdrop.Remove,
                 "disabling blur preserves background removal");
+            check(ui.QuickAction("power=0")==0 && ui.mode.SelectedIndex==(int)Backdrop.Remove &&
+                ui.BlurPower==0,"zero diffusion keeps removal");
             ui.hidden=true;
+            check(ui.QuickAction("power=off")==4 && ui.hidden && ui.diffusion.Value==0 &&
+                ui.BlurPower==0 && !ui.quickPreview,"diffusion never lifts privacy");
             check(ui.QuickAction("preview=1")==4 && !ui.quickPreview && !ui.Visible,"privacy blocks preview");
             ui.hidden=false;
             ui.quickOwner=ui.quickPreview=true;
@@ -138,6 +165,11 @@ partial class Tool
             check(ui.items.All(x=>ui.items.Count(y=>y.Item.Flag==x.Item.Flag)==1) &&
                 ui.temporal.Parent==ui.pages[ProcessingSection].Body &&
                 ui.saturation.Parent==ui.pages[ColorSection].Body,"no duplicate effect controls");
+            var depth=ui.items.Single(x=>x.Item.Flag==Effect.Depth);
+            var background=ui.pages[BackgroundSection].Body;
+            check(background.Controls.OfType<MediaCheck>().Count(c=>c.Text.Contains("расстояни") ||
+                  c.Text.Contains("Глубина"))==1 && depth.Switch.Parent==background &&
+                  depth.Description.TabIndex<ui.depthAmount.TabIndex,"one MiDaS control before its slider");
             var mirrorText=TextRenderer.MeasureText(ui.mirror.Text,ui.mirror.Font,Size.Empty,
                 TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
             check(mirrorText.Width<=ui.mirror.Width-2*Math.Max(14,ui.mirror.Height/2)-12 &&
@@ -150,8 +182,9 @@ partial class Tool
             ui.SetEffect(Effect.Lens,true);
             ui.frameSpeed.Value=88;
             ui.temporal.Value=28;
-            check(ui.BlurIntensity==100,"old profiles keep full background defocus");
-            ui.blur.Value=81;ui.adjustBlurMix.Checked=true;ui.blurMix.Value=37;
+            check(ui.BlurPower==0,"old profiles keep full background defocus");
+            ui.blur.Value=81;ui.boostBlur.Checked=true;ui.diffusion.Value=37;
+            ui.separation.Value=80;ui.edgeStability.Value=17;ui.depthAmount.Value=64;
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1 && File.Exists(ui.ProfileFile),"save named view");
             ui.qualityMode.SelectedIndex=0;
@@ -159,8 +192,9 @@ partial class Tool
             ui.detail.Value=8;
             ui.frameSpeed.Value=14;ui.waitHorns.Value=32;
             ui.temporal.Value=8;
-            ui.adjustBlurMix.Checked=false;ui.blur.Value=25;ui.blurMix.Value=95;
-            check(ui.BlurIntensity==100,"disable mixing without changing radius");
+            ui.boostBlur.Checked=false;ui.blur.Value=25;ui.diffusion.Value=95;
+            ui.separation.Value=10;ui.edgeStability.Value=32;ui.depthAmount.Value=0;
+            check(ui.BlurPower==0,"disable diffusion without changing radius");
             ui.SetEffect(Effect.Lens,false);
             // Click the very same menu item that was just saved. Switching
             // through the placeholder first would mask a failed reapply.
@@ -179,7 +213,8 @@ partial class Tool
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.frameSpeed.Value==88 && ui.waitHorns.Value==32,"restore framing speed independently of gesture delays");
             check(ui.temporal.Value==28,"restore temporal strength");
-            check(ui.BlurIntensity==37 && ui.blur.Value==81,"preset restores radius and intensity independently");
+            check(ui.separation.Value==80 && ui.edgeStability.Value==17 && ui.depthAmount.Value==64,"preset restores separation, stability and distance");
+            check(ui.BlurPower==37 && ui.blur.Value==81,"preset restores radius and diffusion independently");
             check(ui.items.Count==CameraTable.Features.Length-4,"all effects and four base controls in same inspector");
             check(ui.items.Select(x=>x.Item.Flag).Distinct().Count()==ui.items.Count,"unique switches");
             check(ui.qualityMode.SelectedIndex==0,"priority independent");
@@ -193,6 +228,15 @@ partial class Tool
             ui.ApplyView(ui.views[0]);
             ui.Size=ui.MinimumSize;
             Application.DoEvents();
+            int railX=ui.rail.PointToScreen(Point.Empty).X;
+            int previewX=ui.preview.PointToScreen(Point.Empty).X;
+            check(MintTheme.Enabled?railX+ui.rail.Width<=previewX:previewX+ui.preview.Width<=railX,
+                "settings and preview follow selected style");
+            check((ui.CaptionTools!=null)==MintTheme.Enabled,"preset bar follows selected style");
+            foreach(Control item in new Control[]{ui.start,ui.refresh,ui.devices,ui.rate,ui.size,
+                ui.targetMode,ui.qualityMode,ui.profiles,ui.saveView,ui.navigate})
+                check(item.Visible && item.Parent.ClientRectangle.Contains(item.Bounds),
+                    "minimum width clips "+item.AccessibleName+" "+item.Text);
             ui.ShowTelemetry("1280 × 720 → 2560 × 1440","вход 59,8  ·  экран 59,1 к/с  ·  7,9 мс");
             Application.DoEvents();
             check(ui.stats.Width==ui.preview.Width && ui.stats.Height>=ui.stats.Font.Height*2,"two-line telemetry at minimum width");

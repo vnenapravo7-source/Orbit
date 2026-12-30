@@ -6,7 +6,7 @@ using System.Threading;
 sealed partial class CameraOptions
 {
     public int Turns,Zoom,Blur,Revision;
-    public int BlurMix=100;
+    public int Diffusion=0,Separation=50,EdgeStability=50,DepthAmount=75;
     public bool Flip,Hidden,Cover,Hardware,VisionGpu,Hands,Preview;
     public Backdrop Background;
     public string Image;
@@ -25,9 +25,7 @@ sealed partial class CameraOptions
     internal bool RequiresCut(CameraOptions before)
     {
         return before==null || Hidden!=before.Hidden ||
-            (Background!=Backdrop.Off && before.Background==Backdrop.Off) ||
-            (before.Background==Backdrop.Blur && before.BlurMix==0 &&
-                (Background==Backdrop.Remove || Background==Backdrop.Picture));
+            (Background!=Backdrop.Off && before.Background==Backdrop.Off);
     }
     internal bool GeometryChanged(CameraOptions before)
     {
@@ -42,8 +40,7 @@ sealed partial class CameraOptions
             next.Display==Display && next.Output==Output && next.Studio==Studio &&
             next.Preview==Preview && next.CompareOriginal==CompareOriginal &&
             next.CompareSplit==CompareSplit && next.Background==Background && next.Image==Image &&
-            next.TargetHeight==TargetHeight && !next.GeometryChanged(this) &&
-            !(Background==Backdrop.Blur && BlurMix==0 && next.BlurMix>0);
+            next.TargetHeight==TargetHeight && !next.GeometryChanged(this);
     }
 }
 
@@ -246,7 +243,8 @@ sealed partial class CameraPipeline : IDisposable
                     PersonMask mask=resolution.RefineMask(frame,current,basic);
                     // Realign once on the current raw sample. Both output paths
                     // and the comparison preview receive the exact same edge.
-                    if(tracking!=null)mask=tracking.Follow(frame,mask,basic,current.Background!=Backdrop.Blur);
+                    if(tracking!=null)mask=tracking.Follow(frame,mask,basic,current.Background!=Backdrop.Blur,
+                        current.Separation,current.EdgeStability);
                     // Never show an unfiltered frame while the selected model loads
                     // or if Windows ML fails or its result has expired.
                     if (current.Background!=Backdrop.Off && mask==null) continue;
@@ -256,7 +254,8 @@ sealed partial class CameraPipeline : IDisposable
                     {
                         before=(Bitmap)frame.Clone();
                         if(current.Background!=Backdrop.Off)
-                            mixer.Apply(before,backdrop,mask,current.Image,current.Blur,current.BlurMix,picture);
+                            mixer.Apply(before,backdrop,mask,current.Image,current.Blur,current.Diffusion,picture,
+                                resolution.BackgroundDepth,resolution.BackgroundDepthAmount);
                     }
                     var adjust=current.Correction;
                     FrameTone tone=adjust==null?new FrameTone():light.Analyze(frame,now,adjust,level);
@@ -277,7 +276,8 @@ sealed partial class CameraPipeline : IDisposable
                         {
                             if(gpu==null)gpu=new GpuEnhance();
                             gpu.Apply(frame,cpuFirst?null:adjust,tone,
-                                gpuBackground?backdrop:Backdrop.Off,mask,current.Image,current.Blur,current.BlurMix,picture);
+                                gpuBackground?backdrop:Backdrop.Off,mask,current.Image,current.Blur,current.Diffusion,picture,
+                            resolution.BackgroundDepth,resolution.BackgroundDepthAmount);
                         }
                         catch(Exception ex)
                         {
@@ -305,7 +305,8 @@ sealed partial class CameraPipeline : IDisposable
                     adapterName=cpuActive || gpu==null || adjust==null?"":gpu.AdapterName;
                     if(adjust!=null)resolution.RecordBase(baseBefore,frame,cpuActive);
                     if(mixer!=null && (!gpuBackground || gpuFailed))
-                        mixer.Apply(frame,backdrop,mask,current.Image,current.Blur,current.BlurMix,picture);
+                        mixer.Apply(frame,backdrop,mask,current.Image,current.Blur,current.Diffusion,picture,
+                            resolution.BackgroundDepth,resolution.BackgroundDepthAmount);
                     if (!stopping && current.CanFinish(options))
                     {
                         current.FrameBudgetMs=budget.Remaining(1000.0*(clock.ElapsedTicks-started)/Stopwatch.Frequency);

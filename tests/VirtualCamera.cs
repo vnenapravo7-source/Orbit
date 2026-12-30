@@ -403,7 +403,9 @@ static class VirtualCameraTests
             {
                 if(scenario=="recovered")
                 {
-                    Check(SpinWait.SpinUntil(()=>output.Running,3500),"direct publish "+error);
+                    Check(SpinWait.SpinUntil(()=>output.Running,3500),"alternate MF publish "+error);
+                    Check(output.DisplayName==VirtualMedia.AlternateName && output.DisplayName!=VirtualCameraSession.Name,
+                        "show the actual fallback MF device in the call instructions");
                     output.Dispose();
                 }
                 Check(output.Wait(3500) && api.Count==0 && api.BadPointer==0,"retry finished "+scenario);
@@ -419,7 +421,7 @@ static class VirtualCameraTests
                     api.Modes.SequenceEqual(new uint[]{4,4}),"new pipe but same 1440p30 format");
                 Check(api.Defaults.SequenceEqual(new[]{false,true}),"second creation requests Windows default categories");
                 Check(api.Calls.IndexOf("Uninit")<api.Calls.LastIndexOf("COM"),"old source fully closed first");
-                if(doubleFailure)Check(error.Contains("0x80004003") && error.Contains("DLL") &&
+                if(doubleFailure)Check(error.Contains("0x80004003") && error.Contains("DLL") && error.Contains("MF 00/00") &&
                     api.Calls.Count(s=>s=="Probe")==1 && api.Calls.LastIndexOf("Release")<api.Calls.IndexOf("Probe") &&
                     api.Calls.LastIndexOf("Finish")>api.Calls.IndexOf("Probe"),"probe only after releasing failed camera");
                 else Check(error==null && !api.Calls.Contains("Probe") && api.Calls.Count(s=>s=="Stop")==1,
@@ -485,6 +487,31 @@ static class VirtualCameraTests
     }
 
     [MTAThread]
+    static void Publication()
+    {
+        var channel=Guid.NewGuid();
+        using(var p=CameraPublication.Listen(channel))
+        {
+            Check(p.Read()==0,"start with no observations");
+            for(int i=1;i<=5;i++)
+            {
+                using(var signal=EventWaitHandle.OpenExisting(CameraPublication.Name(channel,i),
+                    System.Security.AccessControl.EventWaitHandleRights.Modify))
+                    Check(signal.Set(),"service can report phase "+i);
+                Check(p.Read()==(1<<i)-1,"marks are cumulative");
+            }
+            using(var fresh=CameraPublication.Listen(Guid.NewGuid()))
+                Check(fresh.Read()==0,"fresh attempt cannot inherit a mark");
+        }
+        bool closed=false;
+        try{using(var h=EventWaitHandle.OpenExisting(CameraPublication.Name(channel,1))){}}
+        catch(WaitHandleCannotBeOpenedException){closed=true;}
+        Check(closed,"local probe cannot signal a closed attempt");
+        Check(VirtualMedia.PublicationStep(-1,-1).StartsWith("MF –/–."),"restricted permissions are distinct from no calls");
+        Check(VirtualMedia.PublicationStep(3,31).StartsWith("MF 03/1F."),"both phase codes are visible first");
+        Check(new VirtualMedia().DeviceName==VirtualCameraSession.Name,"primary device name before startup");
+    }
+
     static void Main(string[] args)
     {
         if(args.Contains("--bench"))Benchmark();
@@ -497,6 +524,7 @@ static class VirtualCameraTests
         if(Environment.OSVersion.Platform==PlatformID.Win32NT)
         {
             MediaEvents();
+            Publication();
             Workers();
         }
         Console.WriteLine("Virtual camera OK · "+checks+" checks");

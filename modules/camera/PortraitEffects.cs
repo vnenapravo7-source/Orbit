@@ -134,7 +134,7 @@ sealed class PortraitEffects
         for(int y=0;y<sh;y++)BoxLine(source,temp,y*sw,1,sw,radius);
         for(int x=0;x<sw;x++)BoxLine(temp,output,x,sw,sh,radius);
     }
-    unsafe void Depth(BitmapData input,RectangleF crop,byte[] map,int tier)
+    unsafe void Depth(BitmapData input,RectangleF crop,byte[] map,int tier,int amount)
     {
         int w=input.Width,h=input.Height;
         int limit=tier<=0?320:tier==1?256:176;
@@ -168,7 +168,7 @@ sealed class PortraitEffects
             uint fraction=field[i]>>24;
             uint a=small[i].Color(field[i]),b=large[i].Color(a);
             uint far=(uint)Math.Max(0,Math.Min(256,2*(int)fraction-154));
-            field[i]=(fraction<<24)|(Mix(a,b,far)&0x00ffffff);
+            field[i]=(((fraction*(uint)amount+50)/100)<<24)|(Mix(a,b,far)&0x00ffffff);
         }
         Axis(ref blurX,w,sw,crop.X,crop.Width);
         Axis(ref blurY,h,sh,crop.Y,crop.Height);
@@ -241,9 +241,10 @@ sealed class PortraitEffects
             }
         });
     }
-    internal void Apply(ref Bitmap frame,RectangleF crop,byte[] depth,int tier)
+    internal void Apply(ref Bitmap frame,RectangleF crop,byte[] depth,int tier,int amount=100)
     {
         bool moving=crop!=PortraitFocus.Full;
+        if(amount<=0)depth=null;
         if(depth!=null && depth.Length!=256*256)throw new ArgumentException("Карта глубины.");
         if(!moving && depth==null)return;
         if(!(crop.X>=0 && crop.Y>=0 && crop.Width>0 && crop.Height>0 && crop.Right<=1.00001f && crop.Bottom<=1.00001f))
@@ -254,7 +255,7 @@ sealed class PortraitEffects
             var input=Pixels.Lock(frame,moving?ImageLockMode.ReadOnly:ImageLockMode.ReadWrite);
             try
             {
-                if(depth!=null)Depth(input,crop,depth,tier);
+                if(depth!=null)Depth(input,crop,depth,tier,Math.Min(100,amount));
                 if(moving)
                 {
                     Axis(ref cropX,input.Width,input.Width,crop.X,crop.Width);

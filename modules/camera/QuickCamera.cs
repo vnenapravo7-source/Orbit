@@ -154,9 +154,9 @@ partial class Tool
     byte[] QuickPacket(int status,Bitmap filtered=null)
     {
         int count=filtered==null?0:QuickCamera.Bytes;
-        string header=String.Format(CultureInfo.InvariantCulture,"Q {0} {1} {2} {3} {4} {5}\n",
+        string header=String.Format(CultureInfo.InvariantCulture,"Q {0} {1} {2} {3} {4} {5} {6}\n",
             status,session==null?0:1,quickPreview?1:0,Selected(Effect.Framing)?1:0,
-            mode.SelectedIndex==(int)Backdrop.Blur?blur.Value:0,count);
+            mode.SelectedIndex==(int)Backdrop.Blur?blur.Value:0,boostBlur.Checked?diffusion.Value:-1,count);
         byte[] packet=new byte[header.Length+count];
         Encoding.ASCII.GetBytes(header,0,header.Length,packet,0);
         if(filtered!=null)QuickCamera.Render(filtered,packet,header.Length);
@@ -181,7 +181,19 @@ partial class Tool
         int status;
         try{status=QuickAction(command);}
         catch(Exception ex){Console.Error.WriteLine(ex.GetBaseException().Message);status=1;}
-        if(quick!=null)quick.Send(QuickPacket(status),false);
+        if(quick!=null)
+        {
+            // Exactly one acknowledgement per command. Unsolicited settings
+            // and frames use Q and cannot release an in-flight privacy fence.
+            var reply=QuickPacket(status);
+            reply[0]=(byte)'A';
+            quick.Send(reply,false);
+        }
+    }
+    static bool QuickPercent(string text,out int value)
+    {
+        return Int32.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out value) &&
+            value<=100 && text==value.ToString(CultureInfo.InvariantCulture);
     }
     int QuickAction(string command)
     {
@@ -231,15 +243,31 @@ partial class Tool
             if(on && Missing(Effect.Framing)>0)return 3;
             if(Selected(Effect.Framing)!=on)SetEffect(Effect.Framing,on);
         }
+        else if(command.StartsWith("power=",StringComparison.Ordinal))
+        {
+            bool enabled=command!="power=off";
+            int value=diffusion.Value;
+            if(enabled && command!="power=on" && !QuickPercent(command.Substring(6),out value))return 5;
+            if(enabled==boostBlur.Checked && value==diffusion.Value)return QuickStatus();
+            applying=true;
+            try
+            {
+                if(enabled)diffusion.Value=value;
+                boostBlur.Checked=enabled;
+            }
+            finally{applying=false;}
+            Changed(false);
+        }
         else if(command.StartsWith("blur=",StringComparison.Ordinal))
         {
-            int value;
-            if(!Int32.TryParse(command.Substring(5),NumberStyles.None,CultureInfo.InvariantCulture,out value) ||
-               value>100 || value!=0 && value<5)return 5;
+            int value=blur.Value;
+            if(command!="blur=on" && (!QuickPercent(command.Substring(5),out value) ||
+                value!=0 && value<5))return 5;
             if(value>0 && !personInstalled)return 2;
             if(value>0 && mode.SelectedIndex==(int)Backdrop.Blur && value==blur.Value)return QuickStatus();
             if(value>0 || mode.SelectedIndex==(int)Backdrop.Blur)
             {
+                bool changeMode=value==0 || mode.SelectedIndex!=(int)Backdrop.Blur;
                 applying=true;
                 try
                 {
@@ -247,7 +275,7 @@ partial class Tool
                     mode.SelectedIndex=(int)(value>0?Backdrop.Blur:Backdrop.Off);
                 }
                 finally{applying=false;}
-                Changed(true);
+                Changed(changeMode);
             }
         }
         else if(command!="info")return 5;

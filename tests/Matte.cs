@@ -117,39 +117,54 @@ static class MatteTests
         data[Area]=Single.NaN;
         Check(new PersonMask(data,114,b).Alpha[0]==0,"invalid foreground rejected");
     }
-    static void IndependentIntensity(GpuEnhance gpu)
+    static void OpticalControls(GpuEnhance gpu)
     {
         const int w=384,h=216;
         var mixer=new BackdropMixer();
         int[] source=new int[w*h];
+        var distance=new byte[256*256];
+        for(int i=0;i<distance.Length;i++)distance[i]=(byte)(i/256>=128?255:0);
         var mask=new PersonMask(10);
         for(int i=0;i<mask.Matte.Length;i++)mask.Matte[i]=i%192<96?(byte)0:(byte)255;
         for(int i=0;i<source.Length;i++)
-            source[i]=unchecked((int)0xff000000)|(i%w<w/2?((i%8<4)?0x202020:0xe0e0e0):0xcc3344);
+        {
+            int v=(i%64<32?32:168)+(i%4<2?0:56);
+            source[i]=unchecked((int)0xff000000)|(i%w<w/2?v*0x010101:0xcc3344);
+        }
         using(var frame=new Bitmap(w,h,PixelFormat.Format32bppArgb))
         {
-            Func<int,int[]> render=mix=>{
+            Func<int,int,int[]> render=(power,depth)=>{
                 Put(frame,source);
-                if(gpu==null)mixer.Apply(frame,Backdrop.Blur,mask,null,84,mix);
-                else gpu.Apply(frame,null,0,Backdrop.Blur,mask,null,84,mix);
+                if(gpu==null)mixer.Apply(frame,Backdrop.Blur,mask,null,31,power,null,distance,depth);
+                else gpu.Apply(frame,null,new FrameTone(),Backdrop.Blur,mask,null,31,power,null,distance,depth);
                 return PixelsOf(frame);
             };
-            int[] full=render(100),off=render(0);
-            int bg=108*w+82;
-            Check(Math.Abs((full[bg]&255)-(source[bg]&255))>55,"texture is defocused at 100%");
-            Check((off[bg]&255)==(source[bg]&255),"zero intensity restores the original background");
-            foreach(int mix in new[]{15,50,80}){
-                int[] partial=render(mix);
-                int error=0;
-                for(int i=0;i<source.Length;i+=7)
-                for(int shift=0;shift<=16;shift+=8){
-                    int raw=(source[i]>>shift)&255,blurred=(full[i]>>shift)&255;
-                    int expected=(raw*(100-mix)+blurred*mix+50)/100;
-                    error=Math.Max(error,Math.Abs(expected-((partial[i]>>shift)&255)));
-                }
-                Check(error<=2,"mix changes only the composite "+mix+"%, error="+error);
-                Check(partial[108*w+288]==source[108*w+288],"intensity leaves the person intact");
+            int bg=60*w+82;
+            int[] normal=render(0,0);
+            Check(Math.Abs((normal[bg]&255)-(normal[bg+2]&255))<7,"radius works even at 0% extra diffusion");
+            Func<int[],int,int> contrast=(pixels,y)=>Math.Abs((pixels[y*w+80]&255)-(pixels[y*w+112]&255));
+            int baseline=contrast(normal,60);
+            int previous=baseline;
+            Check(baseline>60,"baseline detail survives on a broad stripe");
+            foreach(int power in new[]{15,50,80,100})
+            {
+                int[] next=render(power,0);
+                int local=contrast(next,60);
+                Check(local<previous,"extra diffusion reduces background contrast at "+power+"%, got "+local);
+                Check(next[108*w+288]==source[108*w+288],"diffusion leaves the subject intact");
+                previous=local;
             }
+            Check(previous<=6,"maximum diffusion is almost uniform");
+            int[] variable=render(0,100);
+            int near=contrast(variable,60),far=contrast(variable,156);
+            Check(Math.Abs(near-baseline)<=2,"MiDaS keeps near blur unchanged "+near+" vs "+baseline);
+            Check(far<near-12,"MiDaS defocuses the far plane "+far+" vs "+near);
+            var half=render(0,50);
+            Check(contrast(half,156)>far && contrast(half,156)<near,"intermediate depth");
+            Check(variable[160*w+288]==source[160*w+288],"depth never defocuses the person");
+            Check(contrast(render(0,0),156)==baseline,"releasing depth restores base blur");
+            Console.WriteLine((gpu==null?"CPU":"D3D11")+" blur contrast "+baseline+" -> "+previous+
+                ", depth near "+near+", mid "+contrast(half,156)+", far "+far);
             Put(frame,source);
             if(gpu==null)mixer.Apply(frame,Backdrop.Remove,mask,null,84,0);
             else gpu.Apply(frame,null,0,Backdrop.Remove,mask,null,84,0);
@@ -390,7 +405,7 @@ static class MatteTests
 
     static void Sampling()
     {
-        foreach(var size in new[]{new Size(410,512),new Size(1279,721),new Size(481,302)})
+        foreach(var size in new[]{new Size(410,512),new Size(1279,721),new Size(481,302),new Size(2048,1152)})
         using(var frame=new Bitmap(size.Width,size.Height))
         {
             var input=new int[frame.Width*frame.Height];
@@ -420,6 +435,19 @@ static class MatteTests
                 int px=(2*x+1)*frame.Width/(2*s.Width),py=(2*y+1)*frame.Height/(2*s.Height);
                 int rgb=input[py*frame.Width+px],i=y*s.Width+x;
                 int red=rgb>>24==0?0:(rgb>>16)&255;
+                int ratio=Math.Min(frame.Width/s.Width,frame.Height/s.Height);
+                if(ratio>=2)
+                {
+                    int r=ratio>=4?2:1,area=4*r*r,sum=0;
+                    for(int j=py-r;j<py+r;j++)
+                    for(int k=px-r;k<px+r;k++)
+                    {
+                        int c=input[j*frame.Width+k];
+                        if(c>>24!=0)sum+=(c>>16)&255;
+                    }
+                    int average=(sum+area/2)/area;
+                    red=(3*red+average)/4;
+                }
                 Check(Math.Abs(together[i]-red/255f)<.00001f && Math.Abs(matte[i]-(red*2/255f-1))<.00001f,
                     "same source grid and hidden RGB for RVM and MODNet");
             }
@@ -443,7 +471,7 @@ static class MatteTests
             Image=Path.Combine(folder,"astronaut.png")
         };
         var expected=flags;
-        if(background!=Backdrop.Off)expected&=~Effect.Depth;
+        if(background!=Backdrop.Off && background!=Backdrop.Blur)expected&=~Effect.Depth;
         if(CameraAssets.Has(flags,Effect.VideoMatte))expected&=~Effect.Hair;
         var mixer=new BackdropMixer();
         var clock=Stopwatch.StartNew();
@@ -456,7 +484,8 @@ static class MatteTests
                 {
                     var currentMask=pipeline.RefineMask(frame,options,
                         background!=Backdrop.Off?fallback:null);
-                    if(background!=Backdrop.Off)mixer.Apply(frame,background,currentMask,options.Image,blur);
+                    if(background!=Backdrop.Off)mixer.Apply(frame,background,currentMask,options.Image,blur,0,null,
+                        pipeline.BackgroundDepth,pipeline.BackgroundDepthAmount);
                     if(bypass)return PixelsOf(frame);
                     int[] before=background==Backdrop.Remove?PixelsOf(frame):null;
                     pipeline.Process(ref frame,options);
@@ -512,7 +541,7 @@ static class MatteTests
             var blur=Render(folder,input,basic,Backdrop.Blur,Effect.None);
             Check(Changed(off,blur)>1000,"blur enabled");
             Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,Effect.None,6))>1000,"blur strength");
-            Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,Effect.Depth))==0,"no double defocus");
+            Check(Changed(blur,Render(folder,input,basic,Backdrop.Blur,Effect.Depth))>100,"MiDaS controls the background blur");
             Check(Changed(off,Render(folder,input,basic,Backdrop.Picture,Effect.None))>1000,"background replaced");
             foreach(var model in new[]{Effect.Hair,Effect.VideoMatte})
             {
@@ -532,12 +561,12 @@ static class MatteTests
     [MTAThread]
     public static void Main(string[] args)
     {
-        Input();Contour();Motion();Occlusion(null);IndependentIntensity(null);PictureLoading();Fallback();Sampling();
+        Input();Contour();Motion();Occlusion(null);OpticalControls(null);PictureLoading();Fallback();Sampling();
         BlurSampling(799,601,48,4,true);
         BlurSampling(1280,720,5,4,false);
         BlurSampling(2560,1440,48,8,true);
         BlurSampling(2577,1451,80,16,false);
-        if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance()){Occlusion(gpu);IndependentIntensity(gpu);}
+        if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance()){Occlusion(gpu);OpticalControls(gpu);}
         else if(args.Length==1)Actual(args[0],"");
         else if(args.Length==2 && args[0]=="--pairs")Pairs(args[1]);
         else if(args.Length==2)Actual(args[1],args[0]);

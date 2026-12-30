@@ -22,6 +22,14 @@ mod wire;
 
 const CLASS: GUID = GUID::from_u128(0x8073f0cf_c152_4ff2_b4b5_176f0cb289a4);
 const PIPE: GUID = GUID::from_u128(0x98f79cd3_346f_478d_8a29_e00742bb3ce8);
+// The alternative Windows registration carries the entire nonce as four
+// UINT32s. Do not mix encodings, truncate, or guess a missing word.
+const WORDS: [GUID; 4] = [
+    GUID::from_u128(0x6beef6ba_ddbf_420a_91e1_49c4bc1e3582),
+    GUID::from_u128(0xc9f36044_c1e6_4e27_8702_57cd157a40f3),
+    GUID::from_u128(0xb9b74d83_04a1_425c_8734_673e4e6cb6a2),
+    GUID::from_u128(0x11d6007e_dcc7_4892_a9ab_074ce75a78a6),
+];
 const PROCESS: GUID = GUID::from_u128(0xe273a436_76f0_4475_b0dd_621434491c4b);
 const SESSION: GUID = GUID::from_u128(0x3daa89c3_abc0_4809_9c19_f78c3b44dcd4);
 const FORMAT: GUID = GUID::from_u128(0x42828700_b8a9_43f8_80b1_019df56a68e8);
@@ -110,7 +118,10 @@ impl IClassFactory_Impl for Factory_Impl {
         // No physical camera is associated or opened by this source.
         let store = attributes(7)?;
         unsafe {
-            store.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1)?;
+            // This source has no AddDeviceSourceInfo association. We do
+            // not want the service to provide an array of hardware sources.
+            store.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 0)?;
+            store.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLASS)?;
         }
         let camera: IMFActivate = Activation {
             store,

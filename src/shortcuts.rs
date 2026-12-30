@@ -132,6 +132,38 @@ fn validate(db: &Store, index: usize, binding: Binding) -> Status {
     }
     Ok(())
 }
+pub fn for_card(db: &Store, module: &str) -> Vec<Shortcut> {
+    DEFAULTS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (key, name, _))| {
+            let (id, _) = key.split_once('.')?;
+            if id != module {
+                return None;
+            }
+            let value = read(db, i);
+            if value.1 == 0 {
+                return None;
+            }
+            // Going to the next output affects only the named route.
+            let caption = match *key {
+                "audio.G" | "audio.J" | "audio.K" => *name,
+                _ => name.split_once(" · ").map_or(*name, |(_, action)| action),
+            };
+            let mut letters = caption.chars();
+            let title: String = letters
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(letters)
+                .collect();
+            Some(Shortcut {
+                title: title.into(),
+                binding: label(value).into(),
+            })
+        })
+        .collect()
+}
 pub fn refresh(ui: &Hub, db: &Store) {
     let list = DEFAULTS
         .iter()
@@ -248,6 +280,11 @@ mod tests {
         assert!(validate(&db, 0, (0, 0)).is_ok());
         assert!(validate(&db, DEFAULTS.len() - 1, (0, 0)).is_err());
         assert_eq!(env(&db, "capture"), "S=3,83;W=3,87;M=3,77;F=3,70");
+        let routes = for_card(&db, "audio");
+        assert_eq!(routes[0].title.as_str(), "Автогромкость");
+        assert_eq!(routes[1].title.as_str(), "Gaming · следующий выход");
+        assert_eq!(routes[2].title.as_str(), "Chat · следующий выход");
+        assert_eq!(routes[3].title.as_str(), "Микрофон · следующий вход");
         assert_eq!(env(&db, "studio"), "F10=0,121;F8=0,0;Z=3,90");
         let pause = DEFAULTS.iter().position(|v| v.0 == "studio.F8").unwrap();
         assert!(validate(&db, pause, (0, 119)).is_err());

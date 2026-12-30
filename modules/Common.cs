@@ -6,6 +6,23 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
+// Read once for the lifetime of the module. A hub style change must not
+// tear down an active capture, call or recording.
+static class MintTheme
+{
+    internal static readonly bool Enabled=Environment.GetEnvironmentVariable("STOOLS_STYLE")=="mint" &&
+        !SystemInformation.HighContrast;
+    static readonly bool Dark=Environment.GetCommandLineArgs().Contains("dark");
+    static Color Tone(int light,int dark)
+    {
+        return Color.FromArgb(unchecked((int)0xff000000)|(Dark?dark:light));
+    }
+    internal static readonly Color Base=Tone(0xf5f6f8,0x151619),Card=Tone(0xffffff,0x202226),
+        Text=Tone(0x202328,0xf3f4f6),Sub=Tone(0x60656e,0xb2b7c0),Edge=Tone(0xdfe2e7,0x353941),
+        Well=Tone(0xfafbfc,0x282b31),Hover=Tone(0xeef0f4,0x2c3037),Tint=Tone(0xe1e6eb,0x343b43),
+        Primary=Tone(0x222831,0xe5e8ee),OnPrimary=Tone(0xffffff,0x1b2025),Accent=Tone(0x006b60,0x83dcca);
+}
+
 // Independent Windows 11 utilities. No network or telemetry in the launcher.
 abstract class Orbit : Form
 {
@@ -103,9 +120,9 @@ abstract class Orbit : Form
     protected static string Root =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sTools");
     static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
-    protected static Color Surface = Dark ? Color.FromArgb(27, 29, 33) : Color.FromArgb(233, 230, 226);
-    protected static Color Ink = Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
-    protected static Color Accent = Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
+    protected static Color Surface = MintTheme.Enabled ? MintTheme.Base : Dark ? Color.FromArgb(27, 29, 33) : Color.FromArgb(233, 230, 226);
+    protected static Color Ink = MintTheme.Enabled ? MintTheme.Text : Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
+    protected static Color Accent = MintTheme.Enabled ? MintTheme.Accent : Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
     static string Id = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
     protected const string IpcPrefix = @"Local\Orbit03-";
     readonly System.ComponentModel.Container timers=new System.ComponentModel.Container();
@@ -156,8 +173,8 @@ abstract class Orbit : Form
     static readonly bool Windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
     static readonly Color High = Dark ? Color.FromArgb(41,44,49) : Color.White;
     static readonly Color Low = Dark ? Color.FromArgb(15,16,19) : Color.FromArgb(199,194,189);
-    static readonly Color Muted = Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
-    static readonly Color Field = Dark ? Color.FromArgb(22,24,28) : Color.FromArgb(247,246,244);
+    static readonly Color Muted = MintTheme.Enabled ? MintTheme.Sub : Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
+    static readonly Color Field = MintTheme.Enabled ? MintTheme.Card : Dark ? Color.FromArgb(22,24,28) : Color.FromArgb(247,246,244);
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr param, IntPtr data);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -377,7 +394,16 @@ abstract class Orbit : Form
                 path.AddArc(edge, edge, h, h, 90, 180);
                 path.AddArc(Width - edge - h - 1, edge, h, h, 270, 180);
                 path.CloseFigure();
-                using (var shadow = new SolidBrush(down ? High : Low))
+                if(MintTheme.Enabled)
+                {
+                    using(var brush=new SolidBrush(down?MintTheme.Tint:over && Enabled?MintTheme.Hover:MintTheme.Card))
+                    using(var pen=new Pen(over && Enabled?Accent:MintTheme.Edge))
+                    {
+                        g.FillPath(brush,path);
+                        g.DrawPath(pen,path);
+                    }
+                }
+                else using (var shadow = new SolidBrush(down ? High : Low))
                 using (var light = new SolidBrush(down ? Low : High))
                 using (var face = new SolidBrush(over && Enabled ? Field : Surface))
                 {
@@ -488,9 +514,11 @@ abstract class Orbit : Form
             ? FormWindowState.Normal : FormWindowState.Maximized;
     }
 
+    protected Control CaptionTools {get;set;}
     void AddTitle()
     {
         title = new CaptionBar { AccessibleName = Text };
+        if(CaptionTools!=null)title.Controls.Add(CaptionTools);
         var close = new TitleAction(CaptionCommand.Close);
         close.Click += delegate { Close(); };
         if (!fixedSize && MinimizeBox)
@@ -525,10 +553,17 @@ abstract class Orbit : Form
             var g = e.Graphics;
             g.Clear(high ? SystemColors.Control : BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using (var fill = new SolidBrush(high ? SystemColors.ControlText : Accent))
-                g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
             const string prefix = "sTools · ";
             string label = Text.StartsWith(prefix, StringComparison.Ordinal) ? Text.Substring(prefix.Length) : Text;
+            if(CaptionTools!=null)
+            {
+                var area=new Rectangle(inset,0,Math.Max(0,right-2*inset),title.Height);
+                using(var face=new Font(Font.FontFamily,title.Height*.46f,FontStyle.Bold,GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g,label,face,area,high?SystemColors.ControlText:Ink,CaptionFlags);
+                return;
+            }
+            using (var fill = new SolidBrush(high ? SystemColors.ControlText : Accent))
+                g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
             var bounds = new Rectangle(3*inset,0,Math.Max(0,right - 4*inset),title.Height);
             if (bounds.Width != 0)
                 TextRenderer.DrawText(g,label,Font,bounds,high ? SystemColors.ControlText : Ink,CaptionFlags);
@@ -566,7 +601,7 @@ abstract class Orbit : Form
            ClientSize.Width<32 || ClientSize.Height<32) return;
         float line=Math.Max(1f,windowDpi/96f);
         var edge=SystemInformation.HighContrast ? SystemColors.WindowText :
-            Dark ? Color.FromArgb(86,90,99) : Color.FromArgb(163,160,156);
+            MintTheme.Enabled ? MintTheme.Edge : Dark ? Color.FromArgb(86,90,99) : Color.FromArgb(163,160,156);
         var g=e.Graphics;
         var state=g.Save();
         try {
@@ -717,7 +752,8 @@ abstract class Orbit : Form
                 if (title != null)
                 {
                     title.Height = (46 * dpi + 48) / 96;
-                    foreach (Control button in title.Controls) button.Width = (42 * dpi + 48) / 96;
+                    foreach (Control button in title.Controls)
+                        if(button is TitleAction)button.Width = (42 * dpi + 48) / 96;
                 }
             }
             if (!suggested.IsEmpty && WindowState == FormWindowState.Normal) Bounds = suggested;
@@ -792,6 +828,52 @@ abstract class Orbit : Form
     {
         Reveal();
     }
+    // A single, expiring slot on a private inherited pipe. Only the reader
+    // thread touches the pipe. Commands cannot queue up behind a modal dialog.
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    internal static string CatalogKeys(string id)
+    {
+        switch(id)
+        {
+            case "capture":return "SWMF";
+            case "clicker":case "studio":return "PX";
+            case "voice":return "X";
+            default:return "";
+        }
+    }
+    long pendingAction;
+    internal void EnqueueAction(string keys,int code,int now)
+    {
+        if((uint)code>127 || keys.IndexOf((char)code)<0)return;
+        long value=((long)now<<8)|(byte)code;
+        System.Threading.Interlocked.Exchange(ref pendingAction,value);
+    }
+    internal char TakeAction(int now)
+    {
+        long value=System.Threading.Interlocked.Exchange(ref pendingAction,0);
+        return unchecked((uint)(now-(int)(value>>8)))<1500 ? (char)(value&255) : '\0';
+    }
+    void ListenCatalog()
+    {
+        string keys=CatalogKeys(Id);
+        if(keys.Length==0 || Environment.GetEnvironmentVariable("STOOLS_QUICK")!="1" ||
+           Environment.OSVersion.Platform!=PlatformID.Win32NT || GetFileType(GetStdHandle(-10))!=3)return;
+        new System.Threading.Thread(delegate()
+        {
+            try
+            {
+                using(var input=Console.OpenStandardInput())
+                {
+                    int code;
+                    while((code=input.ReadByte())>=0)EnqueueAction(keys,code,Environment.TickCount);
+                }
+            }
+            catch(IOException e){Console.Error.WriteLine(e.Message);}
+            finally{System.Threading.Interlocked.Exchange(ref pendingAction,0);}
+        }){IsBackground=true}.Start();
+    }
+    protected virtual void CatalogAction(char code,int hostPid) {}
     protected virtual void StartModule()
     {
         Open();
@@ -1044,9 +1126,14 @@ abstract class Orbit : Form
 #if CAMERA
                         else if(reload.WaitOne(0))app.ReloadCameraKeys(keyPath);
 #endif
-                        else if (signal.WaitOne(0))
+                        else
                         {
-                            try { app.Open(); }
+                            try
+                            {
+                                char code=app.TakeAction(Environment.TickCount);
+                                if(code!=0)app.CatalogAction(code,pid);
+                                else if(signal.WaitOne(0))app.Open();
+                            }
                             catch (Exception ex) { Warn(ex.Message); }
                         }
                     }))
@@ -1054,6 +1141,7 @@ abstract class Orbit : Form
                         try
                         {
                             if (stop.WaitOne(0) || (parent != null && parent.HasExited)) return Environment.ExitCode;
+                            if(parent!=null)app.ListenCatalog();
                             app.StartModule();
                             app.PrepareWindow();
                             started = true;

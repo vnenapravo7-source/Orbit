@@ -213,9 +213,13 @@ pub fn command(id: &str) -> Result<Command, String> {
     cmd.creation_flags(0x08000000).current_dir(root());
     Ok(cmd)
 }
+pub fn accepts_actions(id: &str) -> bool {
+    matches!(id, "capture" | "studio" | "clicker" | "voice")
+}
 pub fn start(
     id: &str,
     dark: bool,
+    mint: bool,
     limit: i32,
     audio: bool,
     keys: &str,
@@ -223,6 +227,16 @@ pub fn start(
 ) -> Result<Child, String> {
     let mut cmd = command(id)?;
     cmd.env("STOOLS_KEYS", keys);
+    cmd.env("STOOLS_STYLE", if mint { "mint" } else { "classic" });
+    cmd.env_remove("STOOLS_QUICK")
+        .env_remove("STOOLS_CAMERA_QUICK");
+    if id == "camera" {
+        cmd.env("STOOLS_CAMERA_QUICK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+    } else if accepts_actions(id) {
+        cmd.env("STOOLS_QUICK", "1").stdin(Stdio::piped());
+    }
     if id == "desktop" {
         cmd.env(
             "STOOLS_SMOOTH_MODE",

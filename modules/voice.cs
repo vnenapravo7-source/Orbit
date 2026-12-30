@@ -114,6 +114,10 @@ partial class Tool : Orbit
         timer.Stop();
         UpdateUi();
     }
+    protected override void CatalogAction(char code,int hostPid)
+    {
+        if(code=='X')Cancel();
+    }
     protected override void Open(){Reveal();}
     void UpdateUi()
     {

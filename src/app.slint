@@ -2,213 +2,33 @@ import "../assets/fonts/sToolsSans-Regular.ttf";
 import "../assets/fonts/sToolsSans-SemiBold.ttf";
 import { ComboBox, AboutSlint } from "std-widgets.slint";
 export struct StorageRow {key:string,title:string,size:string,blocked:bool,whole:bool}
-export struct Shortcut {title:string,binding:string}
-export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
-export struct RouteRow {key:string,title:string,online:bool,selected:bool}
-export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool}
-export global Theme {
- in-out property<bool> dark;
- out property<color> base:dark ? #1b1d21 : #e9e6e2;
- out property<color> high:dark ? #292c31 : #ffffff;
- out property<color> low:dark ? #0f1013 : #c7c2bd;
- out property<color> ink:dark ? #f5f4f3 : #262528;
- out property<color> sub:dark ? #bbbcc2 : #625f60;
- out property<color> accent:dark ? #ff7248 : #e04416;
-}
-component Txt inherits Text {
- color:Theme.ink;font-size:15px;vertical-alignment:center;overflow:elide;
-}
-component Soft inherits Rectangle {
- in property<bool> inset;
- border-radius:20px;
- Rectangle{x:-3px;y:-3px;width:root.width;height:root.height;border-radius:root.border-radius;background:(root.inset ? Theme.low : Theme.high).with-alpha(0.52);}
- Rectangle{x:3px;y:4px;width:root.width;height:root.height;border-radius:root.border-radius;background:(root.inset ? Theme.high : Theme.low).with-alpha(0.60);}
- Rectangle{x:0;y:0;width:root.width;height:root.height;border-radius:root.border-radius;
- background:Theme.base;}
- @children
-}
-component Btn inherits Soft {
- in property<string> label;
- in property<image> glyph;
- in property<bool> icon-only;
- in property<bool> selected;
- in property<bool> primary;
- callback hit;
- min-width:36px;height:38px;border-radius:19px;
- inset:tap.pressed || selected;
- accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
- Rectangle{border-radius:19px;background:root.primary ? (tap.has-hover ? #d63b10 : #ed4e1b) : transparent;
- border-color:focus.has-focus ? Theme.accent : transparent;border-width:1px;
- if root.icon-only:Image{source:root.glyph;width:20px;height:20px;colorize:root.selected ? Theme.accent : Theme.ink;}
- if !root.icon-only:Txt{text:root.label;horizontal-alignment:center;font-size:14px;font-weight:600;
- color:root.primary ? white : root.selected || tap.has-hover ? Theme.accent : Theme.ink;}}
- focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
- tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
-}
-component FlatButton inherits Rectangle {
- in property<string> label;
- in property<image> glyph;
- in property<bool> icon-only;
- in property<bool> accent;
- callback hit();
- height:28px;border-radius:10px;
- background:tap.pressed ? Theme.low : tap.has-hover ? Theme.high.brighter(0.06) : Theme.high.with-alpha(0.72);
- border-width:1px;border-color:focus.has-focus || tap.has-hover ? Theme.accent : Theme.sub.with-alpha(0.23);
- accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
- if root.icon-only:Image{source:root.glyph;width:16px;height:16px;colorize:tap.has-hover ? Theme.accent : Theme.sub;}
- if !root.icon-only:Txt{text:root.label;horizontal-alignment:center;font-size:13px;font-weight:600;color:root.accent || tap.has-hover ? Theme.accent : Theme.ink;}
- focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
- tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
-}
-component Switch inherits Rectangle {
- in property<bool> on;
- in property<string> label;
- in property<bool> theme;
- callback hit();
- width:54px;height:28px;border-radius:14px;
- background:!root.theme && root.on ? Theme.accent : Theme.low;
- border-width:1px;border-color:focus.has-focus || target.has-hover ? Theme.accent : Theme.sub.with-alpha(0.25);
- accessible-role:checkbox;accessible-label:label;accessible-checked:on;accessible-action-default=>{hit();}
- Rectangle{x:root.on ? 29px : 3px;y:3px;width:22px;height:22px;border-radius:11px;
-  background:root.theme ? Theme.base : (root.on || !Theme.dark ? white : Theme.sub);
-  if root.theme:Image{width:15px;height:15px;colorize:Theme.accent;source:root.on ? @image-url("../assets/moon.svg") : @image-url("../assets/brightness.svg");}
- }
- focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
- target:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
-}
-component ScrollPane inherits Rectangle {
- in property<length> viewport-height;
- in-out property<length> position <=> flick.viewport-y;
- in property<bool> dark:Theme.dark;
- out property<length> visible-width:self.width - (overflowing ? 17px : 0px);
- out property<length> visible-height:self.height;
- private property<length> limit:max(0px, viewport-height - self.height);
- private property<bool> overflowing:limit>0px;
- clip:true;vertical-stretch:1;horizontal-stretch:1;min-width:0px;min-height:0px;preferred-width:200px;preferred-height:90px;
- flick:=Flickable{
-   x:0px;width:root.visible-width;height:root.height;viewport-width:self.width;viewport-height:root.viewport-height;
-   @children
- }
- if root.overflowing:track:=Rectangle{
-   x:root.width - 14px;y:2px;height:max(1px,root.height - 4px);width:13px;
-   private property<length> thumb:min(self.height,max(36px,self.height * root.height / max(1px,root.viewport-height)));
-   private property<length> travel:max(1px,self.height - self.thumb);
-   private property<length> scroll:clamp(-root.position * self.travel / max(1px,root.limit),0px,self.travel);
-   Rectangle{width:9px;border-radius:5px;background:root.dark ? #343840 : #cecac7;}
-   Rectangle{y:track.scroll;height:track.thumb;width:bar.has-hover || bar.pressed ? 11px:8px;
-    background:bar.has-hover || bar.pressed ? Theme.accent : root.dark ? #a9afb9 : #817d7b;border-radius:5px;}
-   bar:=TouchArea{mouse-cursor:pointer;
-    property<length> anchor;
-    pointer-event(event)=>{
-     if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {
-      self.anchor=self.mouse-y>=track.scroll && self.mouse-y<=track.scroll + track.thumb ? self.mouse-y - track.scroll : track.thumb / 2;
-      root.position= -root.limit * clamp((self.mouse-y - self.anchor)/track.travel,0,1);
-     }
-    }
-    moved=>{if self.pressed {root.position= -root.limit * clamp((self.mouse-y - self.anchor)/track.travel,0,1);}}
-    scroll-event(e)=>{root.position=clamp(root.position + e.delta-y,-root.limit,0px);return accept;}
-   }
- }
-}
-component Rail inherits Rectangle {
- in property<color> tint:Theme.accent;
- in property<int> value;
- callback set(int);
- height:32px;min-width:80px;
- private property<float> fraction:t.pressed ? max(0,min(1,t.mouse-x / max(1px,t.width))) : root.value / 100;
- Rectangle{y:13px;height:6px;border-radius:3px;background:Theme.low;
- Rectangle{x:0;width:parent.width * root.fraction;border-radius:3px;background:root.tint;}}
- Rectangle{x:(parent.width - self.width) * root.fraction;y:6px;width:20px;height:20px;border-radius:10px;background:Theme.base;
- border-width:3px;border-color:root.tint;}
- t:=TouchArea{mouse-cursor:pointer;
-    pointer-event(event)=>{if event.kind==PointerEventKind.up && event.button==PointerEventButton.left {root.set(round(100 * max(0,min(1,self.mouse-x / self.width))));}}
- }
-}
-component Drop inherits Rectangle {
- in property<[string]> options;
- in property<int> current;
- in property<string> label;
- in property<bool> up;
- in property<length> menu-width:root.width;
- in property<bool> align-right;
- in property<bool> enabled:true;
- callback pick(int);
- height:34px;min-width:80px;
- background:Theme.high.with-alpha(0.82);border-radius:12px;
- border-width:1px;border-color:area.has-hover || focus.has-focus ? Theme.accent : Theme.sub.with-alpha(0.32);
- accessible-role:button;accessible-label:root.label+" · "+display.text;
- accessible-action-default=>{if root.enabled {choices.show();}}
- opacity:root.enabled ? 1:0.6;
- display:=Txt{x:11px;width:root.width - 39px;text:root.current>=0 && root.current<root.options.length ? root.options[root.current] : root.label;font-size:13px;font-weight:600;}
- Image{x:root.width - 23px;y:13px;width:12px;height:8px;source:@image-url("../assets/drop.svg");colorize:Theme.sub;}
- focus:=FocusScope{key-pressed(e)=>{
-    if root.enabled && (e.text==Key.Return||e.text==" "){choices.show();return accept;}
-    if root.enabled && e.text==Key.UpArrow {root.pick(max(0,root.current - 1));return accept;}
-    if root.enabled && e.text==Key.DownArrow {root.pick(min(root.options.length - 1,root.current + 1));return accept;}
-    return reject;
- }}
- area:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{choices.show();}}
- choices:=PopupWindow{
-   x:root.align-right ? root.width - self.width : 0px;y:root.up ? -self.height - 4px : root.height + 4px;
-   width:root.menu-width;height:min(7,root.options.length)*34px + 12px;
-   Rectangle{background:Theme.base;border-radius:13px;border-width:1px;border-color:Theme.sub.with-alpha(0.48);
-     scroll:=ScrollPane{x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;viewport-height:root.options.length*34px;
-      for option[i] in root.options:Rectangle{
-        y:34px*i;height:33px;width:scroll.visible-width;border-radius:8px;
-        background:pick-area.has-hover ? Theme.high : i==root.current ? Theme.low.with-alpha(0.62):transparent;
-        Txt{x:10px;width:parent.width - 18px;font-size:13px;text:option;color:i==root.current ? Theme.accent:Theme.ink;}
-        pick-area:=TouchArea{mouse-cursor:pointer;clicked=>{root.pick(i);choices.close();}}
-      }
-     }
-   }
- }
-}
-component NumberField inherits Rectangle{
- in property<int> value;
- in property<string> suffix;
- in property<bool> enabled:true;
- callback set(int);
- height:34px;min-width:82px;
- background:Theme.low.with-alpha(0.7);border-radius:10px;
- border-width:1px;border-color:input.has-focus ? Theme.accent : Theme.sub.with-alpha(0.22);
- opacity:root.enabled ? 1 : 0.53;
- changed value=>{if !input.has-focus {input.text=""+root.value / 10;}}
- Text{x:parent.width - 33px;width:31px;color:Theme.sub;vertical-alignment:center;text:root.suffix;font-size:12px;}
- input:=TextInput{x:7px;width:parent.width - 43px;vertical-alignment:center;single-line:true;enabled:root.enabled;
-   accessible-label:root.suffix;
-   color:Theme.ink;text:""+root.value / 10;font-size:13px;horizontal-alignment:right;
-   accepted=>{root.commit();}
-   changed has-focus=>{if self.has-focus {self.select-all();}else{root.commit();}}
- }
- function commit(){
-    if input.text.is-float() && round(input.text.to-float()*10)!=root.value {root.set(round(input.text.to-float()*10));}
-    input.text=""+root.value/10;
- }
-}
-component Icon inherits Soft {
- in property<string> code;
- width:34px;height:34px;border-radius:13px;
- Image{
-  width:20px;height:20px;x:7px;y:7px;colorize:Theme.accent;
-  source:root.code=="audio" ? @image-url("../assets/audio.svg") : root.code=="battery" ? @image-url("../assets/battery.svg") : root.code=="brightness" ? @image-url("../assets/brightness.svg") : root.code=="preview" ? @image-url("../assets/preview.svg") : root.code=="layout" ? @image-url("../assets/layout.svg") : root.code=="capture" ? @image-url("../assets/capture.svg") : root.code=="convert" ? @image-url("../assets/convert.svg") :   root.code=="camera" ? @image-url("../assets/camera.svg") :
-  root.code=="studio" ? @image-url("../assets/studio.svg") :
-  root.code=="clicker" ? @image-url("../assets/clicker.svg") :
-  root.code=="desktop" ? @image-url("../assets/desktop.svg") :
-  root.code=="cat" ? @image-url("../assets/cat.svg") :
-  root.code=="pets" ? @image-url("../assets/pets.svg") :
-  root.code=="timer" ? @image-url("../assets/timer.svg") :
-  root.code=="history" ? @image-url("../assets/history.svg") :
-  root.code=="tasks" ? @image-url("../assets/tasks.svg") :
-  root.code=="cooling" ? @image-url("../assets/cooling.svg") :
-  root.code=="home" ? @image-url("../assets/home.svg") :
-  root.code=="wall" ? @image-url("../assets/wall.svg") :
-  root.code=="voice" ? @image-url("../assets/voice.svg") :
-  root.code=="trace" ? @image-url("../assets/trace.svg") : @image-url("../assets/logo.svg");
- }
-}
+import {Card,Device,RouteRow,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Drop,NumberField,Icon,Glyph} from "controls.slint";
+import {Dashboard,Appearance,Navigation} from "catalog.slint";
 export component Hub inherits Window {
  default-font-family:"sTools Sans";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
  in property<string> version;
+ in-out property<bool> mint <=> Theme.mint;
+ in-out property<bool> overview;
+ in property<[Card]> featured;
+ in property<Card> selection;
+ in property<int> total;
+ in-out property<int> category;
+ in-out property<int> sort-order;
+ in-out property<length> detail-y;
+ in property<[Device]> quick-audio;
+ in property<[Device]> quick-brightness;
+ in property<[Device]> quick-battery;
+ in property<bool> camera-active;
+ in property<bool> camera-frame;
+ in property<int> camera-blur;
+ in property<int> camera-power:-1;
+ in property<bool> preview-wanted;
+ in property<bool> preview-valid;
+ in property<image> thumbnail;
+ in property<string> camera-note;
+ in property<[Shortcut]> selected-keys;
+ private property<bool> mint-bar:root.mint && root.top-tabs;
+ private property<bool> catalogue:root.page=="" || root.page=="active";
  in property<[Card]> cards;
  in-out property<bool> top-tabs;
  in-out property<int> columns:3;
@@ -296,7 +116,11 @@ export component Hub inherits Window {
  changed mixer=>{hint="";}
  changed width => {compact=root.height<680px || root.width<970px;}
  changed height => {compact=root.height<680px || root.width<970px;}
- HorizontalLayout{padding:root.compact ? 14px:24px;spacing:root.compact ? 16px:24px;
+ if root.mint-bar:Rectangle{x:0;y:0;width:root.width;height:64px;background:Theme.high;
+   Rectangle{y:parent.height - 1px;height:1px;background:Theme.edge;}
+ }
+ HorizontalLayout{padding:root.compact ? 14px:22px;padding-top:root.mint-bar ? 0px : root.compact ? 13px:18px;
+ padding-bottom:root.mint-bar ? 8px:14px;spacing:root.compact ? 16px:22px;
  if !root.top-tabs:Soft{width:root.compact ? 160px:176px;border-radius:25px;
  VerticalLayout{padding:root.compact ? 12px:16px;spacing:root.compact ? 9px:15px;
  HorizontalLayout{height:60px;spacing:8px;
@@ -314,8 +138,11 @@ export component Hub inherits Window {
  Btn{label:root.new-version=="" ? "Настройки" : "Настройки  •";selected:root.page=="settings";hit=>{root.nav("settings");}}
  Btn{label:"Выйти";hit=>{root.action("exit","",0);}}
  }}
- VerticalLayout{spacing:root.compact ? 7px:16px;
- HorizontalLayout{height:root.compact ? 44px:60px;spacing:root.compact ? 8px:16px;
+ VerticalLayout{spacing:root.compact ? 8px:12px;
+ if root.mint-bar:Navigation{compact:root.compact;page:root.page;update:root.new-version!="";
+   nav(id)=>{root.nav(id);}action(k,id,v)=>{root.action(k,id,v);}}
+ if root.mint-bar && !root.catalogue:Txt{height:36px;font-size:25px;font-weight:600;text:root.heading;}
+ if !root.mint-bar:HorizontalLayout{height:root.compact ? 44px:54px;spacing:root.compact ? 8px:16px;
  if root.top-tabs:Image{width:36px;height:36px;source:@image-url("../assets/stools.svg");}
  Txt{text:root.heading;font-size:28px;font-weight:600;horizontal-stretch:1;
  TouchArea{pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {root.action("drag","",0);}}}
@@ -330,7 +157,7 @@ export component Hub inherits Window {
  }
  }
  }
- if root.top-tabs:HorizontalLayout{spacing:root.compact ? 6px:10px;height:46px;
+ if root.top-tabs && !root.mint:HorizontalLayout{spacing:root.compact ? 6px:10px;height:46px;
   for name[i] in ["Каталог","Включены · "+root.count,"Аудиохаб","Мониторы","Заряд","Камера",root.new-version=="" ? "Настройки" : "Настройки  •"]:Btn{
    property<string> target:["","active","audio","brightness","battery","camera","settings"][i];
    horizontal-stretch:i==1 || i==6 ? 6 : (i==4 || i==5 ? 4 : 5);
@@ -339,70 +166,39 @@ export component Hub inherits Window {
   }
   Btn{width:root.compact ? 72px:86px;label:"Выйти";hit=>{root.action("exit","",0);}}
  }
- if root.page==""||root.page=="active":VerticalLayout{spacing:6px;
- HorizontalLayout{spacing:20px;height:54px;
- Soft{inset:true;height:42px;horizontal-stretch:1;
- Image{source:@image-url("../assets/search.svg");x:15px;y:12px;width:18px;height:18px;colorize:Theme.sub;}
- if root.query=="" && !find.has-focus:Txt{x:43px;width:parent.width - 50px;text:"Найти модуль";color:Theme.sub;}
- find:=TextInput{x:43px;width:parent.width - 56px;vertical-alignment:center;color:Theme.ink;single-line:true;text<=>root.query;edited=>{root.action("filter","",0);}}
+ if root.catalogue:Dashboard {
+    cards:root.cards; featured:root.featured; selected:root.selection;
+    columns:root.columns; overview:root.overview; with-heading:root.mint-bar; active-only:root.page=="active";
+    query<=>root.query;position<=>root.scroll-y;detail-y<=>root.detail-y;
+    category:root.category; sort-order:root.sort-order; count:root.count; total:root.total;
+    downloading:root.downloading;cleaning:root.cleaning;removal<=>root.removal;
+    audio:root.quick-audio;screens:root.quick-brightness;batteries:root.quick-battery;
+    guarded:root.guarded;ceiling:root.ceiling;sync:root.sync;widget-enabled:root.widget-enabled;
+    camera-active:root.camera-active; camera-frame:root.camera-frame;camera-blur:root.camera-blur;
+    camera-power:root.camera-power;camera-note:root.camera-note;thumbnail:root.thumbnail;
+    preview-wanted:root.preview-wanted;preview-valid:root.preview-valid;
+    selected-keys:root.selected-keys;
+    action(k,id,v)=>{root.action(k,id,v);}
+    nav(id)=>{root.nav(id);}
  }
- if root.query=="":Btn{width:176px;primary:true;label:root.cleaning ? "Удаление…" : root.downloading ? "Установка…" : "Скачать все";hit=>{root.action("install","all",0);}}
- if root.query!="":Btn{width:176px;label:"Сбросить поиск";hit=>{root.query="";root.action("filter","",0);}}
- }
- if root.cards.length==0:Txt{text:"Здесь пока пусто. Откройте каталог или измените поиск.";height:80px;}
- grid:=ScrollPane{
-  property<int> cols:min(root.columns,max(2,floor((self.width - 17px) / 170px)));
-  position<=>root.scroll-y;
-  viewport-height:ceil(root.cards.length / self.cols)*132px;
-  for m[i] in root.cards:Rectangle{
-   width:grid.visible-width / grid.cols;height:132px;
-   x:mod(i,grid.cols)*self.width;y:floor(i/grid.cols)*self.height;
-   Soft{x:7px;y:7px;width:parent.width - 14px;height:118px;border-radius:17px;
-    VerticalLayout{padding:11px;spacing:1px;
-     HorizontalLayout{height:34px;spacing:10px;Icon{code:m.id;inset:m.active;}
-      Txt{text:m.title;font-weight:600;font-size:14px;wrap:word-wrap;horizontal-stretch:1;}}
-     Txt{text:root.removal==m.id ? (m.id=="camera" ? "Удалить данные и sTools Camera?" : "Удалить все данные модуля?") : m.info;color:root.removal==m.id ? Theme.accent : Theme.sub;font-size:12px;wrap:word-wrap;height:32px;}
-     if m.stopping || m.installing:Txt{height:28px;color:Theme.sub;font-size:13px;text:m.stopping ? "Выключение…" : root.cleaning ? "Удаление…" : "Установка…";}
-     if !m.stopping && !m.installing && root.removal==m.id:HorizontalLayout{spacing:4px;height:28px;
-      FlatButton{label:"Отмена";hit=>{root.removal="";}}
-      FlatButton{label:"Удалить";accent:true;hit=>{root.removal="";root.action("remove",m.id,0);}}
-     }
-     if !m.stopping && !m.installing && root.removal!=m.id:HorizontalLayout{spacing:grid.cols==4 ? 4px : 8px;height:28px;
-      if !m.installed && !m.removable:Txt{text:m.size;color:Theme.sub;font-size:12px;horizontal-stretch:1;}
-      if m.removable:FlatButton{width:38px;label:"Удалить";glyph:@image-url("../assets/trash.svg");icon-only:true;hit=>{if !root.downloading {root.removal=m.id;}}}
-      if m.active && m.id!="desktop":FlatButton{label:"Открыть";hit=>{root.nav(m.id);}}
-      if m.active && m.id=="desktop":Txt{text:"Работает";color:Theme.sub;font-size:13px;}
-      if (m.installed || m.removable) && !m.active:Rectangle{horizontal-stretch:1;}
-      if m.ready && m.installed:Switch{on:m.active;label:(m.active ? "Выключить " : "Включить ")+m.title;hit=>{root.action("toggle",m.id,0);}}
-      if m.ready && !m.installed:FlatButton{label:"Скачать";width:grid.cols==4 ? 71px : 87px;accent:true;hit=>{root.action("install",m.id,0);}}
-     }
+ if root.page=="settings":VerticalLayout{spacing:14px;
+   HorizontalLayout{height:42px;spacing:root.compact ? 8px:14px;
+    for name[i] in ["Общие","Оформление",root.compact ? "Клавиши":"Горячие клавиши",root.compact ? "Копия":"Резервная копия","Хранилище"]:Btn{
+      property<int> index:[0,4,1,2,3][i];
+      label:name;selected:root.tab==self.index;horizontal-stretch:i==0 ? 4 : i==1 || i==4 ? 6:7;
+      hit=>{root.scroll-y=0px;root.tab=self.index;root.confirm=false;root.passkey="";root.removal="";
+      root.selected-key=-1;if self.index==3 {root.action("storage","",0);}}
     }
    }
-  }
- }}
- if root.page=="settings":VerticalLayout{spacing:16px;
-   HorizontalLayout{height:42px;spacing:16px;
-    Btn{label:"Общие";selected:root.tab==0;hit=>{root.scroll-y=0px;root.tab=0;root.confirm=false;root.passkey="";}}
-    Btn{label:"Горячие клавиши";selected:root.tab==1;hit=>{root.scroll-y=0px;root.tab=1;root.confirm=false;root.passkey="";}}
-    Btn{label:"Резервная копия";selected:root.tab==2;hit=>{root.scroll-y=0px;root.tab=2;}}
-    Btn{label:"Хранилище";selected:root.tab==3;hit=>{root.scroll-y=0px;root.tab=3;root.confirm=false;root.passkey="";root.action("storage","",0);}}
-   }
-   if root.tab==0:options:=ScrollPane{viewport-height:535px;position<=>root.scroll-y;
-    VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:515px;spacing:12px;
+   if root.tab==4:Appearance{top:root.top-tabs;cols:root.columns;overview:root.overview;position<=>root.scroll-y;
+      action(k,id,v)=>{root.action(k,id,v);}}
+ if root.tab==0:options:=ScrollPane{viewport-height:437px;position<=>root.scroll-y;
+    VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:417px;spacing:12px;
      HorizontalLayout{height:36px;spacing:14px;
       Txt{text:"Запускать в трее вместе с Windows";horizontal-stretch:1;}
       Switch{label:"Автозапуск";on:root.autostart;hit=>{root.action("autorun","",0);}}
      }
-     HorizontalLayout{height:38px;spacing:14px;
-      Txt{text:"Панель вкладок";horizontal-stretch:1;}
-      Btn{width:108px;label:"Слева";selected:!root.top-tabs;hit=>{root.action("top-tabs","",0);}}
-      Btn{width:108px;label:"Сверху";selected:root.top-tabs;hit=>{root.action("top-tabs","",1);}}
-     }
-     HorizontalLayout{height:38px;spacing:14px;
-      Txt{text:"Карточек в строке";horizontal-stretch:1;}
-      Btn{width:108px;label:"3";selected:root.columns==3;hit=>{root.action("columns","",3);}}
-      Btn{width:108px;label:"4";selected:root.columns==4;hit=>{root.action("columns","",4);}}
-     }
+
      HorizontalLayout{height:52px;spacing:16px;
       VerticalLayout{Txt{text:"Папка снимков";}Txt{text:root.capture-folder;color:Theme.sub;font-size:13px;}}
       Btn{width:154px;label:root.capture-active ? "Выбрать папку" : "К модулю снимков";hit=>{if root.capture-active {root.action("capture-folder","",0);}else{root.nav("capture");}}}
@@ -774,9 +570,9 @@ export component Hub inherits Window {
  if root.page=="audio" && !d.output && !d.session:FlatButton{label:"Шумодав";width:85px;hit=>{root.action("eq",d.key,1);}}
  if root.page=="audio" && d.level>=0:FlatButton{width:46px;icon-only:true;glyph:d.muted ? @image-url("../assets/muted.svg") : @image-url("../assets/speaker.svg");label:d.muted ? "Включить звук" : "Заглушить";accent:d.muted;hit=>{root.action("mute",d.key,0);}}
  }}}}}
- Txt{text:root.removal!="" && (root.page=="" || root.page=="active") ? "Удалятся программа, её загрузки, настройки и история. Сохранённые снимки и записи останутся." : root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? (root.bus-ready ? "Нажмите «Авто», чтобы перейти на ручную громкость приложения. Общий порог Gaming и Chat сохранится." : "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца сеанса. Ручной уровень может превышать порог.") : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:42px;wrap:word-wrap;font-size:14px;color:Theme.sub;}
+ Txt{text:root.removal!="" && (root.page=="" || root.page=="active") ? "Удалятся программа, её загрузки, настройки и история. Сохранённые снимки и записи останутся." : root.hint!="" ? root.hint : root.devices.length==0 && (root.page=="battery"||root.page=="brightness"||root.page=="audio") ? "" : root.page=="audio" && root.mixer && root.guarded && root.has-sessions ? (root.bus-ready ? "Нажмите «Авто», чтобы перейти на ручную громкость приложения. Общий порог Gaming и Chat сохранится." : "Нажмите «Авто», чтобы исключить приложение из автогромкости до конца сеанса. Ручной уровень может превышать порог.") : root.page=="audio" && root.mixer ? "Наведите на название, чтобы увидеть его полностью. Список под ползунком назначает приложению звуковой канал." : root.status;height:root.catalogue ? (root.status=="" && root.removal=="" ? 0px:30px) : 40px;wrap:word-wrap;font-size:root.catalogue ? 12px:14px;color:Theme.sub;}
  }}
- TouchArea{x:0;y:0;height:root.compact ? 59px:86px;width:root.width - 233px;
+ if !root.mint-bar:TouchArea{x:0;y:0;height:root.compact ? 55px:72px;width:root.width - 233px;
  pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {root.action("drag","",0);}}}
  TouchArea{x:root.width - 15px;y:root.height - 15px;width:15px;height:15px;mouse-cursor:nwse-resize;
  pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.down{root.action("resize","",0);}}}
@@ -790,16 +586,21 @@ component BrightAction inherits Rectangle {
     in property<string> description: label;
     in property<float> factor: 1;
     in property<bool> night;
+    in property<bool> mint;
     in property<bool> large;
     in property<bool> selected;
     in property<bool> available: true;
     callback hit();
-    private property<color> accent: night ? #ff794e : #d63b10;
-    private property<color> ink: night ? #f5f6f8 : #18191c;
-    border-radius: 9px * factor;
+    private property<color> accent: mint ? (night ? #83dcca : #222831) : night ? #ff794e : #d63b10;
+    private property<color> ink: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f6f8 : #18191c;
+    private property<color> on-accent: night ? #132c29 : #ffffff;
+    border-radius: (mint ? 14px : 9px) * factor;
     border-width: 1px;
-    border-color: focus.has-focus || (tap.has-hover && available) ? accent : ink.with-alpha(0.13);
-    background: tap.pressed || selected ? accent.with-alpha(0.15)
+    border-color: mint ? (focus.has-focus ? (selected ? on-accent : accent) : transparent)
+        : focus.has-focus || (tap.has-hover && available) ? accent : ink.with-alpha(0.13);
+    background: mint ? (selected ? accent : tap.pressed ? (night ? #343b43 : #e1e6eb)
+        : tap.has-hover && available ? (night ? #2c3037 : #eef0f4) : night ? #202226 : #ffffff)
+        : tap.pressed || selected ? accent.with-alpha(0.15)
         : tap.has-hover && available ? ink.with-alpha(0.12) : ink.with-alpha(0.055);
     accessible-role: button;
     accessible-label: description;
@@ -807,7 +608,7 @@ component BrightAction inherits Rectangle {
     accessible-action-default => { if root.available { root.hit(); } }
     Text {
         text: root.label;
-        color: !root.available ? root.ink.with-alpha(0.38) : root.selected ? root.accent : root.ink;
+        color: !root.available ? root.ink.with-alpha(0.38) : root.selected ? (root.mint ? root.on-accent : root.accent) : root.ink;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -830,6 +631,7 @@ export component BrightPanel inherits Window {
     no-frame: true;
     always-on-top: true;
     in property<bool> night;
+    in property<bool> mint;
     in property<[Device]> screens;
     in property<string> message;
     in property<bool> warning;
@@ -843,10 +645,11 @@ export component BrightPanel inherits Window {
     callback toggle-sync();
     callback drag(int);
     callback adjust(int);
-    background: night ? #191a1d : #f6f5f3;
-    private property<color> fg: night ? #f5f6f8 : #18191c;
-    private property<color> muted: night ? #b3b7be : #62656b;
-    private property<color> orange: night ? #ff794e : #d63b10;
+    background: mint ? (night ? #151619 : #f5f6f8) : night ? #191a1d : #f6f5f3;
+    private property<color> fg: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f6f8 : #18191c;
+    private property<color> muted: mint ? (night ? #b2b7c0 : #60656e) : night ? #b3b7be : #62656b;
+    private property<color> accent: mint ? (night ? #83dcca : #006b60) : night ? #ff794e : #d63b10;
+    private property<color> track: mint ? (night ? #343b43 : #e1e6eb) : muted;
     private property<length> row-height: 84px * factor;
     preferred-width: 372px * factor;
     preferred-height: ((warning && screens.length > 0) ? 125px : 98px) * factor
@@ -886,7 +689,7 @@ export component BrightPanel inherits Window {
                 }
             }
             BrightAction {
-                night: root.night; factor: root.factor; width: 30px * root.factor;
+                night: root.night; mint: root.mint; factor: root.factor; width: 30px * root.factor;
                 label: "−"; description: "Уменьшить панель"; large: true;
                 available: root.panel-zoom > 75;
                 hit => { root.adjust(-1); }
@@ -901,18 +704,18 @@ export component BrightPanel inherits Window {
                 vertical-alignment: center;
             }
             BrightAction {
-                night: root.night; factor: root.factor; width: 30px * root.factor;
+                night: root.night; mint: root.mint; factor: root.factor; width: 30px * root.factor;
                 label: "+"; description: "Увеличить панель"; large: true;
                 available: root.panel-zoom < 175;
                 hit => { root.adjust(1); }
             }
             BrightAction {
-                night: root.night; factor: root.factor; width: 66px * root.factor;
+                night: root.night; mint: root.mint; factor: root.factor; width: 66px * root.factor;
                 label: "К трею"; description: "Вернуть к трею и сбросить масштаб до 100%";
                 hit => { root.adjust(0); }
             }
             BrightAction {
-                night: root.night; factor: root.factor; width: 30px * root.factor;
+                night: root.night; mint: root.mint; factor: root.factor; width: 30px * root.factor;
                 label: "×"; description: "Закрыть панель"; large: true;
                 hit => { root.close-panel(); }
             }
@@ -932,7 +735,7 @@ export component BrightPanel inherits Window {
             text: "Монитор не подтвердил яркость";
             height: 21px * root.factor;
             vertical-alignment: center;
-            color: root.orange;
+            color: root.mint ? (root.night ? #ffad95 : #b73b1c) : root.accent;
             font-size: 13px * root.factor;
             font-weight: 600;
             overflow: elide;
@@ -950,15 +753,21 @@ export component BrightPanel inherits Window {
                 height: root.row-height;
                 y: i * root.row-height;
                 width: screens-list.visible-width;
+                if root.mint: Rectangle {
+                    height: parent.height - 4px * root.factor;
+                    border-radius: 15px * root.factor;
+                    background: root.night ? #202226 : #ffffff;
+                }
                 VerticalLayout {
-                    padding-left: 3px * root.factor;
-                    padding-right: 6px * root.factor;
+                    padding-left: (root.mint ? 12px : 3px) * root.factor;
+                    padding-right: (root.mint ? 12px : 6px) * root.factor;
                     spacing: 4px * root.factor;
                     Text {
                         text: d.title;
                         overflow: elide;
                         color: root.fg;
-                        font-size: 16px * root.factor;
+                        font-size: (root.mint ? 14px : 16px) * root.factor;
+                        font-weight: root.mint ? 600 : 400;
                         vertical-alignment: center;
                         height: 28px * root.factor;
                     }
@@ -986,14 +795,17 @@ export component BrightPanel inherits Window {
                             accessible-value-step: root.step;
                             accessible-action-increment => { root.change(d.key, min(100, d.level + root.step)); }
                             accessible-action-decrement => { root.change(d.key, max(0, d.level - root.step)); }
-                            Rectangle { height: 4px * root.factor; border-radius: 2px * root.factor; background: root.muted; }
-                            Rectangle { x: 0px; height: 4px * root.factor; width: bar.width * bar.fraction; background: root.orange; }
+                            Rectangle { height: (root.mint ? 6px : 4px) * root.factor;
+                                border-radius: self.height / 2; background: root.track; }
+                            Rectangle { x: 0px; height: (root.mint ? 6px : 4px) * root.factor;
+                                border-radius: root.mint ? self.height / 2 : 0px;
+                                width: bar.width * bar.fraction; background: root.accent; }
                             Rectangle {
                                 x: (bar.width - bar.thumb) * bar.fraction;
                                 width: bar.thumb;
-                                height: 38px * root.factor;
-                                border-radius: 4px * root.factor;
-                                background: root.orange;
+                                height: root.mint ? self.width : 38px * root.factor;
+                                border-radius: root.mint ? self.width / 2 : 4px * root.factor;
+                                background: root.accent;
                             }
                             touch := TouchArea {
                                 mouse-cursor: pointer;
@@ -1016,7 +828,8 @@ export component BrightPanel inherits Window {
                             width: 39px * root.factor;
                             text: round(bar.fraction * 100);
                             font-size: 17px * root.factor;
-                            color: root.fg;
+                            font-weight: root.mint ? 600 : 400;
+                            color: root.mint ? root.accent : root.fg;
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
@@ -1028,14 +841,14 @@ export component BrightPanel inherits Window {
             height: 28px * root.factor;
             spacing: 8px * root.factor;
             BrightAction {
-                night: root.night; factor: root.factor; horizontal-stretch: 1;
+                night: root.night; mint: root.mint; factor: root.factor; horizontal-stretch: 1;
                 label: root.sync ? "Вместе  ·  Вкл" : "Вместе  ·  Выкл";
                 description: "Регулировать все экраны вместе";
                 selected: root.sync;
                 hit => { root.toggle-sync(); }
             }
             BrightAction {
-                night: root.night; factor: root.factor; horizontal-stretch: 1;
+                night: root.night; mint: root.mint; factor: root.factor; horizontal-stretch: 1;
                 label: "Открыть sTools";
                 hit => { root.open-app(); }
             }

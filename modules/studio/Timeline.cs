@@ -206,7 +206,7 @@ sealed class StudioTimeline : Control
         {
             var box=new Rectangle(x-Edge/2,y-2,Edge,strip.Height+4);
             MediaStyle.Pill(g,box,Edge/3,MediaStyle.Primary,MediaStyle.Primary);
-            g.DrawLine(Pens.White,x,y+strip.Height/3,x,bottom-strip.Height/3);
+            using(var grip=new Pen(MediaStyle.OnPrimary))g.DrawLine(grip,x,y+strip.Height/3,x,bottom-strip.Height/3);
         }
         int head=At(position);
         using(var outline=new Pen(Color.FromArgb(90,MediaStyle.Surface),4))

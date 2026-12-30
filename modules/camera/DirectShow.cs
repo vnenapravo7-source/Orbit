@@ -95,13 +95,14 @@ public sealed partial class VideoInput : IDisposable
     interface StreamConfig
     {
         [PreserveSig] int SetFormat(IntPtr media);
-        void GetFormat();
+        [PreserveSig] int GetFormat(out IntPtr media);
         [PreserveSig] int GetNumberOfCapabilities(out int count, out int size);
         [PreserveSig] int GetStreamCaps(int index, out IntPtr media, IntPtr caps);
     }
     sealed class Mode
     {
         public int Index;
+        public Guid Subtype;
         public long Interval, Score;
         public bool NativeRate,Compressed;
     }
@@ -139,6 +140,42 @@ public sealed partial class VideoInput : IDisposable
         StreamConfig cfg;
         if (b.Find(ref capture, ref video, (Filter)source, ref iid, out cfg) != 0 || cfg == null)
             return;
+        try { ChooseMode(cfg,info,target,requestedHeight,qualityFirst); }
+        finally { Release(cfg); }
+    }
+    static readonly Guid Info2=new Guid("F72A76A0-EB0A-11D0-ACE4-0000C0CC16BA");
+    Guid rejectedSubtype;
+    bool alternate;
+    static long ReadBack(StreamConfig cfg,Guid info,int target,int requestedHeight,bool qualityFirst)
+    {
+        IntPtr ptr;
+        if(cfg.GetFormat(out ptr)!=0 || ptr==IntPtr.Zero)return Int64.MinValue;
+        var m=(Media)Marshal.PtrToStructure(ptr,typeof(Media));
+        try
+        {
+            int header=m.format==info?48:m.format==Info2?72:0;
+            if(m.data==IntPtr.Zero || header==0 || m.length<header+40)return Int64.MinValue;
+            int h=Marshal.ReadInt32(m.data,header+8);
+            return h==Int32.MinValue?Int64.MinValue:ModeScore(Marshal.ReadInt32(m.data,header+4),
+                Math.Abs(h),Marshal.ReadInt64(m.data,40),target,requestedHeight,qualityFirst);
+        }
+        finally { FreeMedia(ptr,m); }
+    }
+    static bool SetMode(StreamConfig cfg,IntPtr caps,Mode mode)
+    {
+        IntPtr ptr;
+        if(cfg.GetStreamCaps(mode.Index,out ptr,caps)!=0 || ptr==IntPtr.Zero)return false;
+        var m=(Media)Marshal.PtrToStructure(ptr,typeof(Media));
+        try
+        {
+            if(m.data==IntPtr.Zero || m.length<48 || m.subtype!=mode.Subtype)return false;
+            Marshal.WriteInt64(m.data,40,mode.Interval);
+            return cfg.SetFormat(ptr)==0;
+        }
+        finally { FreeMedia(ptr,m); }
+    }
+    void ChooseMode(StreamConfig cfg,Guid info,int target,int requestedHeight,bool qualityFirst)
+    {
         IntPtr caps = IntPtr.Zero;
         try
         {
@@ -147,7 +184,6 @@ public sealed partial class VideoInput : IDisposable
                 return;
             caps = Marshal.AllocCoTaskMem(size);
             var modes = new List<Mode>();
-            var info2=new Guid("F72A76A0-EB0A-11D0-ACE4-0000C0CC16BA");
             for (int i = 0; i < length; i++)
             {
                 IntPtr ptr;
@@ -156,8 +192,8 @@ public sealed partial class VideoInput : IDisposable
                 var m = (Media)Marshal.PtrToStructure(ptr, typeof(Media));
                 try
                 {
-                    if (m.data==IntPtr.Zero) continue;
-                    int header=m.format==info ? 48 : m.format==info2 ? 72 : 0;
+                    if (m.data==IntPtr.Zero || (rejectedSubtype!=Guid.Empty && m.subtype==rejectedSubtype)) continue;
+                    int header=m.format==info ? 48 : m.format==Info2 ? 72 : 0;
                     if (header==0 || m.length<header+40) continue;
                     int w=Marshal.ReadInt32(m.data,header+4), h=Marshal.ReadInt32(m.data,header+8);
                     if (h==Int32.MinValue) continue;
@@ -169,7 +205,7 @@ public sealed partial class VideoInput : IDisposable
                     {
                         long score=ModeScore(w,h,interval,target,requestedHeight,qualityFirst);
                         if (score!=Int64.MinValue)
-                            modes.Add(new Mode{Index=i,Interval=interval,Score=score,NativeRate=interval==usual,
+                            modes.Add(new Mode{Index=i,Subtype=m.subtype,Interval=interval,Score=score,NativeRate=interval==usual,
                                 Compressed=(long)w*h*10000000/interval>=50000000 &&
                                     m.subtype==new Guid("47504A4D-0000-0010-8000-00AA00389B71")});
                     }
@@ -178,26 +214,30 @@ public sealed partial class VideoInput : IDisposable
             }
             // Prefer a supported MJPG profile over equivalent raw UVC modes
             // that can silently stall on a shared/low-bandwidth USB bus.
+            Mode best=null,last=null;
+            long scoreBest=Int64.MinValue;
+            int accepted=0,probes=0;
             foreach (var mode in modes.OrderByDescending(option=>option.Score)
                 .ThenByDescending(option=>option.Compressed).ThenByDescending(option=>option.NativeRate))
             {
-                IntPtr ptr;
-                if (cfg.GetStreamCaps(mode.Index,out ptr,caps)!=0 || ptr==IntPtr.Zero) continue;
-                var m=(Media)Marshal.PtrToStructure(ptr,typeof(Media));
-                try
-                {
-                    if (m.data==IntPtr.Zero || m.length<48) continue;
-                    Marshal.WriteInt64(m.data,40,mode.Interval);
-                    if (cfg.SetFormat(ptr)==0) return;
-                }
-                finally { FreeMedia(ptr,m); }
+                if(mode.Score<=scoreBest || best!=null && ++probes>8)break;
+                if(!SetMode(cfg,caps,mode))continue;
+                last=mode;
+                // S_OK can mean the driver substituted another mode. Only
+                // probe a better advertised choice, never reopen a live graph.
+                long actual=ReadBack(cfg,info,target,requestedHeight,qualityFirst);
+                if(actual==Int64.MinValue){if(best==null)best=mode;break;}
+                if(actual>scoreBest){scoreBest=actual;best=mode;}
+                if(actual>=mode.Score || ++accepted>=3)break;
+            }
+            if(best!=null)
+            {
+                if(best!=last && !SetMode(cfg,caps,best))best=last;
+                alternate=modes.Any(m=>m.Subtype!=best.Subtype && m.Score==best.Score);
+                rejectedSubtype=best.Subtype;
             }
         }
-        finally
-        {
-            Marshal.FreeCoTaskMem(caps);
-            Release(cfg);
-        }
+        finally { Marshal.FreeCoTaskMem(caps); }
     }
     [ComImport, Guid("C6E13360-30AC-11D0-A18C-00A0C9118956"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface ProcAmp
@@ -496,9 +536,17 @@ public sealed partial class VideoInput : IDisposable
         catch(COMException error)
         {
             // Some capture pins accept an MJPEG/YUY2 profile but the
-            // DirectShow decoder cannot connect it to RGB24. Rebuild once
-            // with the driver's default on the very same device only.
+            // DirectShow decoder cannot connect it to RGB24. Retry only
+            // on the same physical device and only on a format error.
             if(String.IsNullOrEmpty(expected) || !FormatError(error.ErrorCode))throw;
+            // One alternate encoding at the same rank (e.g. MJPG to YUY2)
+            // before the final driver default. Preserve the device identity.
+            if(alternate)
+            {
+                closing=false;
+                try { Connect(index,fps,ready,requestedHeight,expected,qualityFirst,true); return; }
+                catch(COMException retry) { if(!FormatError(retry.ErrorCode))throw; }
+            }
             System.Diagnostics.Trace.WriteLine("Camera profile failed, retrying driver default. "+error.Message);
             closing=false;
             Connect(index,fps,ready,requestedHeight,expected,qualityFirst,false);
@@ -506,7 +554,8 @@ public sealed partial class VideoInput : IDisposable
     }
     internal static bool FormatError(int code)
     {
-        return code==unchecked((int)0x80040207) || code==unchecked((int)0x80040217) ||
+        return code==unchecked((int)0x80040200) || code==unchecked((int)0x80040201) ||
+               code==unchecked((int)0x80040248) || code==unchecked((int)0x80040207) || code==unchecked((int)0x80040217) ||
                code==unchecked((int)0x80040218) || code==unchecked((int)0x8004022a);
     }
     void Connect(int index,int fps,Action ready,int requestedHeight,string expected,bool qualityFirst,bool chooseFormat)
@@ -566,7 +615,7 @@ public sealed partial class VideoInput : IDisposable
             // capture with the UI thread. Copy only once while BufferCB owns the memory.
             grab.Buffer(0);
             grab.Callback(signal,1);
-            hasSample=false;sampleTime=Environment.TickCount;
+            available=false;frameError=null;hasSample=false;sampleTime=Environment.TickCount;
             ((Playback)graph).Run();
             running = true;
         }

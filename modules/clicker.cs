@@ -97,9 +97,9 @@ class Tool : Orbit
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
     static readonly bool dark=Surface.GetBrightness()<.5f;
-    static readonly Color field=dark ? Color.FromArgb(21,23,26) : Color.FromArgb(249,248,247);
-    static readonly Color border=dark ? Color.FromArgb(54,57,62) : Color.FromArgb(209,205,202);
-    static readonly Color muted=dark ? Color.FromArgb(188,190,195) : Color.FromArgb(91,89,90);
+    static readonly Color field=MintTheme.Enabled ? MintTheme.Card : dark ? Color.FromArgb(21,23,26) : Color.FromArgb(249,248,247);
+    static readonly Color border=MintTheme.Enabled ? MintTheme.Edge : dark ? Color.FromArgb(54,57,62) : Color.FromArgb(209,205,202);
+    static readonly Color muted=MintTheme.Enabled ? MintTheme.Sub : dark ? Color.FromArgb(188,190,195) : Color.FromArgb(91,89,90);
     static GraphicsPath Round(Rectangle r,int d)
     {
         var path=new GraphicsPath();
@@ -135,7 +135,7 @@ class Tool : Orbit
             using(var path=Round(track,h))
             using(var fill=new SolidBrush(Checked && Enabled ? Accent : border))
                 g.FillPath(fill,path);
-            using(var knob=new SolidBrush(!Enabled ? muted : Checked ? Color.White : Ink))
+            using(var knob=new SolidBrush(!Enabled ? muted : Checked ? (MintTheme.Enabled?MintTheme.OnPrimary:Color.White) : Ink))
                 g.FillEllipse(knob,track.X+gap+(Checked?h:0),track.Y+gap,h-gap*2,h-gap*2);
             TextRenderer.DrawText(g,Text,Font,new Rectangle(track.Right+6,0,Width-track.Right-6,Height),
                 Enabled ? Ink : muted,middle);
@@ -424,6 +424,12 @@ class Tool : Orbit
         disabled=true;
         Stop("Остановлено");
         timer.Dispose();
+    }
+    protected override void CatalogAction(char code,int hostPid)
+    {
+        if(disabled)return;
+        if(code=='X' && (plan!=null || picking))Stop("Остановлено");
+        if(code=='P' && plan==null && !picking){Reveal();Pick();}
     }
     protected override void Open()
     {

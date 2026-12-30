@@ -97,15 +97,18 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
             {
                 if r.key == key {
                     match r.action.as_str() {
+                        "mute-set" if matches!(r.value, 0 | 1) => {
+                            v.SetMute(r.value == 1, null())?
+                        }
                         "mute" => v.SetMute(!v.GetMute()?.as_bool(), null())?,
                         "set" => v.SetMasterVolumeLevelScalar(gain, null())?,
                         _ => {}
                     }
                 }
-                (
-                    v.GetMasterVolumeLevelScalar().map_or(-1, pct),
-                    v.GetMute().is_ok_and(|v| v.as_bool()),
-                )
+                match (v.GetMasterVolumeLevelScalar(), v.GetMute()) {
+                    (Ok(level), Ok(muted)) => (pct(level), muted.as_bool()),
+                    _ => (-1, false),
+                }
             } else {
                 (-1, false)
             };
@@ -328,7 +331,11 @@ fn listen(
         let result = serde_json::from_str::<Request>(&line)
             .map_err(|e| e.to_string())
             .and_then(|r| {
-                if matches!(r.action.as_str(), "" | "set" | "prefer" | "mute") {
+                if matches!(r.action.as_str(), "" | "set" | "prefer" | "mute")
+                    || r.action == "mute-set"
+                        && matches!(r.value, 0 | 1)
+                        && (r.key.starts_with("in:") || r.key.starts_with("out:"))
+                {
                     run(r)
                 } else {
                     Err("Нет такой команды".to_owned())
@@ -339,6 +346,33 @@ fn listen(
         output.flush()?;
     }
     Ok(())
+}
+#[test]
+fn explicit_mute_is_endpoint_only_and_boolean() {
+    for (key, value, valid) in [
+        ("in:mic", 1, true),
+        ("out:speaker", 0, true),
+        ("app:1", 1, false),
+        ("in:mic", 2, false),
+    ] {
+        let request = Request {
+            key: key.into(),
+            action: "mute-set".into(),
+            value,
+        };
+        let input = serde_json::to_vec(&request).unwrap();
+        let mut output = Vec::new();
+        listen(&input[..], &mut output, |r| {
+            assert_eq!(r.key, key);
+            assert_eq!(r.value, value);
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Output>(&output).unwrap().is_ok(),
+            valid
+        );
+    }
 }
 #[test]
 fn endpoint_control_frames_stay_synchronized() {

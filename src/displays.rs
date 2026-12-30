@@ -265,6 +265,7 @@ impl State {
         };
         self.fly.set_panel_zoom(zoom(self.pref(ZOOM, 100)));
         self.fly.set_night(ui.get_dark());
+        self.fly.set_mint(ui.get_mint());
         self.fly.set_sync(ui.get_sync());
         self.fly.set_step(ui.get_step());
         self.fly.set_message("Поиск экранов…".into());
@@ -411,6 +412,13 @@ impl State {
         }
     }
     pub fn display_command(&mut self, ui: &Hub, key: &str, value: i32) -> Status {
+        let result = self.apply_level(ui, key, value);
+        // The tray, settings and dashboard all change the same screen levels.
+        // A synchronized write can succeed for only a subset of monitors.
+        self.quick_screens(ui);
+        result
+    }
+    fn apply_level(&mut self, ui: &Hub, key: &str, value: i32) -> Status {
         if !self
             .cache
             .get("brightness")

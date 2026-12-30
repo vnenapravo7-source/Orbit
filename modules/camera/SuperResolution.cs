@@ -74,7 +74,9 @@ sealed partial class SuperResolution:IDisposable
                 // Never fuse pixels from the previous backdrop into this one.
                 // The portrait worker has its own epoch for feature changes.
                 if(current.Background!=options.Background || current.Image!=options.Image ||
-                    current.Features!=options.Features || current.BlurMix!=options.BlurMix)
+                    current.Features!=options.Features || current.Blur!=options.Blur ||
+                    current.Diffusion!=options.Diffusion || current.Separation!=options.Separation ||
+                    current.EdgeStability!=options.EdgeStability || current.DepthAmount!=options.DepthAmount)
                     motion.Dispose();
                 foreach(var id in active.Keys.Where(id=>!Has(options.Features,id)).ToArray())Drop(id);
             }
@@ -90,13 +92,17 @@ sealed partial class SuperResolution:IDisposable
         count++;
         refresh=count%160==0;
     }
+    internal byte[] BackgroundDepth{get;private set;}
+    internal int BackgroundDepthAmount{get;private set;}
     internal PersonMask RefineMask(Bitmap frame,CameraOptions options,PersonMask fallback)
     {
         BeginFrame(options);
+        BackgroundDepth=null;BackgroundDepthAmount=0;
         Effect mask=options.Features;
         if(options.CompareOriginal || options.Hidden)return fallback;
         bool face=Has(mask,Effect.Framing),hair=Has(mask,Effect.Hair) && options.Background!=Backdrop.Off;
-        bool depth=Has(mask,Effect.Depth) && options.Background==Backdrop.Off;
+        bool variable=options.Background==Backdrop.Blur;
+        bool depth=Has(mask,Effect.Depth) && options.DepthAmount>0 && (options.Background==Backdrop.Off || variable);
         if(!depth)sample.Standby|=mask&Effect.Depth;
         bool videoMatte=Has(mask,Effect.VideoMatte) && options.Background!=Backdrop.Off;
         if(!face && !hair && !depth && !videoMatte)
@@ -120,6 +126,16 @@ sealed partial class SuperResolution:IDisposable
         if(PortraitEngine.HairFlag(cpu))sample.Cpu|=mask&Effect.Hair;
         if(PortraitEngine.VideoFlag(cpu))sample.Cpu|=mask&Effect.VideoMatte;
         if(PortraitEngine.DepthFlag(cpu))sample.Cpu|=mask&Effect.Depth;
+        // Vary the masked background kernel only. Never run a second
+        // defocus pass on the person or a replacement image.
+        if(depth && variable && !Has(sample.Failed,Effect.Depth))
+        {
+            int strength;
+            BackgroundDepth=portrait.RecentDepth(options.DepthAmount,out strength);
+            BackgroundDepthAmount=strength;
+            if(BackgroundDepth==null)sample.Waiting|=Effect.Depth;
+            else sample.Applied|=Effect.Depth;
+        }
         if(!hair && !videoMatte)return fallback;
         var better=portrait.Refine(fallback);
         Effect refine=videoMatte?Effect.VideoMatte:Effect.Hair;
@@ -194,11 +210,12 @@ sealed partial class SuperResolution:IDisposable
             if(portrait!=null)
             {
                 var previous=measure?FrameProbe.Read(frame):null;
-                portrait.Apply(ref frame,options.FrameSpeed);
+                bool standalone=options.Background==Backdrop.Off;
+                portrait.Apply(ref frame,options.FrameSpeed,standalone && Has(features,Effect.Depth),options.DepthAmount);
                 sample.Face=portrait.OutputFace;
                 if(Has(features,Effect.Framing) && sample.Face.IsEmpty)sample.Waiting|=Effect.Framing;
-                if(Has(features,Effect.Depth) && !Has(sample.Standby,Effect.Depth) && !portrait.UsedDepth)sample.Waiting|=Effect.Depth;
-                Track(features&(Effect.Framing|Effect.Depth)&~(sample.Waiting|sample.Standby|sample.Failed),previous,frame);
+                if(standalone && Has(features,Effect.Depth) && !Has(sample.Standby,Effect.Depth) && !portrait.UsedDepth)sample.Waiting|=Effect.Depth;
+                Track(features&(standalone?Effect.Framing|Effect.Depth:Effect.Framing)&~(sample.Waiting|sample.Standby|sample.Failed),previous,frame);
             }
             bool geometry=Has(features,Effect.Stabilize|Effect.Lens),multi=Has(features,Effect.MultiFrame);
             if(!options.PrioritizeQuality && options.QualityTier>=2)

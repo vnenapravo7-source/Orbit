@@ -269,6 +269,7 @@ impl Content {
             .collect::<Vec<_>>();
         window.set_factor(scale);
         window.set_night(get(&self.db, "dark") == Some(1));
+        window.set_mint(get(&self.db, "mint") == Some(1));
         window.set_meters(model(meters));
         window
             .window()
@@ -280,6 +281,7 @@ impl Content {
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
         editor.set_night(get(&self.db, "dark") == Some(1));
+        editor.set_mint(get(&self.db, "mint") == Some(1));
         editor.set_device(if editor.get_icons() {
             title(&self.db, &item.0, &item.1).into()
         } else {
@@ -492,6 +494,11 @@ impl Widget {
         if self.editor.window().is_visible() && !items.iter().any(|d| d.0 == *self.editing.borrow())
         {
             let _ = self.editor.hide();
+        }
+        // A live theme change must not discard the editor's draft.
+        if self.editor.window().is_visible() {
+            self.editor.set_night(get(&db.0, "dark") == Some(1));
+            self.editor.set_mint(get(&db.0, "mint") == Some(1));
         }
         if !enabled(db) {
             let _ = self.ui.hide();

@@ -1,9 +1,10 @@
 use slint::{ComponentHandle, VecModel};
 use std::rc::Rc;
-slint::slint! {export {BrightPanel,Device} from "src/app.slint";}
+slint::slint! {export {BrightPanel} from "src/app.slint";export {Device} from "src/controls.slint";}
 fn main() {
     let popup = BrightPanel::new().unwrap();
-    popup.set_night(true);
+    popup.set_night(!std::env::args().any(|a| a == "light"));
+    popup.set_mint(std::env::args().any(|a| a == "mint"));
     popup.set_step(5);
     let items = [("G7c", 30), ("MO34WQC36", 38), ("HDMI", 45)];
     popup.set_screens(

@@ -17,6 +17,7 @@ Texture2D<float4> background : register(t2);
 Texture2D<float4> history : register(t3);
 Texture2D<float4> pyramid : register(t4);
 Texture2D<float4> defocus : register(t5);
+Texture2D<float> depthImage : register(t6);
 SamplerState edgeClamp : register(s0);
 RWTexture2D<unorm float4> result : register(u0);
 RWTexture2D<unorm float4> accumulated : register(u1);
@@ -63,6 +64,20 @@ void PrepareBackground(uint3 id : SV_DispatchThreadID)
 // The previous four corners produced paired edges and bright rings on
 // high-contrast backgrounds. Filter the reduced mip pyramid with a centred
 // binomial kernel. Colour and support must stay premultiplied until display.
+float4 blurAt(float2 uv, float2 dim, float sigma)
+{
+    float2 d = sigma*1.18/dim;
+    float lod = max(0.0,log2(max(1.0,sigma*.25)));
+    float4 value = 4.0*pyramid.SampleLevel(edgeClamp,uv,lod);
+    value += 2.0*(pyramid.SampleLevel(edgeClamp,uv+float2(d.x,0),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv-float2(d.x,0),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv+float2(0,d.y),lod)+
+                  pyramid.SampleLevel(edgeClamp,uv-float2(0,d.y),lod));
+    value += pyramid.SampleLevel(edgeClamp,uv+d,lod)+pyramid.SampleLevel(edgeClamp,uv-d,lod)+
+             pyramid.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod)+
+             pyramid.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod);
+    return value*(1.0/16.0);
+}
 [numthreads(16,16,1)]
 void SmoothBackground(uint3 id : SV_DispatchThreadID)
 {
@@ -72,17 +87,27 @@ void SmoothBackground(uint3 id : SV_DispatchThreadID)
     if(id.x>=grid.x || id.y>=grid.y)return;
     float2 dim = 4.0*float2(grid);
     float2 uv = (float2(id.xy)+.5)/float2(grid);
-    float2 d = stages.z*1.18/dim;
-    float lod = max(0.0,log2(max(1.0,stages.z*.25)));
-    float4 value = 4.0*pyramid.SampleLevel(edgeClamp,uv,lod);
-    value += 2.0*(pyramid.SampleLevel(edgeClamp,uv+float2(d.x,0),lod)+
-                  pyramid.SampleLevel(edgeClamp,uv-float2(d.x,0),lod)+
-                  pyramid.SampleLevel(edgeClamp,uv+float2(0,d.y),lod)+
-                  pyramid.SampleLevel(edgeClamp,uv-float2(0,d.y),lod));
-    value += pyramid.SampleLevel(edgeClamp,uv+d,lod)+pyramid.SampleLevel(edgeClamp,uv-d,lod)+
-             pyramid.SampleLevel(edgeClamp,uv+float2(-d.x,d.y),lod)+
-             pyramid.SampleLevel(edgeClamp,uv+float2(d.x,-d.y),lod);
-    sourceBlur[id.xy] = value*(1.0/16.0);
+    float4 value = blurAt(uv,dim,stages.z);
+    if(flags.z>0)
+    {
+        float amount = flags.z * depthImage.SampleLevel(edgeClamp,uv,0);
+        float4 farSample = blurAt(uv,dim,max(2.6*stages.z,dim.y/29.0));
+        if(farSample.a>.000001 && value.a>.000001)
+            value.rgb = lerp(value.rgb,farSample.rgb*(value.a/farSample.a),amount);
+        else if(value.a<=.000001 && amount>0)value=farSample;
+    }
+    if(flags.y>0)
+    {
+        // The last mip is one weighted colour for the entire background.
+        // Never blend the unfiltered camera texture into an out-of-focus area.
+        float4 avg = pyramid.SampleLevel(edgeClamp,float2(.5,.5),16);
+        if(avg.a>.000001)
+        {
+            if(value.a>.000001)value.rgb = lerp(value.rgb,avg.rgb*(value.a/avg.a),flags.y);
+            else value=avg;
+        }
+    }
+    sourceBlur[id.xy] = value;
 }
 float luminance(float3 c)
 {
@@ -183,8 +208,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
                 float4 value = defocus.SampleLevel(edgeClamp,uv*dim/extent,0);
                 bg = value.a>.000001 ? saturate(tone(value.rgb/max(.000001,value.a))) : rgb;
             }
-            float blend = stages.y>2.5 ? 1.0 : flags.y;
-            rgb = lerp(rgb,bg,(1.0-a)*blend);
+            rgb = lerp(rgb,bg,1.0-a);
         }
     }
     result[id.xy] = float4(rgb,alpha);
@@ -244,7 +268,8 @@ void Enhance(uint3 id : SV_DispatchThreadID)
 
     IntPtr device, context, shader, input, output, stage, srv, uav, constants, dxgi;
     IntPtr prepare,weighted,weightedIn,weightedOut;
-    IntPtr smooth,filtered,filteredIn,filteredOut;
+    IntPtr smooth,filtered,filteredIn,filteredOut,depthMap,depthView;
+    byte[] previousDepth;
     int blurWidth,blurHeight;
     SetShader setShader;
     IntPtr sampler,mask,maskView,photo,photoView;
@@ -443,6 +468,30 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             photoPath=file;
         }
     }
+    void UploadDepth(byte[] values)
+    {
+        if(values==null)
+        {
+            if(depthMap==IntPtr.Zero)return;
+            IntPtr none=IntPtr.Zero;
+            setResource(context,6,1,ref none);
+            Release(ref depthView);Release(ref depthMap);previousDepth=null;
+            return;
+        }
+        if(values.Length!=256*256)throw new ArgumentException("distance");
+        if(depthMap==IntPtr.Zero)
+        {
+            var desc=new Texture{width=256,height=256,levels=1,array=1,format=61,samples=1,bind=8};
+            Marshal.ThrowExceptionForHR(Method<MakeTexture>(device,5)(device,ref desc,IntPtr.Zero,out depthMap));
+            Marshal.ThrowExceptionForHR(Method<MakeView>(device,7)(device,depthMap,IntPtr.Zero,out depthView));
+            setResource(context,6,1,ref depthView);
+        }
+        if(previousDepth==values)return;
+        var data=GCHandle.Alloc(values,GCHandleType.Pinned);
+        try{upload(context,depthMap,0,IntPtr.Zero,data.AddrOfPinnedObject(),256,0);}
+        finally{data.Free();}
+        previousDepth=values;
+    }
     void PrepareHistory()
     {
         if(history[0]==IntPtr.Zero)
@@ -474,11 +523,12 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         }
         read=0;valid=false;
     }
-    internal void Apply(Bitmap image,Adjustment settings,int compensation,Backdrop mode,PersonMask matte,string file,int blur,int mix=100)
+    internal void Apply(Bitmap image,Adjustment settings,int compensation,Backdrop mode,PersonMask matte,string file,int blur,int power=0)
     {
-        Apply(image,settings,new FrameTone{Compensation=compensation},mode,matte,file,blur,mix);
+        Apply(image,settings,new FrameTone{Compensation=compensation},mode,matte,file,blur,power);
     }
-    internal void Apply(Bitmap image,Adjustment settings,FrameTone tone,Backdrop mode,PersonMask matte,string file,int blur,int mix=100,int[] prepared=null)
+    internal void Apply(Bitmap image,Adjustment settings,FrameTone tone,Backdrop mode,PersonMask matte,string file,int blur,int power=0,int[] prepared=null,
+        byte[] distance=null,int depth=0)
     {
         int compensation=tone.Compensation;
         if (context == IntPtr.Zero)
@@ -502,7 +552,9 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             parameters[20]=settings.ProtectSkin?1:0;
         }
         parameters[9]=(int)mode;
-        parameters[21]=Math.Max(0,Math.Min(100,mix))*.01f;
+        parameters[21]=Math.Max(0,Math.Min(100,power))*(250f/25600);
+        if(mode==Backdrop.Blur && distance!=null && depth>0)parameters[22]=Math.Min(100,depth)*.01f;
+        UploadDepth(parameters[22]>0?distance:null);
         parameters[10]=BackdropMixer.Sigma(blur,height);
         var values=GCHandle.Alloc(parameters,GCHandleType.Pinned);
         try { upload(context,constants,0,IntPtr.Zero,values.AddrOfPinnedObject(),0,0); }
@@ -575,6 +627,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         if (context != IntPtr.Zero)
             Method<Clear>(context, 110)(context);
         FreeHistory();
+        previousDepth=null;Release(ref depthView);Release(ref depthMap);
         lastMask=null;photoPath=null;
         Release(ref maskView);Release(ref mask);
         Release(ref photoView);Release(ref photo);

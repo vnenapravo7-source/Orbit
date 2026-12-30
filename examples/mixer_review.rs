@@ -5,7 +5,7 @@
 pub mod chrome;
 use slint::{ComponentHandle, LogicalSize, Model, ModelRc, VecModel};
 use std::rc::Rc;
-slint::slint! {export {Hub, Device} from "src/app.slint";}
+slint::slint! {export {Hub} from "src/app.slint";export {Device} from "src/controls.slint";}
 
 fn rows(list: Vec<Device>) -> ModelRc<Device> {
     Rc::new(VecModel::from(list)).into()

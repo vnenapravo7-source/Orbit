@@ -231,6 +231,9 @@ internal static class WindowChromeTests
     static void Main(string[] args)
     {
         Geometry();
+        Check(Orbit.CatalogKeys("voice")=="X" && Orbit.CatalogKeys("studio")=="PX" &&
+            Orbit.CatalogKeys("clicker")=="PX" && Orbit.CatalogKeys("capture")=="SWMF" &&
+            Orbit.CatalogKeys("camera")=="" && Orbit.CatalogKeys("timer")=="","catalog allowlist");
         if (Array.IndexOf(args, "--window") >= 0)
         {
             Orbit.ConfigureDpi();
@@ -239,7 +242,21 @@ internal static class WindowChromeTests
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             string root = Path.Combine(Path.GetTempPath(), "sTools-Chrome-" + Guid.NewGuid().ToString("N"));
             Tool.UseRoot(root);
-            try { Session(); }
+            try
+            {
+                using(var app=new Tool())
+                {
+                    app.EnqueueAction("PX",'P',0);
+                    app.EnqueueAction("PX",'X',1);
+                    app.EnqueueAction("PX",'A',2);
+                    Check(app.TakeAction(3)=='X' && app.TakeAction(4)==0,"newest valid action only");
+                    app.EnqueueAction("W",'W',Int32.MaxValue);
+                    Check(app.TakeAction(Int32.MinValue)=='W',"tick rollover");
+                    app.EnqueueAction("W",'W',0);
+                    Check(app.TakeAction(1500)==0,"expired screenshot request");
+                }
+                Session();
+            }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
             Console.WriteLine("Window creation, activation, recreation, DPI and restore OK");
         }

@@ -11,6 +11,10 @@ struct View {
     page: String,
     offset: f32,
     query: String,
+    selection: String,
+    category: i32,
+    sort: i32,
+    panel_offset: f32,
     mixer: bool,
     tab: i32,
     bus: i32,
@@ -24,8 +28,10 @@ impl View {
     // A device shortcut can take us to its download card while the
     // catalogue is already visible. Preserve the old filter and offset.
     // Opening the running camera in its own window leaves both intact.
-    fn navigated(&self, page: &str, query: &str) -> bool {
-        self.page != page || (page.is_empty() && self.query != query)
+    fn navigated(&self, page: &str, query: &str, selection: &str) -> bool {
+        self.page != page
+            || (matches!(page, "" | "active")
+                && (self.query != query || self.selection != selection))
     }
 
     fn read(ui: &Hub, state: &State) -> Self {
@@ -33,6 +39,10 @@ impl View {
             page: ui.get_page().to_string(),
             offset: ui.get_scroll_y(),
             query: ui.get_query().to_string(),
+            selection: ui.get_selection().id.to_string(),
+            category: ui.get_category(),
+            sort: ui.get_sort_order(),
+            panel_offset: ui.get_detail_y(),
             mixer: ui.get_mixer(),
             tab: ui.get_tab(),
             bus: ui.get_bus(),
@@ -69,7 +79,14 @@ impl View {
                 }
                 if matches!(self.page.as_str(), "" | "active") {
                     ui.set_query(self.query.as_str().into());
+                    ui.set_category(self.category);
+                    ui.set_sort_order(self.sort);
                     state.catalog(ui);
+                    // The view remembers the card, never permission to turn a camera on.
+                    if !self.selection.is_empty() {
+                        state.select_card(ui, &self.selection)?;
+                        ui.set_detail_y(self.panel_offset.min(0.0));
+                    }
                 }
                 ui.set_mixer(self.mixer);
                 ui.set_tab(self.tab);
@@ -123,7 +140,11 @@ pub fn connect(ui: &Hub, state: Rc<RefCell<State>>) {
             let from = View::read(&ui, &app);
             if let Err(e) = app.go(&ui, &id) {
                 ui.set_status(e.into())
-            } else if from.navigated(ui.get_page().as_str(), ui.get_query().as_str()) {
+            } else if from.navigated(
+                ui.get_page().as_str(),
+                ui.get_query().as_str(),
+                ui.get_selection().id.as_str(),
+            ) {
                 stack.borrow_mut().push(from);
             }
         }
@@ -162,7 +183,9 @@ pub fn connect(ui: &Hub, state: Rc<RefCell<State>>) {
             let from = View::read(&ui, &app);
             if let Err(e) = app.action(&ui, &a, &k, v) {
                 ui.set_status(e.into())
-            } else if ui.get_page() != from.page.as_str() {
+            } else if ui.get_page() != from.page.as_str()
+                || a == "inspect" && ui.get_selection().id != from.selection.as_str()
+            {
                 history.borrow_mut().push(from);
             }
         }
@@ -172,12 +195,17 @@ pub fn connect(ui: &Hub, state: Rc<RefCell<State>>) {
 fn device_link_tracks_the_download_card_without_duplicating_open_windows() {
     let view = View {
         query: "видео".to_owned(),
+        selection: "camera".into(),
+        category: 2,
+        sort: 1,
+        panel_offset: -14.,
         offset: -372.,
         ..Default::default()
     };
-    assert!(view.navigated("", "Камера"));
-    assert!(view.navigated("audio", ""));
-    assert!(!view.navigated("", "видео"));
+    assert!(view.navigated("", "Камера", ""));
+    assert!(view.navigated("audio", "", ""));
+    assert!(view.navigated("", "видео", ""));
+    assert!(!view.navigated("", "видео", "camera"));
     let mut history = History::default();
     history.push(view);
     let selected = View {
@@ -194,6 +222,10 @@ fn restores_view_and_discards_forward_branch() {
     let catalog = View {
         offset: -372.,
         query: "видео".to_owned(),
+        selection: "camera".into(),
+        category: 2,
+        sort: 1,
+        panel_offset: -14.,
         ..Default::default()
     };
     h.push(catalog);
@@ -205,6 +237,10 @@ fn restores_view_and_discards_forward_branch() {
     };
     let c = h.step(true, sound).unwrap();
     assert_eq!((c.offset, c.query.as_str()), (-372., "видео"));
+    assert_eq!(
+        (c.selection.as_str(), c.category, c.sort, c.panel_offset),
+        ("camera", 2, 1, -14.)
+    );
     let s = h.step(false, c).unwrap();
     assert!(s.mixer && s.offset == -93.);
     let c = h.step(true, s).unwrap();

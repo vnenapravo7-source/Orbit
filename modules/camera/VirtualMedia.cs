@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -74,10 +76,93 @@ public sealed class VirtualVideoEvents : IVirtualVideoEvents
     }
 }
 
+// The Frame Server loads a separate copy of the COM server, normally as
+// Local Service in session 0. Progress is advisory, never an access check.
+// No image, identifier or account name is sent back to the desktop.
+sealed class CameraPublication : IDisposable
+{
+    readonly EventWaitHandle[] marks=new EventWaitHandle[5];
+    internal static string Name(Guid id,int phase)
+    {return @"Global\sTools.Camera."+id.ToString("N")+".m"+phase;}
+    internal static EventWaitHandleSecurity Permissions()
+    {
+        var acl=new EventWaitHandleSecurity();
+        acl.SetAccessRuleProtection(true,false);
+        using(var user=WindowsIdentity.GetCurrent())
+        {
+            if(user.User==null)throw new UnauthorizedAccessException("Нет пользователя Windows.");
+            acl.AddAccessRule(new EventWaitHandleAccessRule(user.User,EventWaitHandleRights.FullControl,AccessControlType.Allow));
+        }
+        foreach(var type in new[]{WellKnownSidType.LocalServiceSid,WellKnownSidType.LocalSystemSid})
+            acl.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(type,null),
+                EventWaitHandleRights.Modify,AccessControlType.Allow));
+        try
+        {
+            var service=new NTAccount("NT SERVICE","FrameServer").Translate(typeof(SecurityIdentifier));
+            acl.AddAccessRule(new EventWaitHandleAccessRule(service,EventWaitHandleRights.Modify,AccessControlType.Allow));
+        }
+        catch(IdentityNotMappedException){/* Some systems do not provision a service SID. */}
+        return acl;
+    }
+    internal static CameraPublication Listen(Guid id)
+    {
+        var result=new CameraPublication();
+        try
+        {
+            var acl=Permissions();
+            for(int i=0;i<result.marks.Length;i++)
+            {
+                bool created;
+                result.marks[i]=new EventWaitHandle(false,EventResetMode.ManualReset,Name(id,i+1),out created,acl);
+                if(!created)throw new InvalidOperationException("Событие запуска занято.");
+            }
+        }
+        catch(Exception ex)
+        {
+            // Restricted desktops may not permit global events. A missing
+            // progress readout must not prevent a real MF Start or Stop.
+            Console.Error.WriteLine("Этапы публикации камеры: "+ex.GetBaseException().Message);
+            result.Dispose();
+        }
+        return result;
+    }
+    internal int Read()
+    {
+        if(marks[0]==null)return -1;
+        int flags=0;
+        for(int i=0;i<marks.Length;i++)if(marks[i].WaitOne(0))flags|=1<<i;
+        return flags;
+    }
+    public void Dispose()
+    {
+        for(int i=0;i<marks.Length;i++)
+        {
+            if(marks[i]!=null)marks[i].Dispose();
+            marks[i]=null;
+        }
+    }
+}
+
 // One session owns the MTA, MFStartup credit, camera, and callback reference.
 // The lifecycle is also used by the no-device regression suite.
 class VirtualMedia
 {
+    internal const string AlternateName="sTools Camera MF";
+    bool scalarMode;
+    int firstPhase=-1,secondPhase=-1;
+    internal string DeviceName {get{return scalarMode?AlternateName:VirtualCameraSession.Name;}}
+    internal static string PublicationStep(int primary,int alternate)
+    {
+        // Distinguish "nothing observed" from an assertion about Windows.
+        int flags=Math.Max(0,primary)|Math.Max(0,alternate);
+        string info=(flags&16)!=0?"Windows запросила дескриптор видео.":
+            (flags&8)!=0?"Windows запросила параметры потока.":
+            (flags&4)!=0?"Windows запросила параметры источника.":
+            (flags&2)!=0?"Источник создал поток для Windows.":
+            (flags&1)!=0?"Windows вызвала источник. Поток не подтверждён.":
+            primary<0 && alternate<0?"Проверка этапов недоступна.":"Нет подтверждения вызова источника.";
+        return "MF "+(primary<0?"–":primary.ToString("X2"))+"/"+(alternate<0?"–":alternate.ToString("X2"))+". "+info;
+    }
     internal const int Pointer=unchecked((int)0x80004003);
     internal const string Publish="Запуск источника Windows";
     internal const string Channel="Канал кадров";
@@ -181,15 +266,32 @@ class VirtualMedia
         return Explain(stage,error.HResult);
     }
     // IMFAttributes slots include three entries inherited from IUnknown.
-    internal static void Apply(IntPtr obj,Guid id,uint pid,uint session,uint mode)
+    static readonly Guid[] Words={
+        new Guid("6beef6ba-ddbf-420a-91e1-49c4bc1e3582"),
+        new Guid("c9f36044-c1e6-4e27-8702-57cd157a40f3"),
+        new Guid("b9b74d83-04a1-425c-8734-673e4e6cb6a2"),
+        new Guid("11d6007e-dcc7-4892-a9ab-074ce75a78a6")
+    };
+    internal static void Apply(IntPtr obj,Guid id,uint pid,uint session,uint mode,bool scalars=false)
     {
         if(id==Guid.Empty || pid==0 || session==0 || mode>6)throw new ArgumentOutOfRangeException();
         Guid pipeKey=new Guid("98f79cd3-346f-478d-8a29-e00742bb3ce8"),
             processKey=new Guid("e273a436-76f0-4475-b0dd-621434491c4b"),
             sessionKey=new Guid("3daa89c3-abc0-4809-9c19-f78c3b44dcd4"),
             formatKey=new Guid("42828700-b8a9-43f8-80b1-019df56a68e8");
-        Check(Method<SetGuid>(obj,24)(obj,ref pipeKey,ref id),"Идентификатор канала");
         var set=Method<SetNumber>(obj,21);
+        if(scalars)
+        {
+            // Same 128 bits, no pointer-bearing VT_CLSID value in the
+            // configuration sent across the service boundary.
+            string hex=id.ToString("N");
+            for(int i=0;i<Words.Length;i++)
+            {
+                Guid key=Words[i];
+                Check(set(obj,ref key,Convert.ToUInt32(hex.Substring(8*i,8),16)),"Идентификатор потока");
+            }
+        }
+        else Check(Method<SetGuid>(obj,24)(obj,ref pipeKey,ref id),"Идентификатор канала");
         Check(set(obj,ref processKey,pid),"Процесс камеры");
         Check(set(obj,ref sessionKey,session),"Сеанс Windows");
         Check(set(obj,ref formatKey,mode),"Формат вывода");
@@ -207,7 +309,9 @@ class VirtualMedia
         // The SDK sample uses a null list and count=0 to request the
         // default categories. Some builds fail inside the sensor service
         // only after creation, so the retry uses that exact ABI as well.
-        return MFCreateVirtualCamera(0,0,0,VirtualCameraSession.Name,VirtualSetup.SourceId,
+        // MF keys the registration by its arguments. The second attempt
+        // must not reopen an existing registration with stale attributes.
+        return MFCreateVirtualCamera(0,0,0,DeviceName,VirtualSetup.SourceId,
             systemDefaults?null:Categories,systemDefaults?0u:(uint)Categories.Length,out camera);
     }
     internal static uint InteractiveSession(uint pid)
@@ -221,7 +325,7 @@ class VirtualMedia
     internal virtual void Configure(IntPtr camera,Guid id,uint mode)
     {
         using(var here=Process.GetCurrentProcess())
-            Apply(camera,id,(uint)here.Id,InteractiveSession((uint)here.Id),mode);
+            Apply(camera,id,(uint)here.Id,InteractiveSession((uint)here.Id),mode,scalarMode);
     }
     internal virtual IntPtr Callback(VirtualVideoEvents sink)
     {
@@ -274,7 +378,7 @@ class VirtualMedia
             }
         }
         ProbeSucceeded=error==null;
-        return error??"Локальная проверка пройдена. Служба Windows не опубликовала камеру.";
+        return error??"Локальная проверка пройдена.";
     }
 
     static bool Cleanup(ref string error,string stage,Action close)
@@ -297,6 +401,8 @@ class VirtualMedia
         bool withoutEvents=false)
     {
         RetryWithoutEvents=ProbeSucceeded=CanOfferDirect=false;
+        scalarMode=withoutEvents;
+        if(!scalarMode)firstPhase=secondPhase=-1;
         IntPtr camera=IntPtr.Zero,callback=IntPtr.Zero;
         bool apartment=false,mf=false,started=false,retry=false,probe=false,clean=true;
         string error=null,stage="Подготовка COM";
@@ -324,7 +430,16 @@ class VirtualMedia
                 if(!cancelled())
                 {
                     stage=withoutEvents?"Запуск без уведомлений Windows":Publish;
-                    int hr=Start(camera,callback);
+                    int hr;
+                    using(var marks=CameraPublication.Listen(id))
+                    {
+                        hr=Start(camera,callback);
+                        if(hr==Pointer)
+                        {
+                            int phase=marks.Read();
+                            if(scalarMode)secondPhase=phase;else firstPhase=phase;
+                        }
+                    }
                     retry=hr==Pointer && !withoutEvents;
                     probe=hr==Pointer && withoutEvents;
                     Check(hr,stage);
@@ -347,7 +462,7 @@ class VirtualMedia
             if(callback!=IntPtr.Zero)clean&=Cleanup(ref error,"Отключение оповещений",()=>Release(callback));
             if(probe && clean && !cancelled())
                 clean&=Cleanup(ref error,"Проверка источника",()=>{
-                    error="Windows отклонила оба способа запуска (0x80004003). "+Probe(id,mode);
+                    error="Камера не запущена · 0x80004003 · "+PublicationStep(firstPhase,secondPhase)+" "+Probe(id,mode);
                 });
             if(mf)clean&=Cleanup(ref error,"Остановка Media Foundation",()=>Check(Finish(),"Остановка Media Foundation"));
             if(apartment)clean&=Cleanup(ref error,"Завершение COM",Uninitialize);

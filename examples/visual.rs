@@ -4,10 +4,11 @@ mod response;
 use hub::core::Profile;
 use slint::{ComponentHandle, VecModel};
 use std::rc::Rc;
-slint::slint! {export {Hub,Card,Device} from "src/app.slint";}
+slint::slint! {export {Hub} from "src/app.slint";export {Device} from "src/controls.slint";}
 fn main() {
     let ui = Hub::new().unwrap();
     let flag = |name: &str| std::env::args().any(|a| a == name);
+    ui.set_mint(flag("mint"));
     ui.set_top_tabs(flag("top"));
     ui.set_dark(flag("dark"));
     ui.set_page("audio".into());

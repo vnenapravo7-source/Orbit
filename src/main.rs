@@ -2,9 +2,12 @@
 mod backup;
 mod charge;
 mod chrome;
+mod dashboard;
 mod maintenance;
 mod meters;
 mod navigation;
+mod quick;
+mod quick_camera;
 mod routing;
 mod shade;
 mod shortcuts;
@@ -25,7 +28,7 @@ mod packages;
 mod platform;
 mod poll;
 mod webp;
-slint::slint! {export {Hub,Card,Device,BrightPanel,Shortcut,RouteRow,StorageRow} from "src/app.slint";}
+slint::slint! {export {Hub,BrightPanel,StorageRow} from "src/app.slint"; export {Card,Device,RouteRow,Shortcut} from "src/controls.slint";}
 use packages::{installed, module};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -51,6 +54,8 @@ struct Removal {
     task: std::thread::JoinHandle<Status>,
 }
 struct State {
+    quick: quick::Snapshot,
+    panel: dashboard::Panel,
     removal: Option<Removal>,
     router: routing::Manager,
     update: Option<maintenance::Update>,
@@ -81,6 +86,24 @@ struct State {
 }
 fn native(id: &str) -> bool {
     matches!(id, "audio" | "battery" | "brightness")
+}
+// A manual retry must never inherit an enabled bit from a failed upgrade.
+// Only this startup's successful automatic installs can resume missing tools.
+fn pending_upgrades(
+    db: &Store,
+    upgrading: bool,
+    present: impl Fn(&str) -> bool,
+) -> rusqlite::Result<HashSet<&'static str>> {
+    let mut resume = HashSet::new();
+    for m in CATALOG {
+        if !present(m.0) && db.enabled(m.0)? {
+            db.set(m.0, false)?;
+            if upgrading {
+                resume.insert(m.0);
+            }
+        }
+    }
+    Ok(resume)
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -223,37 +246,6 @@ impl State {
             storage::refresh(self, ui);
         }
     }
-    fn catalog(&self, ui: &Hub) {
-        let q = ui.get_query().to_lowercase();
-        let mut n = 0;
-        let mut cards = vec![];
-        for m in CATALOG {
-            let on = self.active(m.0);
-            n += on as i32;
-            if (!on && ui.get_page() == "active")
-                || !format!("{} {} {} {}", m.0, m.1, m.2, m.3)
-                    .to_lowercase()
-                    .contains(&q)
-            {
-                continue;
-            }
-            cards.push(Card {
-                id: m.0.into(),
-                title: m.1.into(),
-                info: m.2.into(),
-                size: packages::size(m.0).into(),
-                active: on,
-                installed: installed(m.0),
-                removable: !on && storage::removable(&self.db.0, m.0),
-                stopping: self.stopping.contains_key(m.0),
-                installing: self.installing.contains(m.0),
-                ready: packages::expected(m.0).is_some(),
-            })
-        }
-        ui.set_capture_active(self.active("capture"));
-        ui.set_count(n);
-        ui.set_cards(Rc::new(VecModel::from(cards)).into());
-    }
     fn launch(&mut self, ui: &Hub, id: &str) -> Status {
         if native(id) {
             if id == "battery" {
@@ -279,14 +271,21 @@ impl State {
             }
             self.request(ui, id, Request::default());
         } else {
-            let c = packages::start(
+            let mut c = packages::start(
                 id,
                 ui.get_dark(),
+                ui.get_mint(),
                 0,
                 self.active("audio"),
                 &shortcuts::env(&self.db, id),
                 ui.get_smooth_full(),
             )?;
+            if let Err(e) = self.panel.attach(id, &mut c) {
+                drop(c.stdin.take());
+                self.stopping
+                    .insert(id.into(), std::thread::spawn(move || packages::stop(c)));
+                return Err(e);
+            }
             self.workers.insert(id.into(), c);
         }
         Ok(())
@@ -298,7 +297,7 @@ impl State {
         ui.set_guarded(false);
         self.manual.clear();
         if on {
-            let c = packages::start("audio", false, ui.get_ceiling(), false, "", false)?;
+            let c = packages::start("audio", false, false, ui.get_ceiling(), false, "", false)?;
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
@@ -389,7 +388,7 @@ impl State {
         self.catalog(ui);
         Ok(())
     }
-    fn install(&mut self, ui: &Hub, key: &str) {
+    fn install(&mut self, ui: &Hub, key: &str, resume: HashSet<&'static str>) {
         if ui.get_downloading() {
             return;
         }
@@ -445,10 +444,14 @@ impl State {
                 {
                     return;
                 }
-                if let Err(e) = packages::install_from_catalog(id) {
-                    failed.push(format!("{id} · {e}"))
-                }
-                if tx.send(Event::Installed(id.into(), upgrading)).is_err() {
+                let restart = match packages::install_from_catalog(id) {
+                    Ok(()) => resume.contains(id),
+                    Err(e) => {
+                        failed.push(format!("{id} · {e}"));
+                        false
+                    }
+                };
+                if tx.send(Event::Installed(id.into(), restart)).is_err() {
                     return;
                 }
             }
@@ -497,6 +500,9 @@ impl State {
                 );
                 return Ok(());
             }
+            if id == "capture" {
+                return self.panel.send(ui, id, "region");
+            }
             if !native(id) {
                 let pid = self.workers.get(id).ok_or("Модуль ещё не запущен")?.id();
                 if packages::show(pid).is_err() {
@@ -521,6 +527,8 @@ impl State {
         if id == "routing" && !self.active("audio") {
             return self.go(ui, "audio");
         }
+        self.close_card(ui);
+        ui.set_category(0);
         ui.set_scroll_y(0.0);
         ui.set_removal("".into());
         if id == "settings" {
@@ -568,11 +576,6 @@ impl State {
             self.request(ui, id, Request::default())
         } else {
             self.catalog(ui);
-            if id.is_empty() {
-                ui.set_status(
-                    "Установите нужные модули. Включённые функции остаются в трее.".into(),
-                );
-            }
         }
         Ok(())
     }
@@ -589,6 +592,25 @@ impl State {
     fn action(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
         let page = ui.get_page();
         match action {
+            "inspect" => self.select_card(ui, key)?,
+            "quick-camera" => self.panel.change(ui, key, value)?,
+            "quick-action" => self.panel.send(ui, ui.get_selection().id.as_str(), key)?,
+            "quick-set" | "quick-mute" | "quick-screen" | "quick-widget" => {
+                self.quick_command(ui, action, key, value)?
+            }
+            "appearance" => {
+                self.save("mint", i32::from(value == 1))?;
+                self.appearance(ui);
+                ui.set_status("".into());
+            }
+            "overview" => {
+                self.save("overview", i32::from(!ui.get_overview()))?;
+                ui.set_overview(!ui.get_overview());
+            }
+            "settings-tab" => {
+                ui.set_tab(value.clamp(0, 4));
+                self.go(ui, "settings")?;
+            }
             "show-camera" => self.show_camera(ui)?,
             "key-edit" | "key-reset" | "key-save" => self.edit_key(ui, action, value)?,
             "autorun" => {
@@ -622,6 +644,8 @@ impl State {
                     self.flush_profile()?;
                     self.stop_stream(ui);
                     self.router.control = None;
+                    self.close_card(ui);
+                    self.panel = dashboard::Panel::default();
                     std::thread::scope(|scope| {
                         for (_, c) in self.workers.drain() {
                             scope.spawn(move || packages::stop(c));
@@ -670,12 +694,17 @@ impl State {
                     self.check_updates(ui, false)?;
                 }
             }
-            "frame" => match value {
-                0 => ui.window().set_minimized(true),
-                1 => ui.window().set_maximized(!ui.window().is_maximized()),
-                _ if self.tray_ok => ui.hide().map_err(err)?,
-                _ => slint::quit_event_loop().map_err(err)?,
-            },
+            "frame" => {
+                if value != 1 {
+                    self.panel.stop_preview(ui);
+                }
+                match value {
+                    0 => ui.window().set_minimized(true),
+                    1 => ui.window().set_maximized(!ui.window().is_maximized()),
+                    _ if self.tray_ok => ui.hide().map_err(err)?,
+                    _ => slint::quit_event_loop().map_err(err)?,
+                }
+            }
             "drag" | "resize" => {
                 use slint::winit_030::{winit::window::ResizeDirection, WinitWindowAccessor};
                 ui.window().with_winit_window(|w| {
@@ -689,18 +718,36 @@ impl State {
 
             "exit" => slint::quit_event_loop().map_err(err)?,
             "refresh" => self.request(ui, &page, Request::default()),
-            "filter" => {
+            "filter" | "category" | "sort" => {
+                if action == "category" {
+                    ui.set_category(value.clamp(0, 5));
+                }
+                if action == "sort" {
+                    ui.set_sort_order(value.clamp(0, 2));
+                } else {
+                    self.close_card(ui);
+                }
                 ui.set_scroll_y(0.0);
                 ui.set_removal("".into());
                 ui.set_status("".into());
                 self.catalog(ui)
             }
             "columns" => {
-                self.save(action, value.clamp(3, 4))?;
-                ui.set_columns(value.clamp(3, 4));
+                self.save(
+                    if ui.get_mint() {
+                        "mint-columns"
+                    } else {
+                        action
+                    },
+                    value.clamp(2, 4),
+                )?;
+                ui.set_columns(value.clamp(2, 4));
             }
             "top-tabs" => {
-                self.save(action, (value != 0) as i32)?;
+                self.save(
+                    if ui.get_mint() { "mint-tabs" } else { action },
+                    (value != 0) as i32,
+                )?;
                 ui.set_top_tabs(value != 0);
             }
             "smooth-mode" => {
@@ -738,7 +785,7 @@ impl State {
                     );
                 }
             }
-            "install" => self.install(ui, key),
+            "install" => self.install(ui, key, HashSet::new()),
             "toggle" => {
                 if self.stopping.contains_key(key) || self.installing.contains(key) {
                     return Err("Дождитесь завершения операции.".into());
@@ -759,6 +806,7 @@ impl State {
                         return Err(e);
                     }
                 } else {
+                    self.panel.detach(ui, key);
                     if let Some(c) = self.workers.remove(key) {
                         self.stopping.insert(
                             key.to_owned(),
@@ -769,6 +817,7 @@ impl State {
                         self.manual.clear();
                         self.stop_stream(ui);
                         if let Some(voice) = self.workers.remove("voice") {
+                            self.panel.detach(ui, "voice");
                             packages::stop(voice);
                             self.launch(ui, "voice")?;
                         }
@@ -1072,6 +1121,7 @@ impl State {
         ui.set_status(status.into());
     }
     fn tick(&mut self, ui: &Hub) {
+        self.panel.tick(ui, self.tick);
         self.complete_removal(ui, false);
         self.reap_stops(ui);
         if self.tick.is_multiple_of(10) && self.fly.window().is_visible() {
@@ -1120,6 +1170,7 @@ impl State {
                 Event::ChargeChanged => {
                     if let (Some(c), Some(items)) = (&self.charge, self.cache.get("battery")) {
                         c.update(&self.db, items);
+                        self.refresh_quick(ui);
                         if ui.get_page() == "battery" {
                             rows(ui, items, &self.db, &self.manual);
                         }
@@ -1168,10 +1219,15 @@ impl State {
                         );
                     }
                 }
-                Event::Installed(id, upgrading) => {
+                Event::Installed(id, restart) => {
                     self.installing.remove(&id);
-                    if upgrading && self.active(&id) && !self.workers.contains_key(&id) {
-                        if let Err(e) = self.launch(ui, &id) {
+                    if restart && installed(&id) && !self.workers.contains_key(&id) {
+                        let start = self
+                            .db
+                            .set(&id, true)
+                            .map_err(err)
+                            .and_then(|_| self.launch(ui, &id));
+                        if let Err(e) = start {
                             if let Err(db_err) = self.db.set(&id, false) {
                                 eprintln!("Отключение модуля · {db_err}");
                             }
@@ -1258,7 +1314,9 @@ impl State {
                                 self.fly.set_message(e.as_str().into());
                                 self.panel_warning(true);
                                 self.update_panel_pending(&pending);
-                                if ui.get_page() == "brightness" {
+                                if ui.get_page() == "brightness"
+                                    || ui.get_selection().id == "brightness"
+                                {
                                     ui.set_status(e.as_str().into());
                                 }
                                 if let Some(r) = pending.pop_front() {
@@ -1267,6 +1325,7 @@ impl State {
                                         q.extend(pending);
                                     }
                                 }
+                                self.quick_received(ui, &id, false);
                                 continue;
                             }
                             _ => {}
@@ -1290,6 +1349,7 @@ impl State {
                     } else {
                         res
                     };
+                    let success = res.is_ok();
                     let msg = match res {
                         Ok(mut items) => {
                             if id == "brightness" {
@@ -1383,12 +1443,15 @@ impl State {
                         self.fly.set_message(msg.as_str().into());
                         self.update_panel_pending(&pending);
                     }
-                    if ui.get_page() == id.as_str() {
+                    if ui.get_page() == id.as_str()
+                        || (!success && ui.get_selection().id == id.as_str())
+                    {
                         ui.set_status(msg.into())
                     }
                     for r in pending {
                         self.request(ui, &id, r)
                     }
+                    self.quick_received(ui, &id, success);
                 }
             }
         }
@@ -1409,6 +1472,7 @@ impl State {
                 })
                 .collect();
             for (id, status) in dead {
+                self.panel.detach(ui, &id);
                 self.workers.remove(&id);
                 if id == "router" {
                     self.router.control = None;
@@ -1438,8 +1502,11 @@ impl State {
             for (id, period) in [("audio", 20), ("brightness", 60), ("battery", 300)] {
                 if self.tick.is_multiple_of(period)
                     && (id != "audio"
-                        || matches!(ui.get_page().as_str(), "audio" | "routing")
+                        || (matches!(ui.get_page().as_str(), "audio" | "routing")
+                            || matches!(ui.get_page().as_str(), "" | "active")
+                                && (ui.get_overview() || ui.get_selection().id == "audio"))
                             && ui.window().is_visible()
+                            && !ui.window().is_minimized()
                         || self
                             .db
                             .0
@@ -1552,6 +1619,8 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     let fly = BrightPanel::new()?;
     displays::connect(&ui, &fly);
     let mut s = State {
+        quick: Default::default(),
+        panel: Default::default(),
         removal: None,
         router: routing::Manager::default(),
         update: None,
@@ -1583,15 +1652,13 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_background_updates(s.pref("background-updates", 0) != 0);
     s.last_check = s.pref("last-update-check", 0);
-    ui.set_top_tabs(s.pref("top-tabs", 0) != 0);
+    s.appearance(&ui);
     let previous_mode = std::fs::read_to_string(packages::root().join("Smooth/mode.txt"))
         .is_ok_and(|s| s.trim() == "full");
     ui.set_smooth_full(s.pref("smooth-full", i32::from(previous_mode)) != 0);
-    ui.set_columns(s.pref("columns", 3).clamp(3, 4));
     ui.set_widget_scale(s.pref("battery.scale", 100).clamp(75, 200));
     ui.set_sync(s.pref("sync", 0) != 0);
     ui.set_step(s.pref("step", 5));
-    ui.set_dark(s.pref("dark", 0) != 0);
     ui.set_ceiling(s.pref("limit", 50).clamp(5, 100));
     // Manual installation starts with no packages. An in-app upgrade may
     // fetch updated adapters for the modules the user installed previously.
@@ -1599,13 +1666,7 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         .nth(1)
         .is_some_and(|arg| arg == "--after-update")
         && !platform::old_version();
-    if !upgrading {
-        for m in CATALOG {
-            if !installed(m.0) && s.db.enabled(m.0)? {
-                s.db.set(m.0, false)?;
-            }
-        }
-    }
+    let resume = pending_upgrades(&s.db, upgrading, installed)?;
     s.go(&ui, "")?;
     if let Err(e) = storage::retire(&packages::root()) {
         ui.set_status(e.into());
@@ -1624,13 +1685,14 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
             if s.active(m.0) && !platform::old_version() {
                 if let Err(e) = s.launch(&ui, m.0) {
                     ui.set_status(e.into());
-                    s.db.set(m.0, false)?
+                    s.db.set(m.0, false)?;
+                    s.catalog(&ui);
                 }
             }
         }
     }
     if upgrading {
-        state.borrow_mut().install(&ui, "existing");
+        state.borrow_mut().install(&ui, "existing", resume);
     }
     navigation::connect(&ui, state.clone());
     let weak = ui.as_weak();
@@ -1676,6 +1738,8 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         token.store(true, Ordering::Release);
     }
     state.borrow_mut().probes.shutdown();
+    state.borrow_mut().close_card(&ui);
+    state.borrow_mut().panel = Default::default();
     let saved = state.borrow_mut().flush_profile();
     state.borrow_mut().router.control = None;
     std::thread::scope(|scope| {
@@ -1693,6 +1757,21 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+#[test]
+fn only_successful_upgrades_may_resume_missing_workers() {
+    let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    for upgrading in [false, true] {
+        db.set("audio", true).unwrap();
+        db.set("voice", true).unwrap();
+        let resume = pending_upgrades(&db, upgrading, |id| id == "audio").unwrap();
+        assert_eq!(resume.contains("voice"), upgrading);
+        assert!(!resume.contains("audio"));
+        assert!(!resume.contains("studio"));
+        assert!(db.enabled("audio").unwrap());
+        // A failed download followed by a manual install isn't permission to start.
+        assert!(!db.enabled("voice").unwrap());
+    }
+}
 #[test]
 fn separate_actions() {
     let mut q = VecDeque::new();

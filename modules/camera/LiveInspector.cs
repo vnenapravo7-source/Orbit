@@ -94,7 +94,7 @@ partial class Tool
             AddEffect(ProcessingSection,id);
         hint.SetToolTip(frameSpeed,"Медленно для плавного плана, быстро для перемещений. 50% — обычная скорость.");
         frameSpeed.ValueChanged+=delegate{if(!initial && !syncQuality)Changed(false);};
-        foreach(var id in new[]{Effect.VideoMatte,Effect.Hair,Effect.Depth})
+        foreach(var id in new[]{Effect.VideoMatte,Effect.Hair})
             AddEffect(BackgroundSection,id);
     }
     void LoadInspector(){frameSpeed.Value=Math.Max(1,Math.Min(100,config.FrameSpeed));}

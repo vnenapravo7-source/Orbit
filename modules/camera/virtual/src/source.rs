@@ -55,6 +55,10 @@ fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
             PROCESS,
             SESSION,
             FORMAT,
+            WORDS[0],
+            WORDS[1],
+            WORDS[2],
+            WORDS[3],
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_USERNAME,
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_PASSWORD,
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_STREAM_URL,
@@ -66,12 +70,16 @@ fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
         )?;
+        // CopyAllItems can replace attributes initially set by the factory.
+        // Restore the identity of this local COM class on the published store.
+        attrs.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLASS)?;
     }
     Ok(attrs)
 }
 
 pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
     let config = wire::Session::from(settings);
+    config.mark(1);
     let source = source_info(settings)?;
     let stream = attributes(5)?;
     stream_info(&stream)?;
@@ -87,6 +95,7 @@ pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
         descriptor.GetMediaTypeHandler()?.SetCurrentMediaType(&mt)?;
         let pd = MFCreatePresentationDescriptor(Some(&[Some(descriptor.clone())]))?;
         pd.SelectStream(0)?;
+        config.mark(2);
         let shared = Arc::new(Shared {
             config,
             descriptor,
@@ -304,7 +313,9 @@ impl IMFMediaSource_Impl for Source_Impl {
     }
     fn CreatePresentationDescriptor(&self) -> Result<IMFPresentationDescriptor> {
         self.shared.check()?;
-        unsafe { self.presentation.Clone() }
+        let descriptor = unsafe { self.presentation.Clone()? };
+        self.shared.config.mark(5);
+        Ok(descriptor)
     }
     fn Start(
         &self,
@@ -411,11 +422,13 @@ fn stream_id(id: u32) -> Result<()> {
 impl IMFMediaSourceEx_Impl for Source_Impl {
     fn GetSourceAttributes(&self) -> Result<IMFAttributes> {
         self.shared.check()?;
+        self.shared.config.mark(3);
         Ok(self.attrs.clone())
     }
     fn GetStreamAttributes(&self, id: u32) -> Result<IMFAttributes> {
         self.shared.check()?;
         stream_id(id)?;
+        self.shared.config.mark(4);
         Ok(self.stream.clone())
     }
     fn SetD3DManager(&self, _manager: Ref<IUnknown>) -> Result<()> {

@@ -22,8 +22,8 @@ partial class Tool : Orbit
     {
         public string Device,DeviceId;
         public int Rate,Resolution,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
-        public bool AdjustBlurMix;
-        public int BlurMix=75;
+        public bool BoostBlur;
+        public int Diffusion=45,Separation=50,EdgeStability=50,DepthAmount=75;
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
         public int Temporal=42,QualityVersion;
         public bool AutoWhite=true,Protect=true,ProtectSkin=true;
@@ -62,9 +62,12 @@ partial class Tool : Orbit
         shadows=new MediaSlider("Тени",-80,80,0,FieldWidth),
         highlights=new MediaSlider("Светлые области",-80,80,0,FieldWidth),
         blur=new MediaSlider("Радиус размытия",5,100,48,FieldWidth),
-        blurMix=new MediaSlider("Интенсивность",0,100,75,FieldWidth,"%");
-    readonly MediaCheck adjustBlurMix=new MediaCheck("Настроить интенсивность",FieldWidth);
-    int BlurIntensity {get{return adjustBlurMix.Checked?blurMix.Value:100;}}
+        diffusion=new MediaSlider("Рассеивание",0,100,45,FieldWidth,"%"),
+        separation=new MediaSlider("Отделение фона",0,100,50,FieldWidth,"%"),
+        edgeStability=new MediaSlider("Стабильность края",0,100,50,FieldWidth,"%"),
+        depthAmount=new MediaSlider("Глубина",0,100,75,FieldWidth,"%");
+    readonly MediaCheck boostBlur=new MediaCheck("Усилить размытие",FieldWidth);
+    int BlurPower {get{return boostBlur.Checked?diffusion.Value:0;}}
     readonly CameraPreview preview=new CameraPreview{Placeholder="Камера выключена",AccessibleName="Предпросмотр камеры"};
     readonly MediaChoice inspect=new MediaChoice("Лупа",82,"×1","×2","×4");
     bool splitPreview;
@@ -110,10 +113,29 @@ partial class Tool : Orbit
         sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
         var top=MediaStyle.Row();
         var body=new Panel{Dock=DockStyle.Fill};
-        var sidebar=new Panel{Dock=DockStyle.Right,Width=WidthSide,Padding=new Padding(10,0,0,0)};
+        bool mint=MintTheme.Enabled;
+        var sidebar=new Panel{Dock=mint?DockStyle.Left:DockStyle.Right,Width=WidthSide,
+            Padding=mint?new Padding(0,0,10,0):new Padding(10,0,0,0)};
         CreateWorkbench(sidebar);
-        top.Controls.AddRange(new Control[]{devices,size,rate,refresh=Button("Обновить",99,RefreshDevices),
-            start=Button("Включить",112,Toggle,true),profiles,saveView});
+        refresh=Button("Обновить",99,RefreshDevices);
+        start=Button("Включить",112,Toggle,true);
+        if(mint)
+        {
+            var presets=MediaStyle.Row();
+            presets.Dock=DockStyle.Right;
+            presets.WrapContents=false;
+            presets.Padding=new Padding(0,3,10,0);
+            saveView.Primary=true;
+            presets.Controls.AddRange(new Control[]{profiles,saveView});
+            CaptionTools=presets;
+            start.Width=169;refresh.Width=165;
+            var actions=MediaStyle.Row();
+            actions.Controls.AddRange(new Control[]{start,refresh});
+            sidebar.Controls.Add(actions);
+            devices.Width=177;size.Width=141;targetMode.Width=180;qualityMode.Width=126;
+            top.Controls.AddRange(new Control[]{devices,size,rate,targetMode,qualityMode});
+        }
+        else top.Controls.AddRange(new Control[]{devices,size,rate,refresh,start,profiles,saveView});
         var tools=MediaStyle.Row();
         tools.Dock=DockStyle.Bottom;
         tools.Padding=new Padding(0,9,0,0);
@@ -132,7 +154,9 @@ partial class Tool : Orbit
         hint.SetToolTip(release,"Перезапустить только выбранную камеру в Windows. Видео в других программах временно прервётся. Потребуется подтверждение Windows.");
         recovery.Controls.Add(release);
         body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight});
-        Controls.AddRange(new Control[]{body,sidebar,profileForm,top});
+        Controls.AddRange(new Control[]{body,sidebar,profileForm});
+        if(mint)body.Controls.Add(top);
+        else Controls.Add(top);
 
         pages[FrameSection].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom});
         pages[ColorSection].Body.Controls.AddRange(new Control[]{improve,preset,auto,exposure,shadows,
@@ -140,8 +164,10 @@ partial class Tool : Orbit
             Help("Дважды нажмите на шкалу, чтобы сбросить значение.")});
         pages[BackgroundSection].Body.Controls.AddRange(new Control[]{
             personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
-            mode,blur,adjustBlurMix,blurMix,
-            blurHint=Help("Радиус задаёт размер размытых деталей. При 100% виден только размытый фон. При 0% фон полностью резкий."),
+            mode,blur,boostBlur,diffusion,separation,edgeStability});
+        AddEffect(BackgroundSection,Effect.Depth);
+        pages[BackgroundSection].Body.Controls.AddRange(new Control[]{depthAmount,
+            blurHint=Help("Отделение убирает лишнее за спиной. Стабильность сглаживает край. На больших значениях он медленнее реагирует на движение."),
             photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
             transparencyHint=Help("После удаления фона PNG сохраняет прозрачность. В звонке и на экране фон чёрный.")});
         pages[GestureSection].Body.Controls.AddRange(new Control[]{
@@ -276,7 +302,8 @@ partial class Tool : Orbit
         balance.Checked=c.AutoWhite;protect.Checked=c.Protect;
         temporal.Value=c.Temporal;protectSkin.Checked=c.ProtectSkin;
         mode.SelectedIndex=c.Mode;blur.Value=c.Blur;
-        adjustBlurMix.Checked=c.AdjustBlurMix;blurMix.Value=c.BlurMix;
+        boostBlur.Checked=c.BoostBlur;diffusion.Value=c.Diffusion;
+        separation.Value=c.Separation;edgeStability.Value=c.EdgeStability;depthAmount.Value=c.DepthAmount;
         shareStudio.Checked=c.ShareStudio;keepTray.Checked=c.KeepTray;cover.Checked=c.Cover;shush.Checked=c.Shush;horns.Checked=c.Horns;palm.Checked=c.Palm;
         victory.Checked=c.Victory;fist.Checked=c.Fist;LoadDelays(c);
         PhotoList(c.Photo);
@@ -303,7 +330,8 @@ partial class Tool : Orbit
         c.ProtectSkin=protectSkin.Checked;c.QualityVersion=1;
         SaveResolution();
         c.Mode=mode.SelectedIndex;c.Blur=blur.Value;c.Photo=photos.SelectedIndex;
-        c.AdjustBlurMix=adjustBlurMix.Checked;c.BlurMix=blurMix.Value;
+        c.BoostBlur=boostBlur.Checked;c.Diffusion=diffusion.Value;
+        c.Separation=separation.Value;c.EdgeStability=edgeStability.Value;c.DepthAmount=depthAmount.Value;
         c.ShareStudio=shareStudio.Checked;c.KeepTray=keepTray.Checked;c.Cover=cover.Checked;c.Shush=shush.Checked;c.Horns=horns.Checked;c.Palm=palm.Checked;
         c.Victory=victory.Checked;c.Fist=fist.Checked;SaveDelays(c);
         string tmp=SettingsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -340,9 +368,14 @@ partial class Tool : Orbit
             slider.ValueChanged+=delegate{ Adjusted(); };
         foreach(var delay in new[]{waitCover,waitPalm,waitShush,waitVictory,waitHorns,waitFist})
             delay.ValueChanged+=delegate{Changed(false);};
-        blur.ValueChanged+=delegate{ Changed(false); };
-        adjustBlurMix.CheckedChanged+=delegate{ Changed(false); };
-        blurMix.ValueChanged+=delegate{ Changed(false); };
+        foreach(var control in new[]{blur,diffusion,separation,edgeStability,depthAmount})
+            control.ValueChanged+=delegate{ Changed(false); };
+        boostBlur.CheckedChanged+=delegate{ Changed(false); };
+        hint.SetToolTip(blur,"Размер размытия. Чем больше радиус, тем крупнее детали, которые исчезнут.");
+        hint.SetToolTip(diffusion,"Сглаживает и крупные пятна цвета. При 100% фон почти однотонный.");
+        hint.SetToolTip(separation,"Увеличьте, если в резком контуре остаются кресло и предметы. Уменьшите, если пропадают волосы или пальцы.");
+        hint.SetToolTip(edgeStability,"Влево — быстрее реакция на движение. Вправо — меньше дрожит контур.");
+        hint.SetToolTip(depthAmount,"Чем выше значение, тем сильнее размываются дальние предметы. Расстояния оценивает MiDaS.");
         preset.SelectedIndexChanged+=delegate
         {
             if (initial || applying || preset.SelectedIndex==6) return;
@@ -402,11 +435,17 @@ partial class Tool : Orbit
         mode.Enabled=person || mode.SelectedIndex!=0;
         transparencyHint.Visible=mode.SelectedIndex==(int)Backdrop.Remove;
         bool blurring=mode.SelectedIndex==(int)Backdrop.Blur;
-        blur.Visible=adjustBlurMix.Visible=blurring;
-        blurHint.Visible=blurMix.Visible=blurring && adjustBlurMix.Checked;
+        blur.Visible=boostBlur.Visible=blurHint.Visible=separation.Visible=edgeStability.Visible=blurring;
+        diffusion.Visible=blurring && boostBlur.Checked;
+        RefreshDepthControl();
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
         remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
         engine.Enabled=true;
+    }
+    void RefreshDepthControl()
+    {
+        depthAmount.Visible=(mode.SelectedIndex==(int)Backdrop.Blur || mode.SelectedIndex==(int)Backdrop.Off)
+            && Selected(Effect.Depth) && Missing(Effect.Depth)==0;
     }
     async void Fetch(bool hands)
     {
@@ -582,11 +621,11 @@ partial class Tool : Orbit
             double actual=session.Input.NegotiatedRate;
             int fps=rate.SelectedIndex==1?60:30;
             if(attempt>0 || format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75)
-                State(String.Format("Камера выбрала {0} × {1}{2}. Ваш запрос сохранён.",format.Width,format.Height,
-                    actual>0?" при "+actual.ToString("0.#")+" к/с":""));
+                State("Запрошено "+CaptureHeight+"p, "+fps+" к/с. Камера выдаёт "+format.Width+" × "+format.Height+
+                    (actual>0?", "+actual.ToString("0.#")+"\u00a0к/с.":". Частота неизвестна."));
             else State("Изображение обрабатывается в sTools. Для звонков откройте «Передача видео».");
             RestoreHardware();
-            frames=0;clock.Restart();
+            session.CountFrames();frames=0;clock.Restart();
             fpsTimer.Start();
             if(!QuickOnly)ConfigureStudio();
             OutputControls();
@@ -627,7 +666,8 @@ partial class Tool : Orbit
         bool unavailable=background!=Backdrop.Off && !personInstalled;
         var previous=session.Current;
         var options=new CameraOptions{
-            Background=background,Image=path,Blur=blur.Value,BlurMix=BlurIntensity,
+            Background=background,Image=path,Blur=blur.Value,Diffusion=BlurPower,
+            Separation=separation.Value,EdgeStability=edgeStability.Value,DepthAmount=depthAmount.Value,
             Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,Flip=mirror.Checked,
             Hidden=hidden || missing || unavailable};
         if(options.Hidden)CancelPendingSnapshot();
@@ -704,7 +744,8 @@ partial class Tool : Orbit
             return;
         }
         var input=session.Input.Size;
-        string format=input.Width+" × "+input.Height;
+        double negotiated=session.Input.NegotiatedRate;
+        string format=input.Width+" × "+input.Height+(negotiated>0?" при "+negotiated.ToString("0.#")+" к/с":"");
         var sample=report.Current;
         if(!hidden && sample!=null && (sample.Width!=input.Width || sample.Height!=input.Height))
             format+=" → "+sample.Width+" × "+sample.Height;
@@ -735,18 +776,23 @@ partial class Tool : Orbit
             State("С камеры не пришёл кадр для снимка. Проверьте изображение.");
         }
         double seconds=Math.Max(.001,clock.Elapsed.TotalSeconds);
-        int input=session.CountFrames();
+        int input=session.CountFrames(),shown=frames;
+        frames=0;clock.Restart();
         ReadHardware();
         var camera=session.Input;
         double original,enhanced;
         double cost=session.MeasureMilliseconds(out original,out enhanced);
         string speed=cost>0?String.Format("{0:0.#} мс",cost):"без обработки";
-        telemetryRate=String.Format("вход {0:0.#}  ·  экран {1:0.#} к/с  ·  {2}",input/seconds,frames/seconds,speed);
+        telemetryRate=String.Format("вход {0:0.#}  ·  экран {1:0.#} к/с  ·  {2}",input/seconds,shown/seconds,speed);
         RefreshTelemetry();
         string scaling=new[]{"полное качество","снижена нагрузка","приоритет частоты"}[session.QualityTier];
         string info="Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". Режим устройства "+
-            camera.Size.Width+" × "+camera.Size.Height+", "+camera.NegotiatedRate.ToString("0.#")+" к/с. "+
+            camera.Size.Width+" × "+camera.Size.Height+(camera.NegotiatedRate>0?", "+camera.NegotiatedRate.ToString("0.#")+" к/с. ":". Частота не указана. ")+
             "Обработка кадра "+speed+" · "+scaling+".";
+        if(camera.Size.Height!=CaptureHeight)
+            info+=" Изменение размера на выходе не меняет режим камеры.";
+        if(input>0 && input/seconds<camera.NegotiatedRate*.8)
+            info+=" На входе меньше кадров, чем заявлено. Проверьте освещение, выдержку и подключение USB.";
         if(improve.Checked)
         {
             string adapter=session.AdapterName;
@@ -756,7 +802,6 @@ partial class Tool : Orbit
             info+=" До "+original.ToString("0.#")+" мс, после "+enhanced.ToString("0.#")+" мс.";
         hint.SetToolTip(stats,info);
         hint.SetToolTip(compare,"Перетащите границу на кадре. Фон сохраняется. "+info);
-        frames=0;clock.Restart();
     }
     void Disconnect()
     {
