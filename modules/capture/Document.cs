@@ -250,7 +250,8 @@ internal sealed class Mark
         if(desired<3)
             desired=Math.Max(w,h)<4?Math.Max(3,Math.Min(54,Math.Min(view.Width,view.Height)/4)):Math.Max(w,h);
         var middle=new Point((first.X+end.X)/2,(first.Y+end.Y)/2);
-        Sample=Centred(middle,desired,view);
+        // Keep enough room for at least 2x, even in a narrow crop.
+        Sample=Centred(middle,Math.Min(desired,Math.Min(view.Width,view.Height)/2),view);
         ResizeLens(view,middle);
     }
     internal void ResizeLens(Rectangle view,Point center)
@@ -260,6 +261,19 @@ internal sealed class Mark
         var target=Centred(center,side,view);
         A=target.Location;
         B=new Point(target.Right,target.Bottom);
+    }
+    internal void PlaceLens(Point first,Point end,Rectangle view)
+    {
+        int dx=end.X-first.X,dy=end.Y-first.Y;
+        int span=Math.Max(Math.Abs(dx),Math.Abs(dy));
+        if(Sample.Width<1 || span==0){ResizeLens(view,first);return;}
+        int size=Math.Min(Math.Min(view.Width,view.Height),
+            Math.Max(2*Sample.Width,Math.Min(6*Sample.Width,span)));
+        int x=first.X+(dx<0?-size:0),y=first.Y+(dy<0?-size:0);
+        A=new Point(Math.Max(view.Left,Math.Min(view.Right-size,x)),
+                    Math.Max(view.Top,Math.Min(view.Bottom-size,y)));
+        B=new Point(A.X+size,A.Y+size);
+        Power=Math.Max(2,Math.Min(6,(int)Math.Round((double)size/Sample.Width)));
     }
     internal void DrawLens(Graphics g,Bitmap pixels,Rectangle view,Point origin)
     {

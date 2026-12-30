@@ -53,7 +53,7 @@ component BatteryEntry inherits VerticalLayout {
         Glyph{y:7.5px;code:"battery";width:17px;}
         Txt{text:root.item.name;horizontal-stretch:1;font-size:13px;font-weight:600;wrap:word-wrap;}
         Txt{text:root.item.level+"%";font-size:13px;color:root.item.level<=20 ? Theme.danger:Theme.sub;horizontal-alignment:right;}
-        FlatButton{label:"Значок и видимость";icon-only:true;y:2px;width:30px;glyph:@image-url("../assets/settings.svg");hit=>{root.choose();}}
+        FlatButton{label:root.item.included ? "Убрать из виджета":"Показывать на виджете";icon-only:true;accent:root.item.included;y:2px;width:30px;glyph:root.item.included ? @image-url("../assets/preview.svg"):@image-url("../assets/eye-off.svg");hit=>{root.choose();}}
     }
     Rectangle{height:4px;border-radius:2px;background:Theme.low;
         Rectangle{x:0;width:parent.width*root.item.level/100;background:root.item.level<=20 ? Theme.danger:Theme.accent;border-radius:2px;}}
@@ -143,9 +143,9 @@ export component Inspector inherits Rectangle {
             }
             if root.live && root.key=="battery":VerticalLayout{spacing:9px;
                 if root.batteries.length==0:Explanation{text:"Подключите устройство с индикатором заряда.";}
-                for d in root.batteries:BatteryEntry{item:d;choose=>{root.action("rename-battery",d.key,1);}}
+                for d in root.batteries:BatteryEntry{item:d;choose=>{root.action("battery-visible",d.key,0);}}
                 CheckLine{label:"Плавающий виджет";checked:root.widget-enabled;hit=>{root.action("quick-widget","",0);}}
-                if root.batteries.length>0:Explanation{text:"Нажмите значок настройки у устройства, чтобы выбрать его для виджета.";}
+                if root.batteries.length>0:Explanation{text:"Нажмите значок видимости, чтобы добавить устройство на виджет или убрать его.";}
             }
             if root.live && root.key=="capture":VerticalLayout{spacing:7px;
                 FlatButton{height:32px;label:"Активное окно";hit=>{root.action("quick-action","window",0);}}

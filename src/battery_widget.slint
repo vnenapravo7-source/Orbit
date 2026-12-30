@@ -7,7 +7,9 @@ component Symbol inherits Image {
 
 export component ChargeWindow inherits Window {
     title: "sTools · Заряд";
-    no-frame:true; always-on-top:true; default-font-family:"sTools Sans";
+    in property<bool> matrix;
+    no-frame:true; always-on-top:root.pinned; default-font-family:matrix ? "Matrix Sans Print":"Roboto";
+    in property<bool> pinned:true;
     in property<bool> night;
     in property<bool> mint;
     in property<float> factor:1;
@@ -17,13 +19,12 @@ export component ChargeWindow inherits Window {
     preferred-width:(max(1,root.meters.length) * 67px + (root.last-start>0 ? 19px : 0px)) * factor;
     preferred-height:26px * factor;
     private property<length> u:root.height / 26;
-    private property<color> ink:mint ? (night ? #f3f4f6 : #202328) : night ? #f3f5f6 : #232428;
-    private property<color> outline:mint ? (night ? #b2b7c0 : #60656e) : night ? #b7bec3 : #696a70;
+    private property<color> ink:mint ? (night ? #f3f4f6 : #202328) : night ? #f5f4f3 : #262528;
+    private property<color> outline:mint ? (night ? #b2b7c0 : #575f69) : night ? #bbbcc2 : #625f60;
     private property<color> accent:mint ? (night ? #83dcca : #006b60) : night ? #40dbb1 : #0e9a80;
     private property<color> warning:mint ? (night ? #ffad95 : #b73b1c) : #f15a31;
-    background:mint ? (night ? #202226 : #ffffff) : night ? #1b1d21 : #f1efed;
+    background:mint ? (night ? #202226 : #ffffff) : night ? #1b1d21 : #e9e6e2;
     callback drag(int);
-    callback edit(string);
     callback cycle(int);
     Rectangle {
         border-width:root.mint ? 0px : 1px;
@@ -65,9 +66,6 @@ export component ChargeWindow inherits Window {
             pointer-event(event)=>{
                 if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.drag(0);}
                 if event.button==PointerEventButton.left && event.kind==PointerEventKind.up {root.drag(2);}
-                if event.button==PointerEventButton.right && event.kind==PointerEventKind.up && root.meters.length>0 {
-                    root.edit(root.meters[max(0,min(root.meters.length - 1,floor(root.meters.length * self.mouse-x / self.width)))].key);
-                }
             }
             moved=>{if self.pressed {root.drag(1);}}
             scroll-event(event)=>{
@@ -94,71 +92,6 @@ export component ChargeWindow inherits Window {
                     return reject;
                 }
             }
-        }
-    }
-}
-
-component OptionButton inherits Rectangle {
-    in property<string> label;
-    in property<bool> selected;
-    in property<bool> night;
-    in property<bool> mint;
-    in property<int> symbol:-1;
-    callback hit();
-    height:32px;border-radius:12px;
-    private property<color> primary:night ? #83dcca : #222831;
-    background:mint ? (selected ? primary : area.pressed ? (night ? #343b43 : #e1e6eb)
-        : area.has-hover ? (night ? #2c3037 : #eef0f4) : night ? #202226 : #ffffff)
-        : selected ? #da4518 : (night ? #292d33 : #faf9f7);
-    border-width:1px;
-    border-color:mint ? (focus.has-focus ? (selected ? root.ink : primary) : transparent)
-        : focus.has-focus || area.has-hover ? #ff794e : (night ? #41444a : #d1cfca);
-    accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
-    private property<color> ink:mint ? (selected ? (night ? #132c29 : #ffffff) : night ? #f3f4f6 : #202328)
-        : night || selected ? #f9f8f6 : #242426;
-    if root.symbol<0:Text{text:root.label;vertical-alignment:center;horizontal-alignment:center;font-size:13px;font-weight:600;color:root.ink;}
-    if root.symbol>=0:Symbol{width:18px;height:18px;index:root.symbol;colorize:root.ink;}
-    focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
-    area:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
-}
-
-export component ChargeEditor inherits Window {
-    title:"sTools · Устройство";
-    width:306px;height:root.message=="" ? 181px:213px;
-    no-frame:true;always-on-top:true;default-font-family:"sTools Sans";
-    in property<bool> night;
-    in property<bool> mint;
-    background:mint ? (night ? #151619 : #f5f6f8) : night ? #1b1d21 : #e9e6e2;
-    private property<color> fg:mint ? (night ? #f3f4f6 : #202328) : night ? #f9f8f6 : #232429;
-    private property<color> accent:mint ? (night ? #83dcca : #006b60) : #f2774d;
-    in property<string> device;
-    in-out property<string> alias;
-    in-out property<bool> included;
-    in-out property<int> symbol;
-    in-out property<bool> icons;
-    in property<string> message;
-    callback save();
-    callback cancel();
-    VerticalLayout {
-        padding:14px;spacing:9px;
-        Text {color:root.fg;text:root.device;overflow:elide;font-weight:600;font-size:15px;height:23px;}
-        if !root.icons:Rectangle{
-            height:34px;background:root.mint ? (root.night ? #282b31 : #ffffff) : root.night ? #111317 : #f6f5f4;border-radius:10px;
-            border-width:1px;border-color:name.has-focus ? root.accent : transparent;
-            if root.alias=="" && !name.has-focus:Text{x:10px;color:root.fg.with-alpha(0.65);text:"Исходное название";font-size:13px;vertical-alignment:center;}
-            name:=TextInput{x:10px;width:parent.width - 20px;single-line:true;color:root.fg;text<=>root.alias;vertical-alignment:center;font-size:14px;
-                accepted=>{root.save();}}
-        }
-        if root.icons:HorizontalLayout{spacing:8px;
-            for title[i] in ["Батарея","Мышь","Клавиатура","Наушники","Геймпад"]:OptionButton{
-                night:root.night;mint:root.mint;symbol:i;label:title;selected:root.symbol==i;hit=>{root.symbol=i;}
-            }
-        }
-        OptionButton{night:root.night;mint:root.mint;label:root.included ? "На виджете  ·  Да" : "На виджете  ·  Нет";hit=>{root.included=!root.included;}}
-        if root.message!="":Text{color:root.mint ? (root.night ? #ffad95 : #b73b1c) : root.night ? #ff794e : #bb3a11;text:root.message;wrap:word-wrap;font-size:12px;height:24px;}
-        HorizontalLayout{spacing:10px;
-            OptionButton{night:root.night;mint:root.mint;label:"Отмена";hit=>{root.cancel();}}
-            OptionButton{night:root.night;mint:root.mint;label:"Сохранить";selected:true;hit=>{root.save();}}
         }
     }
 }

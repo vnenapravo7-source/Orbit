@@ -133,6 +133,18 @@ sealed class Edition
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
+    // Selection coordinates are source frames, just like trims and marks.
+    // Intersect with the current trim so export never restores excluded material.
+    internal Edition Fragment(Project doc,int first,int last)
+    {
+        if(first<0 || first>=last || last>doc.Duration)
+            throw new InvalidDataException("Проверьте границы отрезка.");
+        var copy=Restore(Snapshot(),doc);
+        copy.First=Math.Max(first,First);
+        copy.Last=Math.Min(last,Last);
+        if(copy.First>=copy.Last)throw new InvalidDataException("Весь отрезок за пределами обрезки.");
+        return copy;
+    }
     public int[] Timeline(Project doc)
     {
         int[] frames=Units(doc);

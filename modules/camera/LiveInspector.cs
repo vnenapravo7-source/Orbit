@@ -11,6 +11,7 @@ partial class Tool
     sealed partial class Settings
     {
         public int FrameSpeed=50;
+        public int FrameFace=PortraitFocus.DefaultFace,FrameZone=PortraitFocus.DefaultZone;
     }
     sealed class InspectorItem
     {
@@ -51,6 +52,8 @@ partial class Tool
     }
     readonly List<InspectorItem> items=new List<InspectorItem>();
     readonly MediaSlider frameSpeed=new MediaSlider("Скорость слежения",1,100,50,FieldWidth,"%");
+    readonly MediaSlider frameFace=new MediaSlider("Крупность лица",25,65,PortraitFocus.DefaultFace,FieldWidth,"%");
+    readonly MediaSlider frameZone=new MediaSlider("Свободная зона",0,40,PortraitFocus.DefaultZone,FieldWidth,"%");
     bool showingEffects;
     static string ShortName(CameraTable.Entry item)
     {
@@ -86,7 +89,7 @@ partial class Tool
     void CreateInspector()
     {
         AddEffect(FrameSection,Effect.Framing);
-        pages[FrameSection].Body.Controls.Add(frameSpeed);
+        pages[FrameSection].Body.Controls.AddRange(new Control[]{frameFace,frameZone,frameSpeed});
         AddEffect(FrameSection,Effect.Stabilize);
         AddEffect(FrameSection,Effect.Lens);
         pages[FrameSection].Body.Controls.Add(barrel);
@@ -94,13 +97,46 @@ partial class Tool
             AddEffect(ProcessingSection,id);
         hint.SetToolTip(frameSpeed,"Медленно для плавного плана, быстро для перемещений. 50% — обычная скорость.");
         frameSpeed.ValueChanged+=delegate{if(!initial && !syncQuality)Changed(false);};
+        hint.SetToolTip(frameFace,"Желаемая высота лица в кадре. Выше — крупнее. Приближение ограничено размером исходного кадра.");
+        hint.SetToolTip(frameZone,"Пока центр лица внутри рамки, камера не двигается. 0% — следить за каждым движением.");
+        foreach(var slider in new[]{frameFace,frameZone})
+        {
+            slider.MouseDown+=delegate{ShowFrameGuide();};
+            slider.Enter+=delegate{ShowFrameGuide();};
+            slider.ValueChanged+=delegate{if(!initial && !syncQuality){Changed(false);ShowFrameGuide();}};
+        }
         foreach(var id in new[]{Effect.VideoMatte,Effect.Hair})
             AddEffect(BackgroundSection,id);
     }
-    void LoadInspector(){frameSpeed.Value=Math.Max(1,Math.Min(100,config.FrameSpeed));}
-    void SaveInspector(){config.FrameSpeed=frameSpeed.Value;}
-    void ResetInspector(){frameSpeed.Value=50;}
-    void InspectorOptions(CameraOptions o){o.FrameSpeed=frameSpeed.Value;}
+    void ShowFrameGuide()
+    {
+        if(!initial && !syncQuality && Selected(Effect.Framing))
+            preview.Framing(frameZone.Value,frameFace.Value);
+    }
+    void LoadInspector()
+    {
+        frameSpeed.Value=config.FrameSpeed;
+        frameFace.Value=config.FrameFace;
+        frameZone.Value=config.FrameZone;
+    }
+    void SaveInspector()
+    {
+        config.FrameSpeed=frameSpeed.Value;
+        config.FrameFace=frameFace.Value;
+        config.FrameZone=frameZone.Value;
+    }
+    void ResetInspector()
+    {
+        frameSpeed.Value=50;
+        frameFace.Value=PortraitFocus.DefaultFace;
+        frameZone.Value=PortraitFocus.DefaultZone;
+    }
+    void InspectorOptions(CameraOptions o)
+    {
+        o.FrameSpeed=frameSpeed.Value;
+        o.FrameFace=frameFace.Value;
+        o.FrameZone=frameZone.Value;
+    }
     void UpdateInsight(FrameQuality sample,bool quality)
     {
         string text;
@@ -174,7 +210,8 @@ partial class Tool
                     entry.Status.ForeColor=selected?MediaStyle.Accent:MediaStyle.Sub;
                 }
             }
-            frameSpeed.Visible=Selected(Effect.Framing);
+            frameSpeed.Visible=frameFace.Visible=frameZone.Visible=Selected(Effect.Framing);
+            if(!Selected(Effect.Framing))preview.ClearFraming();
         }
         finally{showingEffects=false;}
     }

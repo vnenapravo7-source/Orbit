@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 class ClickTests
 {
     static void Check(bool success)
@@ -86,6 +87,10 @@ class ClickTests
                 }
                 Check(p.Sent==13 && !down);
             }
+
+        Check(Tool.ScalePoint(new Point(120, 60), 96, 144) == new Point(180, 90));
+        Check(Tool.ScalePoint(new Point(180, 90), 144, 96) == new Point(120, 60));
+        Check(Tool.ScalePoint(new Point(120, 60), 0, 0) == new Point(120, 60));
 
         IntPtr self=(IntPtr)1, app=(IntPtr)2, popup=(IntPtr)3, other=(IntPtr)4;
         Check(ClickPlan.AcceptTarget(true,self,app,app,app,app,app));

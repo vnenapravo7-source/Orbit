@@ -7,7 +7,8 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("audio.G", "Gaming · следующий выход", (3, 71)),
     ("audio.J", "Chat · следующий выход", (3, 74)),
     ("audio.K", "Микрофон · следующий вход", (3, 75)),
-    ("tasks.T", "Процессы · показать", (3, 84)),
+    ("audio.B", "Gaming и Chat · общий выход", (3, 66)),
+    ("history.T", "Процессы · показать", (3, 84)),
     ("history.I", "История · показать", (3, 73)),
     ("desktop.Space", "Управление Smooth", (3, 32)),
     ("pets.P", "Codex Pets · показать или скрыть", (3, 80)),
@@ -16,7 +17,19 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("voice.D", "Диктовка · начать или закончить", (3, 68)),
     ("voice.X", "Диктовка · отменить", (3, 88)),
     ("layout.L", "Помощник · поменять раскладку", (3, 76)),
-    ("layout.R", "Помощник · действия с выделением", (3, 82)),
+    (
+        "layout.P",
+        "Помощник · перевод ответа перед отправкой",
+        (7, 80),
+    ),
+    ("layout.Y", "Помощник · перевести набранное", (3, 89)),
+    ("layout.R", "Помощник · перевести выделение", (3, 82)),
+    ("layout.O", "Помощник · перевести область экрана", (3, 79)),
+    (
+        "layout.U",
+        "Помощник · отменить автосмену раскладки",
+        (3, 85),
+    ),
     ("convert.C", "Конвертер · открыть", (3, 67)),
     ("capture.S", "Снимок · область", (3, 83)),
     ("capture.W", "Снимок · окно", (3, 87)),
@@ -28,6 +41,7 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("camera.F15", "Камера · два пальца · снимок", (0, 0)),
     ("camera.F16", "Камера · коза · начать запись", (0, 0)),
     ("camera.F17", "Камера · кулак · завершить запись", (0, 0)),
+    ("timer.T", "Таймер · круговое меню", (7, 84)),
     ("studio.F10", "Студия · начать или остановить", (0, 121)),
     ("studio.F8", "Студия · пауза или продолжение", (0, 0)),
     ("studio.Z", "Студия · маркер приближения", (3, 90)),
@@ -62,10 +76,20 @@ pub fn label((m, k): Binding) -> String {
 }
 fn read(db: &Store, index: usize) -> Binding {
     let (name, _, default) = DEFAULTS[index];
-    db.0.query_row("SELECT mods,vk FROM hotkeys WHERE action=?", [name], |r| {
-        Ok((r.get(0)?, r.get(1)?))
+    let read = |action| {
+        db.0.query_row(
+            "SELECT mods,vk FROM hotkeys WHERE action=?",
+            [action],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    };
+    read(name).unwrap_or_else(|_| {
+        if name == "history.T" {
+            read("tasks.T").unwrap_or(default)
+        } else {
+            default
+        }
     })
-    .unwrap_or(default)
 }
 pub fn audio(db: &Store) -> Binding {
     read(db, 0)
@@ -73,8 +97,12 @@ pub fn audio(db: &Store) -> Binding {
 pub fn cycle(db: &Store, bus: usize) -> Binding {
     read(db, 1 + bus)
 }
+pub const AUDIO_COUNT: usize = 5;
+pub fn cycle_all(db: &Store) -> Binding {
+    read(db, AUDIO_COUNT - 1)
+}
 pub fn unregister(ui: &Hub) {
-    for id in 1..=4 {
+    for id in 1..=AUDIO_COUNT as i32 {
         let _ = platform::audio_hotkey(id, None);
     }
     ui.set_audio_key(false);
@@ -147,7 +175,7 @@ pub fn for_card(db: &Store, module: &str) -> Vec<Shortcut> {
             }
             // Going to the next output affects only the named route.
             let caption = match *key {
-                "audio.G" | "audio.J" | "audio.K" => *name,
+                "audio.G" | "audio.J" | "audio.K" | "audio.B" => *name,
                 _ => name.split_once(" · ").map_or(*name, |(_, action)| action),
             };
             let mut letters = caption.chars();

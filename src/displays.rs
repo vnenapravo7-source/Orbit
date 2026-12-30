@@ -266,6 +266,7 @@ impl State {
         self.fly.set_panel_zoom(zoom(self.pref(ZOOM, 100)));
         self.fly.set_night(ui.get_dark());
         self.fly.set_mint(ui.get_mint());
+        self.fly.set_matrix(ui.get_matrix());
         self.fly.set_sync(ui.get_sync());
         self.fly.set_step(ui.get_step());
         self.fly.set_message("Поиск экранов…".into());

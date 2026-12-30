@@ -49,7 +49,7 @@ fn index() -> &'static [Asset] {
 }
 
 pub fn bundled_program(id: &str) -> bool {
-    matches!(id, "cat" | "wall" | "pets" | "timer" | "desktop")
+    matches!(id, "cat" | "wall" | "pets" | "desktop")
 }
 
 pub fn extra_size(id: &str) -> u64 {
@@ -261,6 +261,9 @@ pub fn remove(id: &str, key: Option<&str>, keep_argus: bool) -> Status {
             cleanup_content(id)?;
         }
     }
+    if key == Some("gigaam-v3") {
+        profiles::remove_gigaam_cache(&root)?;
+    }
     let mut archive = false;
     for a in index().iter().filter(|a| {
         let owns = a.owner == id
@@ -393,7 +396,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             (voice.len(), voice.iter().map(|a| a.bytes).sum::<u64>()),
-            (12, 4_223_126_021)
+            (14, 4_393_576_679)
         );
         assert_eq!(
             (

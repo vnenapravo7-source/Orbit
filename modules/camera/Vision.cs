@@ -74,9 +74,14 @@ sealed partial class VisionImage
             for(int x=0;x<192;x++)
                 Sample(data,n++,1,(x+.5)*dx+ox,(y+.5)*dy+oy,false);
     }
-    internal PersonMask Segment(float[] scores,long time,PersonMask previous)
+    internal PersonMask Segment(float[] scores,long time,PersonMask previous,
+        MatteContext context=null,WinModel model=null,float[] primary=null)
     {
         var result=new PersonMask(scores,time,previous){Reference=backgroundReference};
+        // Consume the first output before a second evaluation reuses it.
+        // Publish only the final mask, never alternating two predictions.
+        if(context!=null)
+            context.Repair(result,model.Evaluate(context.Input(primary))[0],primary);
         BackgroundGuide.Refine(result,rgb,Width,Height);
         return result;
     }
@@ -358,6 +363,7 @@ sealed class PersonMask
 {
     internal readonly byte[] Alpha;
     internal BackgroundMotion.Reference Reference;
+    internal byte[] Recovered;
     internal byte[] HighRes;
     internal int HighSize;
     internal int Side { get{return HighRes!=null && HighSize>=192 && HighSize<=1024 &&
@@ -409,6 +415,7 @@ sealed class VisionWorker : IDisposable
     volatile bool stopping;
     int busy;
     long next,timestamp;
+    double matteBudget;
     VisionImage input;
     volatile PersonMask mask;
     public VisionWorker(string path,bool backdrop,bool directX,Action<string> message,
@@ -420,13 +427,14 @@ sealed class VisionWorker : IDisposable
         worker.SetApartmentState(ApartmentState.MTA);
         worker.Start();
     }
-    public void Submit(Bitmap frame,long now,bool fullQuality=false)
+    public void Submit(Bitmap frame,long now,bool fullQuality=false,double frameMs=0)
     {
         if (stopping || now<next || Interlocked.CompareExchange(ref busy,1,0)!=0) return;
         try
         {
             input=new VisionImage(frame,background);
             timestamp=now;
+            matteBudget=background && fullQuality?frameMs:0;
             next=now+(background?(fullQuality?0:30):56);
             ready.Set();
         }
@@ -460,6 +468,9 @@ sealed class VisionWorker : IDisposable
         try
         {
             var square=new float[192*192*3];
+            var budget=new MatteBudget();
+            var elapsed=new System.Diagnostics.Stopwatch();
+            MatteContext context=null;
             var crop=hands?new float[224*224*3]:null;
             var prior=new HandDetection();
             long priorTime=-1000;
@@ -475,8 +486,13 @@ sealed class VisionWorker : IDisposable
                             var photo=input;
                             if (background)
                             {
+                                elapsed.Restart();
                                 photo.Input(square,true);
-                                mask=photo.Segment(person.Evaluate(square)[0],timestamp,mask);
+                                var scores=person.Evaluate(square)[0];
+                                bool extra=budget.Begin(matteBudget,elapsed.Elapsed.TotalMilliseconds);
+                                if(extra && context==null)context=new MatteContext();
+                                mask=photo.Segment(scores,timestamp,mask,extra?context:null,person,square);
+                                if(extra)budget.Complete(matteBudget,elapsed.Elapsed.TotalMilliseconds);
                             }
                             if(hands)
                             {

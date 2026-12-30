@@ -143,6 +143,7 @@ sealed partial class BackgroundMotion
     {
         if(guide==null)return;
         bool compact=guide==source;
+        if(!compact && guide.Recovered!=null)ConfirmRecovered(source,guide);
         if(compact)
         {
             if(changed!=0 || subjectChanges<=30)return;
@@ -191,6 +192,70 @@ sealed partial class BackgroundMotion
                     int w=Math.Min(amount,(Math.Abs(target-128)-(compact?60:66))*4);
                     if(w>0)full[k]=(byte)(full[k]+(((target-full[k])*w+128)>>8));
                 }
+            }
+        }
+    }
+
+    void AddRecovery(byte[] added,int p,ref int length)
+    {
+        if(added[p]==0 || small[p]!=0)return;
+        if(length==queue.Length)Array.Resize(ref queue,small.Length);
+        queue[length++]=p;
+        small[p]=1;
+    }
+
+    // Let a second view repair a missing part of the detailed matte
+    // only when the detailed model saw that same part. Never transplant
+    // an old hand onto a later frame, even when the timestamps are close.
+    void ConfirmRecovered(PersonMask source,PersonMask guide)
+    {
+        var rgb=guide.Reference.Rgb;
+        for(int p=0;p<Count;p++)if(rgb[p]!=current[p])return;
+        // Reuse the flow queue and the unpublished output plane. A hand
+        // must not lend support to another patch elsewhere in the room.
+        // 0 is unvisited, 1 is visited, higher values are accepted alpha.
+        var proposed=guide.Recovered;
+        bool any=false;
+        Array.Clear(small,0,small.Length);
+        for(int p=0;p<proposed.Length;p++)
+        {
+            if(small[p]!=0 || proposed[p]<160)continue;
+            int votes=0,hits=0,length=0;
+            AddRecovery(proposed,p,ref length);
+            for(int i=0;i<length;i++)
+            {
+                int k=queue[i];
+                if(proposed[k]>=160)
+                {
+                    votes++;
+                    if(source.Alpha[k]>=128)hits++;
+                }
+                if(k>=192)AddRecovery(proposed,k-192,ref length);
+                if(k+192<small.Length)AddRecovery(proposed,k+192,ref length);
+                if(k%192>0)AddRecovery(proposed,k-1,ref length);
+                if(k%192<191)AddRecovery(proposed,k+1,ref length);
+            }
+            if(votes<48 || hits*4<votes)continue;
+            any=true;
+            for(int i=0;i<length;i++)small[queue[i]]=proposed[queue[i]];
+        }
+        if(!any)return;
+        var added=small;
+        for(int p=0;p<added.Length;p++)if(added[p]==1)added[p]=0;
+        int n=source.Side;
+        for(int y=0;y<n;y++)
+        {
+            int j=Math.Max(0,Math.Min(191*256-1,(2*y+1)*192*128/n-128));
+            int row=(j>>8)*192,v=j&255;
+            for(int x=0,k=y*n;x<n;x++,k++)
+            {
+                if(full[k]>=250)continue;
+                int i=Math.Max(0,Math.Min(191*256-1,(2*x+1)*192*128/n-128));
+                int p=row+(i>>8),u=i&255;
+                int a=added[p]*(256-u)+added[p+1]*u;
+                int b=added[p+192]*(256-u)+added[p+193]*u;
+                int target=(a*(256-v)+b*v+32768)>>16;
+                if(target>full[k])full[k]=(byte)target;
             }
         }
     }

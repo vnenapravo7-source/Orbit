@@ -15,7 +15,7 @@ use windows::Win32::{
     },
 };
 
-slint::slint! {export {ChargeWindow, ChargeEditor, Meter} from "src/battery_widget.slint";}
+slint::slint! {export {ChargeWindow, Meter} from "src/battery_widget.slint";}
 
 #[path = "bin/battery/identity.rs"]
 mod identity;
@@ -23,6 +23,11 @@ mod identity;
 const ENABLED: &str = "battery.widget";
 const LEFT: &str = "battery.widget.x";
 const TOP: &str = "battery.widget.y";
+pub const PINNED: &str = "battery.widget.topmost";
+
+pub fn pinned(db: &Store) -> bool {
+    get(&db.0, PINNED).unwrap_or(1) != 0
+}
 const PAGE: usize = 4;
 const CELL_WIDTH: f32 = 67.;
 const ARROW_WIDTH: f32 = 19.;
@@ -142,7 +147,7 @@ fn profile<'a>(db: &Connection, id: &'a str) -> Cow<'a, str> {
         }
     }
 }
-fn alias(db: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+pub fn alias(db: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
     db.query_row(
         "SELECT name FROM names WHERE device=?",
         [profile(db, id).as_ref()],
@@ -191,9 +196,9 @@ fn rounded(ui: &ChargeWindow) {
     super::chrome::popup(ui, (9. * ui.get_factor()).round() as usize);
 }
 fn clamp(pos: PhysicalPosition, ui: &ChargeWindow) -> PhysicalPosition {
-    fit(pos, ui.window().size(), false)
+    fit(pos, ui.window().size())
 }
-fn fit(pos: PhysicalPosition, size: slint::PhysicalSize, popup: bool) -> PhysicalPosition {
+fn fit(pos: PhysicalPosition, size: slint::PhysicalSize) -> PhysicalPosition {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -205,16 +210,6 @@ fn fit(pos: PhysicalPosition, size: slint::PhysicalSize, popup: bool) -> Physica
         }
     }
     let area = info.rcWork;
-    let pos = if popup {
-        let y = if pos.y + size.height as i32 + 36 > area.bottom {
-            pos.y - size.height as i32 - 32
-        } else {
-            pos.y + 36
-        };
-        PhysicalPosition::new(pos.x - size.width as i32 / 2, y)
-    } else {
-        pos
-    };
     PhysicalPosition::new(
         pos.x.min(area.right - size.width as i32).max(area.left),
         pos.y.min(area.bottom - size.height as i32).max(area.top),
@@ -270,54 +265,30 @@ impl Content {
         window.set_factor(scale);
         window.set_night(get(&self.db, "dark") == Some(1));
         window.set_mint(get(&self.db, "mint") == Some(1));
+        window.set_matrix(get(&self.db, "matrix") == Some(1));
         window.set_meters(model(meters));
         window
             .window()
             .set_size(LogicalSize::new(width, 26. * scale));
         true
     }
-    fn edit(&self, editor: &ChargeEditor, item: &Item) -> Result<(), String> {
-        let name = alias(&self.db, &item.0)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        editor.set_night(get(&self.db, "dark") == Some(1));
-        editor.set_mint(get(&self.db, "mint") == Some(1));
-        editor.set_device(if editor.get_icons() {
-            title(&self.db, &item.0, &item.1).into()
-        } else {
-            item.1.as_str().into()
-        });
-        editor.set_alias(name.into());
-        editor.set_included(included(&self.db, &item.0));
-        editor.set_symbol(icon(&self.db, &item.0));
-        editor.set_message("".into());
-        editor.show().map_err(|e| e.to_string())?;
-        super::chrome::popup(editor, 18);
-        let mut p = POINT::default();
-        if unsafe { GetCursorPos(&mut p) }.is_ok() {
-            let pointer = PhysicalPosition::new(p.x, p.y);
-            let weak = editor.as_weak();
-            editor
-                .window()
-                .set_position(fit(pointer, editor.window().size(), true));
-            slint::Timer::single_shot(std::time::Duration::from_millis(32), move || {
-                if let Some(editor) = weak.upgrade() {
-                    editor
-                        .window()
-                        .set_position(fit(pointer, editor.window().size(), true));
-                }
-            });
-        }
-        Ok(())
-    }
-    fn save(&self, id: &str, name: &str, show: bool, icon: i32) -> Result<(), String> {
+}
+
+pub fn update_profile(
+    db: &Connection,
+    id: &str,
+    name: Option<&str>,
+    show: Option<bool>,
+    symbol: Option<i32>,
+) -> Result<(), String> {
+    let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+    let stored = profile(&tx, id);
+    let id = stored.as_ref();
+    if let Some(name) = name {
         let name = name.trim();
         if name.chars().count() > 64 || name.chars().any(char::is_control) {
             return Err("Введите до 64 знаков в одну строку.".into());
         }
-        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
-        let stored = profile(&tx, id);
-        let id = stored.as_ref();
         if name.is_empty() {
             tx.execute("DELETE FROM names WHERE device=?", [id])
         } else {
@@ -327,23 +298,24 @@ impl Content {
             )
         }
         .map_err(|e| e.to_string())?;
-        set(&tx, &format!("battery.hide/{id}"), (!show) as i32).map_err(|e| e.to_string())?;
-        set(&tx, &format!("battery.icon/{id}"), icon.clamp(0, 4)).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
     }
+    if let Some(show) = show {
+        set(&tx, &format!("battery.hide/{id}"), (!show) as i32).map_err(|e| e.to_string())?;
+    }
+    if let Some(symbol) = symbol {
+        set(&tx, &format!("battery.icon/{id}"), symbol.clamp(0, 4)).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 pub struct Widget {
     ui: ChargeWindow,
-    editor: ChargeEditor,
     data: Rc<Content>,
-    editing: Rc<RefCell<String>>,
 }
 impl Widget {
     pub fn new(db: &Store, on_change: impl Fn() + 'static) -> Result<Self, String> {
         let notify = Rc::new(on_change);
         let ui = ChargeWindow::new().map_err(|e| e.to_string())?;
-        let editor = ChargeEditor::new().map_err(|e| e.to_string())?;
         let store = Connection::open_with_flags(
             db.0.path().ok_or("Недоступны настройки")?,
             OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -357,7 +329,6 @@ impl Widget {
             items: RefCell::new(vec![]),
             start: Cell::new(0),
         });
-        let editing = Rc::new(RefCell::new(String::new()));
         let weak = ui.as_weak();
         let content = data.clone();
         let origin = Cell::new(None::<(PhysicalPosition, POINT)>);
@@ -403,64 +374,6 @@ impl Widget {
                 content.render(&w);
             }
         });
-        let weak = editor.as_weak();
-        let content = data.clone();
-        let target = editing.clone();
-        ui.on_edit(move |id| {
-            if let Some(editor) = weak.upgrade() {
-                if let Some(item) = content.items.borrow().iter().find(|r| r.0 == id.as_str()) {
-                    editor.set_icons(true);
-                    *target.borrow_mut() = item.0.clone();
-                    if let Err(e) = content.edit(&editor, item) {
-                        eprintln!("Параметры устройства: {e}")
-                    }
-                }
-            }
-        });
-        let weak = editor.as_weak();
-        let window = ui.as_weak();
-        let content = data.clone();
-        let target = editing.clone();
-        let changed = notify.clone();
-        editor.on_save(move || {
-            if let Some(ed) = weak.upgrade() {
-                let id = target.borrow();
-                let title = ed.get_alias();
-                match content.save(&id, title.as_str(), ed.get_included(), ed.get_symbol()) {
-                    Ok(()) => {
-                        if let Some(w) = window.upgrade() {
-                            if w.window().is_visible() && content.render(&w) {
-                                rounded(&w);
-                            }
-                        }
-                        changed();
-                        let _ = ed.hide();
-                    }
-                    Err(e) => ed.set_message(e.into()),
-                }
-            }
-        });
-        let weak = editor.as_weak();
-        editor.on_cancel(move || {
-            if let Some(ed) = weak.upgrade() {
-                let _ = ed.hide();
-            }
-        });
-        {
-            use slint::winit_030::{
-                winit::{event::WindowEvent, keyboard::NamedKey},
-                EventResult, WinitWindowAccessor,
-            };
-            let weak = editor.as_weak();
-            editor.window().on_winit_window_event(move |_, event| {
-                if let WindowEvent::KeyboardInput { event, .. } = event {
-                    if event.state.is_pressed() && event.logical_key == NamedKey::Escape {
-                        let _ = weak.upgrade_in_event_loop(|ed| ed.invoke_cancel());
-                    }
-                }
-                EventResult::Propagate
-            });
-        }
         let content = data.clone();
         ui.window().on_close_requested(move || {
             if let Err(e) = set(&content.db, ENABLED, 0) {
@@ -469,12 +382,7 @@ impl Widget {
             notify();
             slint::CloseRequestResponse::HideWindow
         });
-        Ok(Self {
-            ui,
-            editor,
-            data,
-            editing,
-        })
+        Ok(Self { ui, data })
     }
     pub fn update(&self, db: &Store, items: &[Item]) {
         if items.is_empty() {
@@ -491,15 +399,7 @@ impl Widget {
             }
         }
         *self.data.items.borrow_mut() = items.to_vec();
-        if self.editor.window().is_visible() && !items.iter().any(|d| d.0 == *self.editing.borrow())
-        {
-            let _ = self.editor.hide();
-        }
-        // A live theme change must not discard the editor's draft.
-        if self.editor.window().is_visible() {
-            self.editor.set_night(get(&db.0, "dark") == Some(1));
-            self.editor.set_mint(get(&db.0, "mint") == Some(1));
-        }
+        self.ui.set_pinned(pinned(db));
         if !enabled(db) {
             let _ = self.ui.hide();
             return;
@@ -538,20 +438,13 @@ impl Widget {
         self.data.start.set(0);
         self.ui.set_last_start(0);
         self.ui.set_meters(model(Vec::new()));
-        let _ = self.editor.hide();
         let _ = self.ui.hide();
-    }
-    pub fn rename(&self, _db: &Store, item: &Item, icons: bool) -> Result<(), String> {
-        *self.editing.borrow_mut() = item.0.clone();
-        self.editor.set_icons(icons);
-        self.data.edit(&self.editor, item)
     }
 }
 
 impl Drop for Widget {
     fn drop(&mut self) {
         let _ = self.ui.hide();
-        let _ = self.editor.hide();
     }
 }
 
@@ -629,13 +522,13 @@ mod tests {
         let old = r"BTHENUM\DEV_AA11BB22CC33\7&0";
         let new = r"BTHLE\dev_aa11bb22cc33\8&1";
         let other = r"BTHLE\DEV_AA11BB22CC34\8&1";
-        data.save(old, "Работа", false, 2).unwrap();
+        update_profile(&data.db, old, Some("Работа"), Some(false), Some(2)).unwrap();
         assert_eq!(title(&data.db, new, "Game"), "Работа");
         assert_eq!(icon(&data.db, new), 2);
         assert!(!included(&data.db, new));
         assert_eq!(icon(&data.db, other), 0);
         assert!(included(&data.db, other));
-        data.save(new, "", true, 1).unwrap();
+        update_profile(&data.db, new, Some(""), Some(true), Some(1)).unwrap();
         assert_eq!(title(&data.db, old, "Game"), "Game");
         assert_eq!(icon(&data.db, new), 1);
         assert_eq!(icon(&data.db, old), 1);
@@ -662,7 +555,7 @@ mod tests {
         };
         let old = r"bthenum\dev_aa11bb22cc33\7&0";
         let new = r"BTHLE\DEV_AA11BB22CC33\8&1";
-        data.save(old, "Работа", false, 2).unwrap();
+        update_profile(&data.db, old, Some("Работа"), Some(false), Some(2)).unwrap();
         assert_eq!(title(&data.db, new, "Game"), "Работа");
         assert_eq!(icon(&data.db, new), 2);
         assert!(!included(&data.db, new));
@@ -676,16 +569,23 @@ mod tests {
             items: RefCell::new(vec![]),
             start: Cell::new(0),
         };
-        content.save("hid:a", " Устройство ", false, 2).unwrap();
+        update_profile(
+            &content.db,
+            "hid:a",
+            Some(" Устройство "),
+            Some(false),
+            Some(2),
+        )
+        .unwrap();
         assert_eq!(get(&content.db, "battery.icon/hid:a"), Some(2));
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(1));
         assert_eq!(
             alias(&content.db, "hid:a").unwrap().as_deref(),
             Some("Устройство")
         );
-        assert!(content.save("hid:a", "x\ny", true, 0).is_err());
+        assert!(update_profile(&content.db, "hid:a", Some("x\ny"), Some(true), Some(0)).is_err());
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(1));
-        content.save("hid:a", "", true, 0).unwrap();
+        update_profile(&content.db, "hid:a", Some(""), Some(true), Some(0)).unwrap();
         assert_eq!(get(&content.db, "battery.hide/hid:a"), Some(0));
         assert!(alias(&content.db, "hid:a").unwrap().is_none());
         assert_eq!(title(&content.db, "hid:a", "Исходное имя"), "Исходное имя");

@@ -21,9 +21,9 @@ internal sealed class ShotEditor : Form
         internal Color Primary {get;set;}
         internal Color OnPrimary {get;set;}
     }
-    readonly Theme theme;
+    Theme theme;
     readonly ShotDocument doc;
-    readonly Color surface, ink, muted, accent, panel, well, edge;
+    Color surface, ink, muted, accent, panel, well, edge;
     readonly Color[] palette = { Color.FromArgb(229,68,24), Color.FromArgb(245,190,43),
         Color.FromArgb(32,166,109), Color.FromArgb(41,117,232), Color.White, Color.FromArgb(29,30,34) };
     readonly string[] labels = { "Стрелка", "Номер", "Выделить", "Обрезать", "Блюр", "Текст", "Кисть", "Рамка", "Лупа", "Указатель" };
@@ -60,6 +60,10 @@ internal sealed class ShotEditor : Form
     bool panning, moving;
     Point moveOffset;
     Mark pending;
+    // The sample survives between gestures. Neither phase changes the document.
+    Mark lensDraft;
+    bool showLens;
+    Point lensPress;
     TextBox input;
     Point textAnchor;
     int selectionAnchor=-1;
@@ -67,19 +71,8 @@ internal sealed class ShotEditor : Form
     internal Bitmap Result { get; private set; }
     internal bool SaveFile { get; private set; }
 
-    internal ShotEditor(Bitmap image, Rectangle bounds, bool dark, Action<IWin32Window> folderPicker=null,
-        Func<Bitmap,bool,Task> output=null,Action<string> showError=null,Theme theme=null)
+    internal void ApplyAppearance(bool dark,Theme theme)
     {
-        doc = new ShotDocument(image);
-        while(outputPercent>25 && doc.OutputSize(outputPercent).IsEmpty)outputPercent-=25;
-        selectFolder=folderPicker;
-        deliver=output;
-        warning=showError;
-        noticeTime.Tick+=delegate { notice=null; noticeTime.Stop(); Invalidate(); };
-        blink.Tick+=delegate {
-            if(input!=null && Visible && ContainsFocus && input.SelectionLength==0)
-            {caret=!caret;Invalidate(stage);}
-        };
         surface=dark ? Color.FromArgb(27,29,33) : Color.FromArgb(233,230,226);
         ink=dark ? Color.WhiteSmoke : Color.FromArgb(38,37,40);
         muted=dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
@@ -94,6 +87,23 @@ internal sealed class ShotEditor : Form
             panel=theme.Panel;well=theme.Well;edge=theme.Edge;
         }
         BackColor=surface;
+        Invalidate();
+    }
+
+    internal ShotEditor(Bitmap image, Rectangle bounds, bool dark, Action<IWin32Window> folderPicker=null,
+        Func<Bitmap,bool,Task> output=null,Action<string> showError=null,Theme theme=null)
+    {
+        doc = new ShotDocument(image);
+        while(outputPercent>25 && doc.OutputSize(outputPercent).IsEmpty)outputPercent-=25;
+        selectFolder=folderPicker;
+        deliver=output;
+        warning=showError;
+        noticeTime.Tick+=delegate { notice=null; noticeTime.Stop(); Invalidate(); };
+        blink.Tick+=delegate {
+            if(input!=null && Visible && ContainsFocus && input.SelectionLength==0)
+            {caret=!caret;Invalidate(stage);}
+        };
+        ApplyAppearance(dark,theme);
         Text="sTools · Редактор снимка";
         FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual;
@@ -282,18 +292,28 @@ internal sealed class ShotEditor : Form
     void Toolbar(Graphics g)
     {
         int w=(int)(ClientSize.Width/scale), h=(int)(ClientSize.Height/scale);
-        using (var dot=new SolidBrush(accent)) g.FillEllipse(dot,Rect(20,25,9,9));
-        Label(g,"Снимок",Rect(39,0,110,58),ink,18,true,false);
-        if(w>=1010)
+        if(selected==Instrument.Lens)
+        {
+            string step=lensDraft==null?"1/2   Обведите фрагмент":
+                w<900?"2/2   Укажите место и размер":"2/2   Щёлкните для вставки или задайте размер мышью";
+            if(lensDraft!=null && w>=900 && w<995)step="2/2   Щелчок — место, протягивание — размер";
+            Label(g,step,Rect(15,0,w-586,58),ink,12,true,false);
+        }
+        else
+        {
+            using (var dot=new SolidBrush(accent)) g.FillEllipse(dot,Rect(20,25,9,9));
+            Label(g,"Снимок",Rect(39,0,110,58),ink,18,true,false);
+        }
+        if(w>=1010 && selected!=Instrument.Lens)
         {
             string tip=input!=null?"Shift + Enter  ·  новая строка":ActiveKind()==Instrument.Lens?
-                active<0?"Обведите участок для увеличения":"Shift + сдвиг  ·  сменить источник":
+                "Shift + сдвиг  ·  сменить источник":
                 active>=0 && ActiveKind()==Instrument.Text?"Двойной щелчок  ·  правка текста":
                 active>=0?"Alt + щелчок  ·  объект под ним":
                 "V  ·  указатель     0  ·  в окно";
             Label(g,tip,Rect(144,0,w-724,58),muted,12,false,false);
         }
-        Command(g,UndoId,Rect(w-567,12,90,34),"Отменить",doc.CanUndo || input!=null);
+        Command(g,UndoId,Rect(w-567,12,90,34),"Отменить",doc.CanUndo || input!=null || lensDraft!=null);
         Command(g,RedoId,Rect(w-470,12,96,34),"Повторить",doc.CanRedo && input==null);
         Command(g,CopyId,Rect(w-360,12,112,34),"Копировать");
         Command(g,SaveId,Rect(w-240,12,135,34),"Сохранить PNG",true,true);
@@ -366,7 +386,10 @@ internal sealed class ShotEditor : Form
         {
             int left=middle-(active<0?98:150);
             Command(g,ShapeId,Rect(left,h-41,128,30),roundLens?"Круглая":"Квадратная");
-            Command(g,PowerId,Rect(left+136,h-41,60,30),"× "+lensPower);
+            var lens=active>=0?doc.At(active):pending??lensDraft;
+            string power=lens!=null && lens.Sample.Width>0?
+                ((double)lens.Box.Width/lens.Sample.Width).ToString("0.#"):lensPower.ToString();
+            Command(g,PowerId,Rect(left+136,h-41,60,30),"× "+power);
             if(active>=0)Command(g,RemoveId,Rect(left+204,h-41,96,30),"Удалить");
         }
         else if(active>=0)
@@ -459,25 +482,25 @@ internal sealed class ShotEditor : Form
         if(value.Weight!=old.Weight || value.Color!=old.Color || value.Bold!=old.Bold ||
            value.Power!=old.Power || value.RoundLens!=old.RoundLens)doc.Replace(active,value);
     }
-    static void Guide(Graphics g,Rectangle bounds,float pixel,Color colour)
+    static void Guide(Graphics g,Rectangle bounds,float pixel,Color colour,bool round=false)
     {
         if(bounds.Width<1 || bounds.Height<1)return;
         using(var line=new Pen(Color.FromArgb(176,0,0,0),2.6f*pixel))
         using(var light=new Pen(colour,1.35f*pixel){DashStyle=DashStyle.Dash})
         {
-            g.DrawRectangle(line,bounds);
-            g.DrawRectangle(light,bounds);
+            if(round){g.DrawEllipse(line,bounds);g.DrawEllipse(light,bounds);}
+            else{g.DrawRectangle(line,bounds);g.DrawRectangle(light,bounds);}
         }
     }
     void PaintSelection(Graphics g,float pixel)
     {
         if(input!=null)return;
-        var item=preview??(active<0?pending:doc.At(active));
+        var item=preview??(active<0?pending??lensDraft:doc.At(active));
         if(item==null)return;
         if(item.Kind==Instrument.Lens)
         {
             var sample=item.Source(doc.View);
-            Guide(g,sample,pixel,Color.White);
+            Guide(g,sample,pixel,Color.White,item.RoundLens);
             float x=sample.X+sample.Width/2f,y=sample.Y+sample.Height/2f;
             using(var target=new Pen(accent,1.6f*pixel))
             {
@@ -548,12 +571,12 @@ internal sealed class ShotEditor : Form
         g.InterpolationMode=picture.Width>doc.View.Width ? InterpolationMode.NearestNeighbor:InterpolationMode.Bilinear;
         g.PixelOffsetMode=PixelOffsetMode.Half;
         g.DrawImage(doc.Canvas,picture,doc.View,GraphicsUnit.Pixel);
-        if(pending!=null || active>=0)
+        if(pending!=null || lensDraft!=null || active>=0)
         {
             var v=doc.View;
             float sx=(float)picture.Width/v.Width,sy=(float)picture.Height/v.Height;
             g.TranslateTransform(picture.X-sx*v.X,picture.Y-sy*v.Y);g.ScaleTransform(sx,sy);
-            var mark=preview??pending;
+            var mark=preview??pending??(showLens?lensDraft:null);
             if(input!=null)DrawTyping(g,sx);
             else if(mark!=null)
             {
@@ -572,7 +595,10 @@ internal sealed class ShotEditor : Form
                         Guide(g,mark.Box,1/sx,Color.White);
                     }
                 }
-                else if(mark.Kind==Instrument.Lens)mark.DrawLens(g,doc.Canvas,v,Point.Empty);
+                else if(mark.Kind==Instrument.Lens)
+                {
+                    if(preview!=null || lensDraft!=null)mark.DrawLens(g,doc.Canvas,v,Point.Empty);
+                }
                 else mark.Draw(g);
                 g.Restore(clip);
             }
@@ -787,6 +813,13 @@ internal sealed class ShotEditor : Form
         if(id==AcceptId || id==CancelId){FinishText(id==AcceptId);return;}
         bool style=id>=ColorId && id<ColorId+palette.Length || id==ThinId || id==ThickId ||
             id==BoldId || id==ShapeId || id==PowerId;
+        if(lensDraft!=null && !style && (id<labels.Length || id==UndoId || id==RedoId ||
+            id==CopyId || id==SaveId))
+        {
+            lensDraft=null;
+            Invalidate();
+            if(id==UndoId || id==RedoId)return;
+        }
         if(input!=null && !style)
         {
             FinishText(id!=UndoId);
@@ -827,6 +860,15 @@ internal sealed class ShotEditor : Form
         if(style)
         {
             if(input!=null)UpdateText();
+            else if(lensDraft!=null)
+            {
+                lensDraft.RoundLens=roundLens;
+                lensDraft.Color=palette[colorIndex];
+                lensDraft.Weight=weight;
+                lensDraft.Power=lensPower;
+                var box=lensDraft.Box;
+                lensDraft.ResizeLens(doc.View,new Point(box.X+box.Width/2,box.Y+box.Height/2));
+            }
             else Restyle();
         }
         Invalidate();
@@ -837,6 +879,7 @@ internal sealed class ShotEditor : Form
         if (e.Button==MouseButtons.Right) { CancelEdit(); return; }
         if (e.Button==MouseButtons.Middle && !dragging && grip==0 && stage.Contains(e.Location) && pending==null)
         {
+            showLens=false;
             anchor=e.Location; panStart=pan; panning=true; Capture=true; return;
         }
         if (e.Button!=MouseButtons.Left || panning || dragging || grip!=0 || pending!=null && input==null) return;
@@ -846,6 +889,7 @@ internal sealed class ShotEditor : Form
         {
             if(input!=null) FinishText(true);
             SelectObject(-1);
+            lensDraft=null;
             grip=id-HandleId;
             extension=doc.View;
             anchor=e.Location;
@@ -891,6 +935,14 @@ internal sealed class ShotEditor : Form
             }
         }
         SelectObject(-1);
+        if(lensDraft!=null)
+        {
+            anchor=pt;
+            lensPress=e.Location;
+            pending=lensDraft.Copy();
+            pending.ResizeLens(doc.View,pt);
+            Capture=true;Invalidate();return;
+        }
         pending=new Mark{Kind=selected,A=pt,B=pt,Weight=weight,Color=palette[colorIndex],
             Number=doc.NextNumber,RoundLens=roundLens,Power=lensPower,Bold=bold};
         if(selected==Instrument.Text)EnterText(e.Location);
@@ -911,10 +963,25 @@ internal sealed class ShotEditor : Form
             area.Right+((grip&RightGrip)!=0?Math.Max(0,dx):0),
             area.Bottom+((grip&BottomGrip)!=0?Math.Max(0,dy):0));
     }
+    void PreviewLens(Point cursor)
+    {
+        if(lensDraft==null)return;
+        showLens=picture.Contains(cursor) && stage.Contains(cursor);
+        if(showLens)lensDraft.ResizeLens(doc.View,ToImage(cursor));
+        Invalidate(stage);
+    }
     void UpdateDrawing(Point cursor)
     {
         Point target=ToImage(cursor);
-        if(pending.Kind==Instrument.Lens)pending.SetLens(anchor,target,doc.View);
+        if(lensDraft!=null)
+        {
+            pending.Power=lensPower;
+            // Click tolerance is in screen pixels, independent of image zoom.
+            if(Math.Max(Math.Abs(cursor.X-lensPress.X),Math.Abs(cursor.Y-lensPress.Y))<D(4))
+                pending.ResizeLens(doc.View,anchor);
+            else pending.PlaceLens(anchor,target,doc.View);
+        }
+        else if(pending.Kind==Instrument.Lens)pending.SetLens(anchor,target,doc.View);
         else pending.MoveTo(target);
     }
     static Cursor ResizeCursor(int mask)
@@ -942,8 +1009,11 @@ internal sealed class ShotEditor : Form
         if(dragging){MoveObject(ToImage(e.Location));return;}
         if (pending!=null && input==null)
         {
-            UpdateDrawing(e.Location); Invalidate(stage); return;
+            UpdateDrawing(e.Location);
+            if(pending.Kind==Instrument.Lens)Invalidate();else Invalidate(stage);
+            return;
         }
+        PreviewLens(e.Location);
         int next=Hit(e.Location);
         if (next!=hover) { hover=next; Invalidate(); }
         if(next>=HandleId)Cursor=ResizeCursor(next-HandleId);
@@ -981,6 +1051,13 @@ internal sealed class ShotEditor : Form
         Mark mark=pending; pending=null; Capture=false;
         if (mark.Kind==Instrument.Number && !doc.View.Contains(mark.B)) { Invalidate(); return; }
         if (mark.Kind==Instrument.Number) mark.A=mark.B;
+        if(mark.Kind==Instrument.Lens && lensDraft==null)
+        {
+            if(mark.Valid){lensDraft=mark;showLens=false;}
+            else Flash("Для лупы нужно хотя бы 6 × 6 px");
+            Invalidate();return;
+        }
+        lensDraft=null;
         doc.Commit(mark);
         if(mark.Kind==Instrument.Crop){CheckOutput();Fit();}
         else if(mark.Kind==Instrument.Lens && mark.Valid)
@@ -1010,10 +1087,11 @@ internal sealed class ShotEditor : Form
         }
         float next=e.Delta>0 ? (float)Math.Floor(actual*4+.01f)+1 : (float)Math.Ceiling(actual*4-.01f)-1;
         ChangeZoom(next/4,e.Location);
+        PreviewLens(e.Location);
     }
     void CancelEdit()
     {
-        zoomMenu=false;grip=0;
+        zoomMenu=false;grip=0;lensDraft=null;
         if(input!=null)FinishText(false);
         else
         {
@@ -1028,7 +1106,7 @@ internal sealed class ShotEditor : Form
         if(key==Keys.Escape)
         {
             if(zoomMenu){zoomMenu=false;Invalidate();}
-            else if(pending!=null || dragging || panning || active>=0 || grip!=0)CancelEdit();
+            else if(pending!=null || lensDraft!=null || dragging || panning || active>=0 || grip!=0)CancelEdit();
             else Close();
             return true;
         }
@@ -1049,7 +1127,7 @@ internal sealed class ShotEditor : Form
         else if(key==(Keys.Control|Keys.S) || key==Keys.Enter)ActionFor(SaveId);
         else if(key>=Keys.D1 && key<=Keys.D9)ActionFor((int)key-(int)Keys.D1);
         else if(key==Keys.V)ActionFor((int)Instrument.Pointer);
-        else if(key==Keys.D0)Fit();
+        else if(key==Keys.D0){showLens=false;Fit();}
         else if(key==(Keys.Control|Keys.Oemcomma) && selectFolder!=null)ActionFor(FolderId);
         else if(key==Keys.L && ActiveKind()==Instrument.Lens)ActionFor(ShapeId);
         else if(key==Keys.X && ActiveKind()==Instrument.Lens)ActionFor(PowerId);

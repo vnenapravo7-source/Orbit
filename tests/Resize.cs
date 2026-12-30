@@ -199,6 +199,117 @@ static unsafe class ResizeTests
             }
         Check(buffer.SequenceEqual(original),"padded input write");
     }
+    static void Same(Bitmap expected,Bitmap actual,string label)
+    {
+        Check(expected.Size==actual.Size && actual.PixelFormat==PixelFormat.Format32bppArgb,label+" format");
+        var a=Read(expected);
+        var b=Read(actual);
+        for(int i=0;i<a.Length;i++)
+            if(a[i]!=b[i])throw new Exception(label+" pixel "+i%expected.Width+","+i/expected.Width+
+                " expected "+a[i].ToString("X8")+" got "+b[i].ToString("X8"));
+        checks++;
+    }
+
+    static void Cubic()
+    {
+        foreach(Size size in new[]{new Size(4,4),new Size(5,9),new Size(37,18),new Size(183,109),new Size(128,192)})
+        using(var input=new Bitmap(size.Width,size.Height))
+        {
+            foreach(int k in new[]{0,1,2,3,4,5})
+            {
+                Pattern(input,k);
+                if(k==4)input.SetPixel(input.Width-1,input.Height-1,Color.FromArgb(0,255,255,255));
+                if(k==5)
+                {
+                    using(var g=Graphics.FromImage(input))
+                    {
+                        g.Clear(Color.Black);
+                        for(int x=0;x<input.Width;x+=4)g.FillRectangle(Brushes.White,x,0,2,input.Height);
+                        g.FillRectangle(Brushes.Lime,0,1,input.Width,2);
+                    }
+                }
+                var original=Read(input);
+                foreach(Size target in new[]{new Size(3*size.Width,3*size.Height),new Size(size.Width*2,size.Height),
+                    new Size(size.Width+4,size.Height+7),new Size(size.Width-2,size.Height-1)})
+                using(var expected=Resample.Scale(input,target,false))
+                using(var actual=Resample.Scale(input,target))
+                    Same(expected,actual,"cubic "+size+" -> "+target+" kind "+k);
+                Check(Read(input).SequenceEqual(original),"cubic changed input");
+            }
+        }
+        var config=new CameraOptions{Hardware=true,VisionGpu=true,PrioritizeQuality=true,
+            TargetHeight=1440,Background=Backdrop.Blur};
+        var source=new Size(1920,1080);
+        foreach(var mode in new[]{Backdrop.Blur,Backdrop.Remove,Backdrop.Picture})
+        {
+            config.Background=mode;
+            config.Features=Effect.Hair|Effect.VideoMatte|Effect.Depth|Effect.Temporal;
+            Check(config.GpuTarget(source)==new Size(2560,1440),"eligible background "+mode);
+            Check(config.GpuTarget(new Size(1080,1920))==new Size(1440,2560),"rotated input");
+        }
+        foreach(var flag in new[]{Effect.Motion,Effect.Detail,Effect.Framing,Effect.Lens,Effect.Stabilize,Effect.MultiFrame})
+        {
+            config.Features=flag;
+            Check(config.GpuTarget(source).IsEmpty,"preserve input for "+flag);
+        }
+        config.Features=0;
+        Check(config.GpuTarget(new Size(3840,2160)).IsEmpty,"no GPU reduction");
+        Check(config.GpuTarget(new Size(2560,1440)).IsEmpty,"no redundant resize");
+        config.Hidden=true;Check(config.GpuTarget(source).IsEmpty,"black frame");config.Hidden=false;
+        config.CompareOriginal=true;Check(config.GpuTarget(source).IsEmpty,"original");config.CompareOriginal=false;
+        config.Hardware=false;Check(config.GpuTarget(source).IsEmpty,"CPU selected");config.Hardware=true;
+        config.VisionGpu=false;Check(config.GpuTarget(source).IsEmpty,"CPU matte");config.VisionGpu=true;
+        config.PrioritizeQuality=false;Check(config.GpuTarget(source).IsEmpty,"frame priority");config.PrioritizeQuality=true;
+        config.Background=Backdrop.Off;Check(config.GpuTarget(source).IsEmpty,"no compositing");
+    }
+
+    static void GpuCubic()
+    {
+        using(var gpu=new GpuEnhance())
+        using(var reference=new GpuEnhance())
+        {
+            var depth=new byte[256*256];
+            for(int i=0;i<depth.Length;i++)depth[i]=(byte)(i%256);
+            foreach(var size in new[]{new Size(4,4),new Size(47,23),new Size(210,119)})
+            using(var input=new Bitmap(size.Width,size.Height))
+            {
+                var ready=Enumerable.Repeat(Color.DarkTurquoise.ToArgb(),size.Width*size.Height).ToArray();
+                var matte=new PersonMask(1);
+                for(int i=0;i<matte.Alpha.Length;i++)
+                    matte.Alpha[i]=(byte)(i%192<17?0:i%192>159?255:(i*17)%256);
+                foreach(var mode in new[]{Backdrop.Remove,Backdrop.Picture,Backdrop.Blur})
+                foreach(var target in new[]{new Size(size.Width*2,size.Height*2),new Size(size.Width*2,size.Height*2),
+                    new Size(size.Width+7,size.Height+3),Size.Empty,new Size(size.Width*3,size.Height*3)})
+                {
+                    Pattern(input,0);
+                    var original=Read(input);
+                    using(var plain=(Bitmap)input.Clone())
+                    {
+                        var tone=new FrameTone();
+                        reference.Apply(plain,null,tone,mode,matte,"test.png",70,7,ready,depth,76);
+                        using(var actual=gpu.Apply(input,null,tone,mode,matte,"test.png",70,7,ready,depth,76,target))
+                        {
+                            string error=gpu.TakeScaleError();
+                            Check(error==null,"GPU scaling failed "+error);
+                            if(target.IsEmpty)
+                            {
+                                Check(actual==null,"expected in-place processing");
+                                Same(plain,input,"restored native readback "+mode);
+                            }
+                            else
+                            {
+                                Check(actual!=null,"missing GPU output");
+                                using(var expected=Resample.Scale(plain,target,false))
+                                    Same(expected,actual,"GPU cubic "+mode+" "+size+" -> "+target);
+                                Check(Read(input).SequenceEqual(original),"GPU resize changed source");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static void Preview()
     {
         var size=new Size(96,72);
@@ -245,7 +356,8 @@ static unsafe class ResizeTests
     }
     [STAThread] static void Main(string[] args)
     {
-        Accuracy();Preview();
+        Accuracy();Cubic();Preview();
+        if(args.Contains("--gpu"))GpuCubic();
         if(args.Contains("--bench"))
         {
             Bench(1280,720,2560,1440,0);

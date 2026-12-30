@@ -29,29 +29,6 @@ function extract(text, reviews) {
     const best=ordered.filter(x=>x.rank>0).slice(0,4);
     return (best.length?best:ordered.slice(0,3)).sort((a,b)=>a.i-b.i).map(x=>'• '+x.s).join('\n');
 }
-function meetingDate(text, now=new Date()) {
-    const time=text.match(/(?:^|[^\d.])([01]?\d|2[0-3]):([0-5]\d)(?!\d)/);
-    if(!time) throw new Error('Время не найдено. Выберите его вручную.');
-    const date=new Date(now);
-    const day=text.match(/\b([0-3]?\d)[./]([01]?\d)(?:[./](\d{4}))?\b/);
-    if (day) {
-        date.setFullYear(Number(day[3] || now.getFullYear()),Number(day[2])-1,Number(day[1]));
-        if(date.getMonth()+1!==Number(day[2]) || date.getDate()!==Number(day[1])) throw new Error('Проверьте дату.');
-    } else if (/завтра|tomorrow/i.test(text)) date.setDate(date.getDate()+(/послезавтра/i.test(text)?2:1));
-    date.setHours(Number(time[1]),Number(time[2]),0,0);
-    const local=new Date(+date-date.getTimezoneOffset()*60000);
-    return local.toISOString().slice(0,16);
-}
-function appointment(when,title) {
-    if (!when || !Number.isFinite(Date.parse(when))) throw new Error('Выберите дату и время.');
-    const stamp=d=>d.toISOString().replaceAll(/[-:]/g,'').slice(0,15)+'Z';
-    const subject=(title.trim()||'Встреча').replaceAll('\\','\\\\').replace(/\r?\n|\r/g,' ')
-        .replace(/[;,]/g,c=>'\\'+c).slice(0,160);
-    return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//sTools//Assistant//RU','BEGIN:VEVENT',
-        'UID:'+crypto.randomUUID()+'@stools.local','DTSTAMP:'+stamp(new Date()),
-        'DTSTART:'+stamp(new Date(when)),'DURATION:PT30M','SUMMARY:'+subject,'BEGIN:VALARM',
-        'TRIGGER:-PT10M','ACTION:DISPLAY','DESCRIPTION:Встреча','END:VALARM','END:VEVENT','END:VCALENDAR',''].join('\r\n');
-}
 async function translate(input,sourceLanguage,targetLanguage,progress) {
     if (!globalThis.Translator) throw new Error('В этом браузере нет встроенного перевода. Обновите Chrome или Edge.');
     const opts={sourceLanguage,targetLanguage};

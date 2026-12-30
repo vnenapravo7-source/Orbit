@@ -71,6 +71,7 @@ partial class Tool
             form.Options.Save(filterFile);
             noticeRules=form.Options;
             launchAlerts=form.EnabledAlerts;
+            ResetNotices();
             activity.Dismiss();
             SaveOptions();
             NoticeCaption();
@@ -96,7 +97,7 @@ partial class Tool
             Text="Оповещения о процессах";
             Padding=new Padding(20,0,20,14);
             FormBorderStyle=FormBorderStyle.FixedToolWindow;
-            ClientSize=new Size(597,309);
+            ClientSize=new Size(597,329);
             Options.Muted.UnionWith(prior.Muted);
             show.Checked=enabled;
             mode.SelectedIndex=prior.Mode;
@@ -104,7 +105,7 @@ partial class Tool
             show.CheckedChanged+=delegate { mode.Enabled=show.Checked; };
             var top=MediaStyle.Row();
             top.Controls.AddRange(new Control[]{show,mode});
-            var info=Caption("Исключения скрывают всплывающие сообщения для всех программ с таким именем. События остаются в истории.",57);
+            var info=Caption("Исключения скрывают всплывающие сообщения для программ с таким именем. События остаются в истории. Подпись при запуске проверяется локально средствами Windows.",76);
             var prompt=Caption("Имя файла, например browser.exe",32);
             edit.Text=name;
             var input=MediaStyle.Row();

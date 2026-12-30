@@ -131,6 +131,9 @@ class CaptureChecks
             at=new Point(frame.X+140,frame.Y+80);
             Mouse(editor,"Down",at);at.Offset(40,40);
             Mouse(editor,"Move",at);Mouse(editor,"Up",at);
+            Check(doc.Count==0 && Field<Mark>(editor,"lensDraft")!=null,"sample waits for placement");
+            var center=new Point(frame.X+160,frame.Y+100);
+            Mouse(editor,"Move",center);Mouse(editor,"Down",center);Mouse(editor,"Up",center);
             Check(doc.At(0).Sample==new Rectangle(140,80,40,40) &&
                 doc.At(0).Box==new Rectangle(100,40,120,120),"lens samples exactly the selected part");
             Press(editor,Keys.V);
@@ -150,6 +153,54 @@ class CaptureChecks
             Press(editor,Keys.Control|(dark?Keys.S:Keys.C));
             using(var output=editor.Result)
                 Check(editor.SaveFile==dark && output.Size==new Size(701,325),"save and copy scale the edited result");
+        }
+    }
+    static void LensPlacement()
+    {
+        using(var image=new Bitmap(520,260))
+        using(var editor=new ShotEditor(image,new Rectangle(40,40,910,610),false,delegate{}))
+        {
+            editor.Show();editor.Refresh();Application.DoEvents();
+            var doc=Field<ShotDocument>(editor,"doc");
+            var frame=Field<Rectangle>(editor,"picture");
+            var a=new Point(frame.X+50,frame.Y+60);
+            var b=new Point(a.X+20,a.Y+20);
+            var end=new Point(frame.Right-2,frame.Bottom-2);
+            Click(editor,8);
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);Press(editor,Keys.Escape);
+            Check(editor.Visible && !doc.CanUndo && Field<Mark>(editor,"lensDraft")==null,"escape cancels sample");
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);Press(editor,Keys.V);
+            Check(Field<Mark>(editor,"lensDraft")==null && !doc.CanUndo,"switching tools cancels sample");
+            Click(editor,8);
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);
+            Press(editor,Keys.L);Press(editor,Keys.X);Mouse(editor,"Move",end);
+            Check(Field<Mark>(editor,"lensDraft").Box==new Rectangle(460,200,60,60) &&
+                !doc.CanUndo,"edge preview follows preset without committing");
+            Mouse(editor,"Down",end);Mouse(editor,"Move",a);Press(editor,Keys.Escape);Mouse(editor,"Up",a);
+            Check(!doc.CanUndo && Field<Mark>(editor,"lensDraft")==null,"escape discards placement drag");
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);
+            var corner=new Point(end.X-85,end.Y-85);
+            Mouse(editor,"Down",end);Mouse(editor,"Move",corner);
+            var expected=new Rectangle(433,173,85,85);
+            Check(Field<Mark>(editor,"pending").Box==expected && doc.Count==0,"reverse drag previews exact size");
+            Mouse(editor,"Up",corner);
+            Check(doc.Count==1 && doc.At(0).Box==expected && !doc.At(0).RoundLens &&
+                doc.At(0).Sample==new Rectangle(50,60,20,20),"place separately sized square");
+            Press(editor,Keys.Control|Keys.Z);
+            Check(!doc.CanUndo && doc.Count==0,"both gestures undo as one");
+            Press(editor,Keys.Control|Keys.Y);
+            Check(doc.Count==1 && doc.At(0).Box==expected,"redo restores exact placement");
+            Click(editor,8);
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);Press(editor,Keys.Control|Keys.Z);
+            Check(doc.Count==1 && Field<Mark>(editor,"lensDraft")==null,"undo draft preserves earlier marks");
+            Mouse(editor,"Down",a);Mouse(editor,"Up",b);
+            var center=new Point(frame.X+260,frame.Y+130);
+            Mouse(editor,"Wheel",center,MouseButtons.None,120);
+            var zoomed=Field<Rectangle>(editor,"picture");
+            var point=new Point(zoomed.Left+350,zoomed.Top+150);
+            Mouse(editor,"Move",point);Mouse(editor,"Down",point);Mouse(editor,"Up",point);
+            Check(doc.At(1).Sample==new Rectangle(50,60,20,20) &&
+                doc.At(1).Box==new Rectangle(240,80,80,80),"zoom between steps preserves sample and placement");
         }
     }
     static void LargeImage()
@@ -226,6 +277,38 @@ class CaptureChecks
                 Check(doc.At(0).A==new Point(46,29),"redo geometry and movement");
                 doc.Undo();doc.Delete(0);
                 Check(doc.Count==1 && !doc.CanRedo,"branch drops obsolete movement");
+            }
+        }
+    }
+    static void LensPixels()
+    {
+        foreach(bool round in new[]{true,false})
+        using(var image=new Bitmap(160,110))
+        {
+            using(var g=Graphics.FromImage(image))
+            {
+                g.Clear(Color.Blue);
+                g.FillRectangle(Brushes.Red,10,5,20,20);
+            }
+            using(var doc=new ShotDocument(image))
+            using(var preview=(Bitmap)image.Clone())
+            {
+                var lens=Draw(Instrument.Lens,0,0,0,0);
+                lens.RoundLens=round;
+                lens.SetLens(new Point(10,5),new Point(30,25),doc.View);
+                lens.PlaceLens(new Point(155,102),new Point(95,42),doc.View);
+                using(var g=Graphics.FromImage(preview))lens.DrawLens(g,image,doc.View,Point.Empty);
+                doc.Commit(lens);
+                using(var output=doc.Export(100))
+                {
+                    Check(preview.GetPixel(125,72).R>240 && output.GetPixel(125,72).R>240 &&
+                        output.GetPixel(100,47).B==(round?255:0) && output.GetPixel(94,71).B==255,
+                        "preview, export and clipped corners, round="+round);
+                }
+                var view=new Rectangle(10,5,90,60);
+                lens.SetLens(new Point(10,5),new Point(99,64),view);
+                lens.PlaceLens(new Point(98,63),new Point(200,150),view);
+                Check(lens.Sample.Width==30 && lens.Box==new Rectangle(40,5,60,60),"crop bounds retain magnification");
             }
         }
     }
@@ -330,7 +413,11 @@ class CaptureChecks
     }
     [STAThread] static void Main(string[] args)
     {
-        if(Array.IndexOf(args,"--ui")>=0){Editor(false);Editor(true);LargeImage();}
+        bool ui=Array.IndexOf(args,"--ui")>=0;
+        LensPixels();
+        if(ui)LensPlacement();
+        if(Array.IndexOf(args,"--lens")>=0)return;
+        if(ui){Editor(false);Editor(true);LargeImage();}
         Objects();LensAndSize();Edges();
         using(var source=new Bitmap(64,48,PixelFormat.Format32bppArgb))
         {

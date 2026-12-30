@@ -64,6 +64,35 @@ unsafe fn event(queue: &IMFMediaEventGenerator, kind: MF_EVENT_TYPE) -> Result<I
     }
 }
 
+unsafe fn probe_optional_controls(base: &IMFMediaSourceEx) -> Result<()> {
+    use windows::Win32::Media::KernelStreaming::{IKsControl, KSIDENTIFIER};
+    let ks: IKsControl = base.cast()?;
+    let services: IMFGetService = base.cast()?;
+    let mut out = base.as_raw();
+    let hr = (services.vtable().GetService)(services.as_raw(), &CLASS, &IKsControl::IID, &mut out);
+    assert_eq!(hr, MF_E_UNSUPPORTED_SERVICE);
+    assert!(out.is_null());
+    let p = KSIDENTIFIER::default();
+    let mut returned = u32::MAX;
+    let size = std::mem::size_of::<KSIDENTIFIER>() as u32;
+    let hr = (ks.vtable().KsProperty)(ks.as_raw(), &p, size, null_mut(), 0, &mut returned);
+    assert_eq!(hr, HRESULT::from_win32(ERROR_SET_NOT_FOUND.0));
+    assert_eq!(returned, 0);
+    let mut payload = 0x11223344u32;
+    let hr = (ks.vtable().KsProperty)(
+        ks.as_raw(),
+        &p,
+        size,
+        (&mut payload as *mut u32).cast(),
+        4,
+        &mut returned,
+    );
+    assert_eq!(hr, HRESULT::from_win32(ERROR_SET_NOT_FOUND.0));
+    assert_eq!(payload, 0x11223344);
+    assert_eq!(returned, 0);
+    Ok(())
+}
+
 unsafe fn exercise(format: u32) -> Result<()> {
     let mut raw = null_mut();
     let iid = IClassFactory::IID;
@@ -118,8 +147,7 @@ unsafe fn exercise(format: u32) -> Result<()> {
     activation.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLASS)?;
     activation.SetString(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_PASSWORD, w!("synthetic"))?;
     let base: IMFMediaSourceEx = activation.ActivateObject()?;
-    base.cast::<windows::Win32::Media::KernelStreaming::IKsControl>()?;
-    base.cast::<IMFGetService>()?;
+    probe_optional_controls(&base)?;
     base.cast::<IMFMediaEventGenerator>()?;
     let primary: IMFMediaSource = activation.ActivateObject()?;
     assert_eq!(primary.cast::<IUnknown>()?, base.cast::<IUnknown>()?);
@@ -333,7 +361,12 @@ unsafe fn integer_transport() -> Result<()> {
         MF_ATTRIBUTE_IUNKNOWN
     );
     let public = source.GetSourceAttributes()?;
-    assert_eq!(public.GetCount()?, 0);
+    assert_eq!(public.GetCount()?, 2);
+    for store in [public.clone(), source.GetStreamAttributes(0)?] {
+        assert_eq!(store.GetUINT32(&MF_SA_D3D_AWARE)?, 0);
+        assert_eq!(store.GetUINT32(&MF_SA_D3D11_AWARE)?, 0);
+    }
+    probe_optional_controls(&source)?;
     let pd = source.CreatePresentationDescriptor()?;
     let mut selected = BOOL::default();
     let mut descriptor = None;
@@ -345,7 +378,15 @@ unsafe fn integer_transport() -> Result<()> {
         descriptor.cast::<IUnknown>()?
     );
     let modes = descriptor.GetMediaTypeHandler()?;
-    assert_eq!(modes.GetMediaTypeCount()?, 3);
+    assert_eq!(modes.GetMediaTypeCount()?, 1);
+    assert_eq!(
+        modes.GetMediaTypeByIndex(0)?.GetGUID(&MF_MT_SUBTYPE)?,
+        MFVideoFormat_NV12
+    );
+    assert_eq!(
+        modes.GetMediaTypeByIndex(1).unwrap_err().code(),
+        MF_E_NO_MORE_TYPES
+    );
     assert_eq!(
         modes.GetCurrentMediaType()?.GetUINT64(&MF_MT_FRAME_SIZE)?,
         (2560u64 << 32) | 1440
@@ -356,7 +397,45 @@ unsafe fn integer_transport() -> Result<()> {
             MF_E_ATTRIBUTENOTFOUND
         );
     }
+    // A caller cannot supply a different size through another presentation.
+    let lower = MFCreateMediaType()?;
+    lower.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    lower.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+    lower.SetUINT64(&MF_MT_FRAME_SIZE, (1280u64 << 32) | 720)?;
+    lower.SetUINT64(&MF_MT_FRAME_RATE, (30u64 << 32) | 1)?;
+    let pin = MFCreateStreamDescriptor(0, &[Some(lower.clone())])?;
+    pin.GetMediaTypeHandler()?.SetCurrentMediaType(&lower)?;
+    let foreign = MFCreatePresentationDescriptor(Some(&[Some(pin)]))?;
+    foreign.SelectStream(0)?;
+    assert_eq!(
+        source
+            .Start(&foreign, null(), &PROPVARIANT::default())
+            .unwrap_err()
+            .code(),
+        MF_E_INVALIDMEDIATYPE
+    );
     source.Shutdown()?;
+    for format in 0..=6 {
+        attrs.SetUINT32(&FORMAT, format)?;
+        let config = wire::Session::from(&attrs);
+        let source = source::create(&attrs)?;
+        let pd = source.CreatePresentationDescriptor()?;
+        let mut desc = None;
+        pd.GetStreamDescriptorByIndex(0, &mut selected, &mut desc)?;
+        let modes = desc.unwrap().GetMediaTypeHandler()?;
+        assert_eq!(modes.GetMediaTypeCount()?, 1);
+        let mt = modes.GetMediaTypeByIndex(0)?;
+        let (w, h) = config.dimensions();
+        assert_eq!(
+            mt.GetUINT64(&MF_MT_FRAME_SIZE)?,
+            (u64::from(w) << 32) | u64::from(h)
+        );
+        assert_eq!(
+            mt.GetUINT64(&MF_MT_FRAME_RATE)?,
+            (u64::from(config.fps()) << 32) | 1
+        );
+        source.Shutdown()?;
+    }
     attrs.SetGUID(&PIPE, &expected)?;
     assert!(!wire::Session::from(&attrs).valid());
     attrs.DeleteItem(&PIPE)?;

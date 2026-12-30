@@ -11,6 +11,7 @@ sealed partial class CameraOptions
     internal bool PrioritizeQuality;
     internal int TargetHeight,Strength,Lens;
     internal int FrameSpeed=50;
+    internal int FrameFace=PortraitFocus.DefaultFace,FrameZone=PortraitFocus.DefaultZone;
     internal string ModelFolder;
     internal QualityReport Report;
 }
@@ -213,7 +214,8 @@ sealed partial class SuperResolution:IDisposable
             {
                 var previous=measure?FrameProbe.Read(frame):null;
                 bool standalone=options.Background==Backdrop.Off;
-                portrait.Apply(ref frame,options.FrameSpeed,standalone && Has(features,Effect.Depth),options.DepthAmount);
+                portrait.Apply(ref frame,options.FrameSpeed,standalone && Has(features,Effect.Depth),options.DepthAmount,
+                    options.FrameFace,options.FrameZone);
                 sample.Face=portrait.OutputFace;
                 if(Has(features,Effect.Framing) && sample.Face.IsEmpty)sample.Waiting|=Effect.Framing;
                 if(standalone && Has(features,Effect.Depth) && !Has(sample.Standby,Effect.Depth) && !portrait.UsedDepth)sample.Waiting|=Effect.Depth;

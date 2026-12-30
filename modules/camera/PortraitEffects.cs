@@ -7,9 +7,12 @@ using System.Threading.Tasks;
 sealed class PortraitFocus
 {
     internal static readonly RectangleF Full=new RectangleF(0,0,1,1);
+    internal const int DefaultFace=43,DefaultZone=16;
+    internal const float FaceY=.405f;
     long last=-1,seen=-1000;
     double x=.5,y=.5,size=1,goalX=.5,goalY=.5,goalSize=1;
-    internal void Reset(){last=-1;seen=-1000;x=y=goalX=goalY=.5;size=goalSize=1;}
+    int lastFace;
+    internal void Reset(){last=-1;seen=-1000;lastFace=0;x=y=goalX=goalY=.5;size=goalSize=1;}
     static double Clamp(double value,double span)
     {return PortraitInference.Bound(value,span*.5,1-span*.5);}
     static double Follow(double current,double target,double time,double seconds)
@@ -17,7 +20,23 @@ sealed class PortraitFocus
         double movement=(target-current)*(1-Math.Exp(-time/seconds));
         return current+PortraitInference.Bound(movement,-.55*time,.55*time);
     }
-    internal RectangleF Step(RectangleF face,long now,int speed=50)
+    // Both the preview guide and the controller use output coordinates.
+    // Once outside the guide, move towards its inner half. The hysteresis
+    // prevents repeated starts and stops when sitting right on the line.
+    internal static RectangleF Guide(int percent,int facePercent)
+    {
+        float side=Math.Max(0,Math.Min(40,percent))*.01f;
+        float height=Math.Min(side,2*FaceY-Math.Max(25,Math.Min(65,facePercent))*.01f-.08f);
+        return new RectangleF(.5f-side/2,FaceY-height/2,side,height);
+    }
+    static double Pan(double previous,double centre,double span,double radius)
+    {
+        double delta=centre-previous;
+        if(Math.Abs(delta)>radius)previous=centre-Math.Sign(delta)*radius*.5;
+        return Clamp(previous,span);
+    }
+    internal RectangleF Step(RectangleF face,long now,int speed=50,
+        int facePercent=DefaultFace,int freeZone=DefaultZone)
     {
         if(last>now || (last>=0 && now-last>900))Reset();
         double dt=last<0?.016:Math.Min(.075,(now-last)*.001);
@@ -27,16 +46,20 @@ sealed class PortraitFocus
         if(!face.IsEmpty)
         {
             seen=now;
-            double target=PortraitInference.Bound(Math.Max(face.Width/.32,face.Height/.43),.58,1);
-            // Give the subject a little headroom and avoid tracking individual
-            // pixels of eye motion or jittering between adjacent detections.
-            double centreX=Clamp(face.X+.5*face.Width,target);
-            double centreY=Clamp(face.Y+.5*face.Height+.095*target,target);
-            if(Math.Abs(target-goalSize)>.025)goalSize=target;
-            if(Math.Abs(centreX-goalX)>.012)goalX=centreX;
-            if(Math.Abs(centreY-goalY)>.012)goalY=centreY;
+            facePercent=Math.Max(25,Math.Min(65,facePercent));
+            double scale=DefaultFace/(double)facePercent;
+            double target=PortraitInference.Bound(Math.Max(face.Width/.32,face.Height/.43)*scale,.58*scale,1);
+            var zone=Guide(freeZone,facePercent);
+            // Jitter in face size must not zoom a stationary shot. A manual
+            // change in framing, including one slider step, always takes effect.
+            bool acquire=lastFace==0;
+            if(lastFace!=facePercent || Math.Abs(target-goalSize)>Math.Max(.012,zone.Width*.24)*goalSize)
+                goalSize=target;
+            lastFace=facePercent;
+            goalX=Pan(goalX,face.X+.5*face.Width,goalSize,acquire?0:zone.Width*goalSize*.5);
+            goalY=Pan(goalY,face.Y+.5*face.Height+(.5-FaceY)*goalSize,goalSize,acquire?0:zone.Height*goalSize*.5);
         }
-        else if(now-seen>420){goalSize=1;goalX=goalY=.5;}
+        else if(now-seen>420){goalSize=1;goalX=goalY=.5;lastFace=0;}
         size=Follow(size,goalSize,dt,goalSize==1?.44:.34);
         x=Clamp(Follow(x,goalX,dt,.23),size);
         y=Clamp(Follow(y,goalY,dt,.23),size);

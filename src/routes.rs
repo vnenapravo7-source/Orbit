@@ -11,6 +11,7 @@ pub struct Plan {
     /// 1 = Gaming, 2 = Chat. Absence means Windows owns this application.
     pub assignments: BTreeMap<String, u8>,
     pub priority: [Vec<String>; 3],
+    pub excluded: [Vec<String>; 3],
     pub labels: BTreeMap<String, String>,
     pub virtual_devices: bool,
 }
@@ -62,6 +63,11 @@ impl Plan {
                     && list.iter().collect::<HashSet<_>>().len() == list.len()
                     && list.iter().all(|v| valid_endpoint(v, bus))
             })
+            && self.excluded.iter().enumerate().all(|(bus, list)| {
+                list.len() <= 128
+                    && list.iter().collect::<HashSet<_>>().len() == list.len()
+                    && list.iter().all(|id| valid_endpoint(id, bus))
+            })
             && self.labels.len() <= 384
             && self.labels.iter().all(|(k, v)| {
                 (valid_endpoint(k, 0) || valid_endpoint(k, 2))
@@ -74,9 +80,10 @@ impl Plan {
     }
     pub fn target(&self, bus: usize, items: &[Item]) -> Option<String> {
         let available = |id: &str| {
-            items
-                .iter()
-                .any(|d| d.0 == id && virtual_id(&d.1).is_none())
+            !self.is_excluded(bus, id)
+                && items
+                    .iter()
+                    .any(|d| d.0 == id && virtual_id(&d.1).is_none())
         };
         let priority = self.priority.get(bus)?;
         priority
@@ -84,7 +91,11 @@ impl Plan {
             .find(|id| available(id))
             .cloned()
             .or_else(|| {
-                let eligible = |d: &&Item| valid_endpoint(&d.0, bus) && virtual_id(&d.1).is_none();
+                let eligible = |d: &&Item| {
+                    valid_endpoint(&d.0, bus)
+                        && virtual_id(&d.1).is_none()
+                        && !self.is_excluded(bus, &d.0)
+                };
                 items
                     .iter()
                     .filter(eligible)
@@ -94,6 +105,11 @@ impl Plan {
                     .or_else(|| items.iter().find(eligible))
                     .map(|d| d.0.clone())
             })
+    }
+    pub fn is_excluded(&self, bus: usize, id: &str) -> bool {
+        self.excluded
+            .get(bus)
+            .is_some_and(|list| list.iter().any(|key| key == id))
     }
     pub fn list(&self, bus: usize, items: &[Item]) -> Vec<String> {
         let mut list = self.priority[bus].clone();
@@ -110,43 +126,94 @@ impl Plan {
                 list.push(item.0.clone());
             }
         }
+        for id in &self.excluded[bus] {
+            if !list.contains(id) {
+                list.push(id.clone());
+            }
+        }
         list
     }
     pub fn remember(&mut self, items: &[Item]) {
-        for item in items
-            .iter()
-            .filter(|d| self.priority.iter().any(|list| list.contains(&d.0)))
-        {
+        for item in items.iter().filter(|d| {
+            self.priority
+                .iter()
+                .chain(&self.excluded)
+                .any(|list| list.contains(&d.0))
+        }) {
             self.labels
                 .insert(item.0.clone(), endpoint_name(&item.1).to_owned());
         }
-        self.labels
-            .retain(|id, _| self.priority.iter().any(|list| list.contains(id)));
+        self.labels.retain(|id, _| {
+            self.priority
+                .iter()
+                .chain(&self.excluded)
+                .any(|list| list.contains(id))
+        });
     }
-    pub fn cycle(&mut self, bus: usize, items: &[Item]) -> bool {
-        let mut list = self.list(bus, items);
-        let connected: Vec<usize> = list
-            .iter()
+    pub fn cycle_outputs(&mut self, items: &[Item]) -> bool {
+        let current = self.target(0, items);
+        let mut order = self.list(0, items);
+        let candidates = self.connected(&order, 0, items, Some(1));
+        let Some(&first) = candidates.first() else {
+            return false;
+        };
+        let next = if current.as_ref() == Some(&order[first]) {
+            if candidates.len() == 1 && self.target(1, items) == current {
+                return false;
+            }
+            rotate(&mut order, &candidates);
+            order[first].clone()
+        } else {
+            let next = order.remove(first);
+            order.insert(0, next.clone());
+            next
+        };
+        self.priority[0] = order;
+        let chat = &mut self.priority[1];
+        chat.retain(|id| id != &next);
+        chat.insert(0, next);
+        self.remember(items);
+        true
+    }
+
+    fn connected(
+        &self,
+        list: &[String],
+        bus: usize,
+        items: &[Item],
+        other: Option<usize>,
+    ) -> Vec<usize> {
+        list.iter()
             .enumerate()
             .filter_map(|(i, id)| {
-                items
-                    .iter()
-                    .any(|d| d.0 == *id && virtual_id(&d.1).is_none())
-                    .then_some(i)
+                (!self.is_excluded(bus, id)
+                    && !other.is_some_and(|other| self.is_excluded(other, id))
+                    && items
+                        .iter()
+                        .any(|d| d.0 == *id && virtual_id(&d.1).is_none()))
+                .then_some(i)
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn cycle(&mut self, bus: usize, items: &[Item]) -> bool {
+        let mut list = self.list(bus, items);
+        let connected = self.connected(&list, bus, items, None);
         if connected.len() < 2 {
             return false;
         }
-        let first = list[connected[0]].clone();
-        for pair in connected.windows(2) {
-            list[pair[0]] = list[pair[1]].clone();
-        }
-        list[*connected.last().unwrap()] = first;
+        rotate(&mut list, &connected);
         self.priority[bus] = list;
         self.remember(items);
         true
     }
+}
+fn rotate(list: &mut [String], indexes: &[usize]) {
+    let first = list[indexes[0]].clone();
+    for pair in indexes.windows(2) {
+        list[pair[0]] = list[pair[1]].clone();
+    }
+    list[*indexes.last().unwrap()] = first;
 }
 #[cfg(test)]
 mod tests {
@@ -194,4 +261,81 @@ mod tests {
         plan.priority[0].push("in:mic".into());
         assert!(!plan.valid());
     }
+}
+
+#[test]
+fn shared_output_uses_gaming_order_and_keeps_microphone_priority() {
+    fn item(id: &str, name: &str) -> Item {
+        Item(id.into(), name.into(), 100, false)
+    }
+    let devices = [
+        item("out:default", "Выход • основной · Динамики"),
+        item("out:headset", "Выход · Наушники"),
+        item("out:screen", "Выход · Монитор"),
+        item("out:virtual", "Выход · sTools Gaming"),
+        item("in:mic", "Вход · Микрофон"),
+    ];
+    let mut plan = Plan::default();
+    plan.priority[0] = ["out:default", "out:offline", "out:headset", "out:screen"]
+        .map(str::to_owned)
+        .to_vec();
+    plan.priority[1] = ["out:screen", "out:offline", "out:headset"]
+        .map(str::to_owned)
+        .to_vec();
+    plan.priority[2] = vec!["in:mic".into()];
+    assert!(plan.cycle_outputs(&devices));
+    assert_eq!(plan.priority[0][1], "out:offline");
+    assert_eq!(
+        plan.priority[1],
+        ["out:headset", "out:screen", "out:offline"]
+    );
+    for expected in ["out:screen", "out:default", "out:headset"] {
+        assert!(plan.cycle_outputs(&devices));
+        assert_eq!(plan.target(0, &devices).as_deref(), Some(expected));
+        assert_eq!(plan.target(1, &devices).as_deref(), Some(expected));
+        assert_eq!(plan.priority[2], ["in:mic"]);
+        assert!(plan.valid());
+    }
+    let saved = plan.clone();
+    assert!(!plan.cycle_outputs(&[devices[0].clone(), devices[3].clone()]));
+    assert_eq!(plan, saved);
+}
+
+#[test]
+fn excluded_devices_cannot_be_chosen_by_fallback_or_hotkey() {
+    let devices = [
+        Item(
+            "out:default".into(),
+            "Выход • основной · Динамики".into(),
+            100,
+            false,
+        ),
+        Item("out:headset".into(), "Выход · Наушники".into(), 100, false),
+        Item("out:screen".into(), "Выход · Монитор".into(), 100, false),
+    ];
+    let mut plan: Plan = serde_json::from_str(r#"{"priority":[[],[],[]]}"#).unwrap();
+    plan.excluded[0].push("out:default".into());
+    plan.excluded[1].push("out:screen".into());
+    assert_eq!(plan.target(0, &devices).as_deref(), Some("out:headset"));
+    assert_eq!(plan.target(1, &devices).as_deref(), Some("out:default"));
+    assert!(plan
+        .list(0, &devices)
+        .iter()
+        .any(|key| key == "out:default"));
+    assert!(plan.cycle(0, &devices));
+    assert_eq!(plan.target(0, &devices).as_deref(), Some("out:screen"));
+    assert!(plan.cycle_outputs(&devices));
+    for bus in [0, 1] {
+        assert_eq!(plan.target(bus, &devices).as_deref(), Some("out:headset"));
+    }
+    let saved = plan.clone();
+    assert!(!plan.cycle_outputs(&devices));
+    assert_eq!(saved, plan);
+    assert!(plan.cycle(1, &devices));
+    assert_eq!(plan.target(1, &devices).as_deref(), Some("out:default"));
+    assert!(plan.cycle_outputs(&devices));
+    assert_eq!(plan.target(1, &devices).as_deref(), Some("out:headset"));
+    plan.excluded[0].clear();
+    assert!(plan.cycle_outputs(&devices));
+    assert_eq!(plan.target(0, &devices).as_deref(), Some("out:default"));
 }

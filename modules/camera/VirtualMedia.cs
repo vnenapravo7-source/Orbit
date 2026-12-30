@@ -349,44 +349,148 @@ class VirtualMedia
     internal virtual int Finish(){return MFShutdown();}
     internal virtual void Uninitialize(){CoUninitialize();}
 
-    // This local probe never calls IMFMediaSource::Start and does not
-    // enumerate or open the user's webcam. Only the installed, verified
-    // sTools class may be loaded. Do not write device IDs or pipe names.
-    internal virtual string Probe(Guid id,uint mode)
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfplat.dll",ExactSpelling=true)]
+    static extern int MFCreateCollection(out IntPtr collection);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("mfsensorgroup.dll",ExactSpelling=true)]
+    static extern int MFCreateSensorStream(uint stream,IntPtr attributes,IntPtr types,out IntPtr sensor);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Number(IntPtr self,out uint value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Indexed(IntPtr self,uint index,out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Pin(IntPtr self,uint index,out int selected,out IntPtr stream);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int AddElement(IntPtr self,IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int EqualType(IntPtr self,IntPtr other,out uint flags);
+
+    // Every successful COM out-parameter owns a reference, even if the
+    // descriptor and its attribute store happen to share an identity.
+    sealed class SensorObjects:IDisposable
     {
-        string stage="Проверка DLL";
-        IntPtr activation=IntPtr.Zero,source=IntPtr.Zero,descriptor=IntPtr.Zero;
-        string error=null;
+        readonly System.Collections.Generic.Stack<IntPtr> refs=new System.Collections.Generic.Stack<IntPtr>();
+        internal IntPtr Take(int hr,IntPtr value)
+        {
+            Check(hr,"MF");
+            Check(value==IntPtr.Zero?Pointer:0,"MF");
+            refs.Push(value);
+            return value;
+        }
+        public void Dispose(){while(refs.Count>0)Marshal.Release(refs.Pop());}
+    }
+
+    // Only metadata is submitted to mfsensorgroup. No device discovery,
+    // underlying camera, media source Start, or request for a frame.
+    static string SensorCheck(IntPtr source,IntPtr pd)
+    {
+        string step="source";
         try
         {
-            if(VirtualSetup.Status()!=VirtualSetup.Availability.Ready)
-                return "Проверьте установку источника sTools Camera.";
+            using(var refs=new SensorObjects())
+            {
+                IntPtr p;uint count,id;int selected;
+                refs.Take(Method<GetObject>(source,13)(source,out p),p);
+                step="pin";
+                Check(Method<Number>(pd,33)(pd,out count),step);
+                if(count!=1)return "pin-count";
+                var pin=refs.Take(Method<Pin>(pd,34)(pd,0,out selected,out p),p);
+                Check(Method<Number>(pin,33)(pin,out id),step);
+                if(selected==0 || id!=0)return "pin-id";
+                step="attrs";
+                var attrs=refs.Take(Method<Indexed>(source,14)(source,id,out p),p);
+                step="types";
+                var handler=refs.Take(Method<GetObject>(pin,34)(pin,out p),p);
+                Check(Method<Number>(handler,4)(handler,out count),step);
+                // Bounded even in the event of a corrupt descriptor.
+                if(count==0 || count>32)return "type-count";
+                var types=refs.Take(MFCreateCollection(out p),p);
+                var originals=new IntPtr[count];
+                for(uint i=0;i<count;i++)
+                {
+                    var mt=refs.Take(Method<Indexed>(handler,5)(handler,i,out p),p);
+                    originals[i]=mt;
+                    Check(Method<AddElement>(types,5)(types,mt),step);
+                }
+                step="create";
+                var sensor=refs.Take(MFCreateSensorStream(id,attrs,types,out p),p);
+                step="clone";
+                var clone=refs.Take(Method<GetObject>(sensor,35)(sensor,out p),p);
+                step="read";
+                uint copied;
+                Check(Method<Number>(clone,33)(clone,out copied),step);
+                if(copied!=count)return "clone-count";
+                for(uint i=0;i<count;i++)
+                {
+                    var mt=refs.Take(Method<Indexed>(clone,34)(clone,i,out p),p);
+                    // IMFMediaType::IsEqual may report S_FALSE (not an HRESULT failure).
+                    uint flags;
+                    int hr=Method<EqualType>(mt,35)(mt,originals[i],out flags);
+                    Check(hr,step);
+                    if(hr!=0)return "type-changed";
+                }
+                return "ok"+count;
+            }
+        }
+        catch(Exception ex){return step+":"+ex.HResult.ToString("X8");}
+    }
+
+    // Run after both registrations have failed and their objects are gone.
+    // The existing scalar descriptor check alone gates the DirectShow offer.
+    internal virtual string Probe(Guid id,uint mode)
+    {
+        bool verified;
+        string report=SensorReport(id,mode,out verified);
+        ProbeSucceeded=verified;
+        if(report=="unavailable")return "Проверьте установку источника sTools Camera.";
+        return (verified?"Дескриптор DLL получен. ":"Проверка DLL не пройдена. ")+
+            "Sensor "+report;
+    }
+    internal static string SensorReport(Guid id,uint mode,out bool verified)
+    {
+        verified=false;
+        if(VirtualSetup.Status()!=VirtualSetup.Availability.Ready)
+            return "unavailable";
+        bool unused;
+        string scalar=ProbeOne(id,mode,true,out verified);
+        string primary=ProbeOne(id,mode,false,out unused);
+        return primary+"/"+scalar;
+    }
+    static string ProbeOne(Guid id,uint mode,bool scalar,out bool verified)
+    {
+        string step="com",error=null,summary=null;
+        bool clean=true;
+        IntPtr activation=IntPtr.Zero,source=IntPtr.Zero,descriptor=IntPtr.Zero;
+        try
+        {
             Guid cls=new Guid(VirtualSetup.SourceId);
             Guid activate=new Guid("7FEE9E9A-4A89-47A6-899C-B6A53A70FB67");
             Guid extended=new Guid("3C9B2EB9-86D5-4514-A394-F56664F9F0D8");
-            stage="Загрузка DLL через COM";
-            Check(CoCreateInstance(ref cls,IntPtr.Zero,1,ref activate,out activation),stage);
-            stage="Настройка локального источника";
-            Configure(activation,id,mode);
-            stage="Активация DLL";
-            Check(Method<Activate>(activation,33)(activation,ref extended,out source),stage);
-            stage="Получение дескриптора видео";
-            Check(Method<GetObject>(source,8)(source,out descriptor),stage);
-            Check(descriptor==IntPtr.Zero?Pointer:0,stage);
+            Check(CoCreateInstance(ref cls,IntPtr.Zero,1,ref activate,out activation),step);
+            step="config";
+            using(var here=Process.GetCurrentProcess())
+                Apply(activation,id,(uint)here.Id,InteractiveSession((uint)here.Id),mode,scalar);
+            step="activate";
+            Check(Method<Activate>(activation,33)(activation,ref extended,out source),step);
+            step="pd";
+            Check(Method<GetObject>(source,8)(source,out descriptor),step);
+            Check(descriptor==IntPtr.Zero?Pointer:0,step);
+            summary=SensorCheck(source,descriptor);
         }
-        catch(Exception ex){error=Describe(ex,stage);}
+        catch(Exception ex){error=step+":"+ex.HResult.ToString("X8");}
         finally
         {
-            if(descriptor!=IntPtr.Zero)Cleanup(ref error,stage,()=>Release(descriptor));
-            if(source!=IntPtr.Zero)Cleanup(ref error,stage,()=>Release(source));
+            if(descriptor!=IntPtr.Zero)clean&=Cleanup(ref error,step,()=>Marshal.Release(descriptor));
+            if(source!=IntPtr.Zero)clean&=Cleanup(ref error,step,()=>Marshal.Release(source));
             if(activation!=IntPtr.Zero)
             {
-                Cleanup(ref error,"Завершение проверки",()=>Check(Method<Unary>(activation,34)(activation),"Остановка проверки"));
-                Cleanup(ref error,"Выгрузка проверки",()=>Release(activation));
+                clean&=Cleanup(ref error,"Завершение проверки",()=>Check(Method<Unary>(activation,34)(activation),"Остановка проверки"));
+                clean&=Cleanup(ref error,"Выгрузка проверки",()=>Marshal.Release(activation));
             }
         }
-        ProbeSucceeded=error==null;
-        return error??"Локальная проверка пройдена.";
+        verified=clean && error==null;
+        return clean?(error??summary):"cleanup";
     }
 
     static bool Cleanup(ref string error,string stage,Action close)

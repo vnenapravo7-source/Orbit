@@ -20,6 +20,19 @@ sealed partial class CameraOptions
     public double FrameBudgetMs;
     internal bool PairMatte { get { return PrioritizeQuality && !Hidden && Background!=Backdrop.Off; } }
 
+    // Fuse enlargement with GPU background compositing only when no
+    // subsequent effect needs the original geometry or sample grid.
+    internal Size GpuTarget(Size input)
+    {
+        const Effect needsSource=Effect.Framing|Effect.Lens|Effect.Stabilize|Effect.MultiFrame|CameraAssets.Compact;
+        if(!PairMatte || !Hardware || !VisionGpu || CompareOriginal || TargetHeight<=0 ||
+           (Features&needsSource)!=0 || input.Width<4 || input.Height<4)return Size.Empty;
+        var target=FrameOps.Fit(input,TargetHeight);
+        if(target==input || target.Width<input.Width || target.Height<input.Height ||
+           FrameOps.Fit(target,TargetHeight)!=target)return Size.Empty;
+        return target;
+    }
+
     // Revision is a video boundary, not a settings counter. A warm, filtered
     // stream can continue while another matte model starts on the same input.
     // Raw frames must never cross into a protected session.
@@ -281,7 +294,7 @@ sealed partial class CameraPipeline : IDisposable
                     // Snapshot the completed result before submitting the
                     // next sample. A fast GPU must not skip into the future.
                     PersonMask basic=current.PairMatte && vision!=null ? vision.Mask(now) : null;
-                    if (vision!=null) vision.Submit(frame,now,current.PrioritizeQuality);
+                    if (vision!=null) vision.Submit(frame,now,current.PrioritizeQuality,budget.Remaining(0));
                     var backdrop=current.Background;
                     int[] picture=null;
                     if(backdrop==Backdrop.Picture)
@@ -330,9 +343,12 @@ sealed partial class CameraPipeline : IDisposable
                         try
                         {
                             if(gpu==null)gpu=new GpuEnhance();
-                            gpu.Apply(frame,cpuFirst?null:adjust,tone,
+                            var enlarged=gpu.Apply(frame,cpuFirst?null:adjust,tone,
                                 gpuBackground?backdrop:Backdrop.Off,mask,current.Image,current.Blur,current.Diffusion,picture,
-                            resolution.BackgroundDepth,resolution.BackgroundDepthAmount);
+                                resolution.BackgroundDepth,resolution.BackgroundDepthAmount,current.GpuTarget(frame.Size));
+                            if(enlarged!=null)FrameOps.Replace(ref frame,enlarged);
+                            string error=gpu.TakeScaleError();
+                            if(error!=null)message("Масштабирование переключено на CPU. "+error);
                         }
                         catch(Exception ex)
                         {

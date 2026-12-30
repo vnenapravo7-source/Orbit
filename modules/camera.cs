@@ -116,7 +116,8 @@ partial class Tool : Orbit
         bool mint=MintTheme.Enabled;
         var sidebar=new Panel{Dock=mint?DockStyle.Left:DockStyle.Right,Width=WidthSide,
             Padding=mint?new Padding(0,0,10,0):new Padding(10,0,0,0)};
-        CreateWorkbench(sidebar);
+        var buttons=CreateWorkbench(sidebar);
+        FlowLayoutPanel actions=null;
         refresh=Button("Обновить",99,RefreshDevices);
         start=Button("Включить",112,Toggle,true);
         if(mint)
@@ -129,7 +130,7 @@ partial class Tool : Orbit
             presets.Controls.AddRange(new Control[]{profiles,saveView});
             CaptionTools=presets;
             start.Width=169;refresh.Width=165;
-            var actions=MediaStyle.Row();
+            actions=MediaStyle.Row();
             actions.Controls.AddRange(new Control[]{start,refresh});
             sidebar.Controls.Add(actions);
             devices.Width=177;size.Width=141;targetMode.Width=180;qualityMode.Width=126;
@@ -157,6 +158,61 @@ partial class Tool : Orbit
         Controls.AddRange(new Control[]{body,sidebar,profileForm});
         if(mint)body.Controls.Add(top);
         else Controls.Add(top);
+        AppearanceChanged+=delegate(bool styleChanged){
+            foreach(var group in pages)group.RefreshColors();
+            if(!styleChanged){Reflow();return;}
+            // Move existing controls only. Never rebuild a device list, preset or preview.
+            SuspendLayout();
+            sidebar.SuspendLayout();
+            top.SuspendLayout();
+            try
+            {
+                bool left=MintTheme.Enabled;
+                int gap=ThemePixels(10);
+                sidebar.Dock=left?DockStyle.Left:DockStyle.Right;
+                sidebar.Padding=left?new Padding(0,0,gap,0):new Padding(gap,0,0,0);
+                devices.Width=ThemePixels(left?177:224);
+                targetMode.Width=ThemePixels(left?180:188);
+                qualityMode.Width=ThemePixels(left?126:146);
+                start.Width=ThemePixels(left?169:112);
+                refresh.Width=ThemePixels(left?165:99);
+                saveView.Primary=left;
+                if(left)
+                {
+                    var captionRow=MediaStyle.Row();
+                    captionRow.Dock=DockStyle.Right;
+                    captionRow.WrapContents=false;
+                    captionRow.Padding=new Padding(0,ThemePixels(3),gap,0);
+                    captionRow.Controls.AddRange(new Control[]{profiles,saveView});
+                    ReplaceCaptionTools(captionRow);
+                    actions=MediaStyle.Row();
+                    actions.Padding=new Padding(ThemePixels(1));
+                    actions.Controls.AddRange(new Control[]{start,refresh});
+                    sidebar.Controls.Add(actions);
+                    top.Controls.AddRange(new Control[]{targetMode,qualityMode});
+                    body.Controls.Add(top);
+                }
+                else
+                {
+                    buttons.Controls.AddRange(new Control[]{targetMode,qualityMode});
+                    buttons.Controls.SetChildIndex(targetMode,0);
+                    buttons.Controls.SetChildIndex(qualityMode,1);
+                    top.Controls.AddRange(new Control[]{refresh,start,profiles,saveView});
+                    ReplaceCaptionTools(null);
+                    actions.Dispose();
+                    actions=null;
+                    Controls.Add(top);
+                    Controls.SetChildIndex(top,Controls.GetChildIndex(profileForm)+1);
+                }
+            }
+            finally
+            {
+                top.ResumeLayout(true);
+                sidebar.ResumeLayout(true);
+                ResumeLayout(true);
+            }
+            Reflow();
+        };
 
         pages[FrameSection].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom});
         pages[ColorSection].Body.Controls.AddRange(new Control[]{improve,preset,auto,exposure,shadows,

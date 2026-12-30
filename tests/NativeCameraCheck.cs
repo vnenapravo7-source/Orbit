@@ -317,7 +317,24 @@ static class NativeCameraCheck
                     Check(MFStartup(0x00020070,0));
                     try {
                         int hr=Run(false);
-                        if(hr==Pointer && clean)hr=Run(true);
+                        if(hr==Pointer && clean)
+                        {
+                            hr=Run(true);
+                            if(hr==Pointer && clean)
+                            {
+                                // The module verifies the installed DLL again. This local
+                                // diagnostic never changes the original Start HRESULT.
+                                try
+                                {
+                                    var report=(string)Call("VirtualMedia","SensorReport",Guid.NewGuid(),0u,false);
+                                    Console.WriteLine("sensor="+report);
+                                }
+                                catch(Exception e)
+                                {
+                                    Console.WriteLine("sensor=unavailable 0x{0:X8}",e.GetBaseException().HResult);
+                                }
+                            }
+                        }
                         Check(hr);
                     } finally{Cleanup("MF-shutdown",MFShutdown());}
                 } finally{CoUninitialize();}

@@ -15,7 +15,8 @@ sealed partial class StudioEditor : Orbit
     readonly StudioTimeline timeline=new StudioTimeline();
     readonly StudioResult resultBar;
     StudioOrder order;
-    readonly MediaPage[] pages=new MediaPage[6];
+    const int RangePage=6;
+    readonly MediaPage[] pages=new MediaPage[7];
     readonly MediaButton[] tabs=new MediaButton[6];
     readonly MediaChoice background=new MediaChoice("Цвет фона",FieldWidth,"Графит","Светлый","Море","Сирень","Закат"),
         cursor=new MediaChoice("Курсор",FieldWidth,"Скрыть курсор","Точка с подсветкой","Стрелка","Стрелка с подсветкой"),
@@ -94,35 +95,36 @@ sealed partial class StudioEditor : Orbit
             }
             sidebar.Controls.Add(navigation);
             var view=new Panel{Dock=DockStyle.Fill};
-            view.Controls.AddRange(new Control[]{preview,sidebar});
+            view.Controls.AddRange(new Control[]{preview,timeline,sidebar});
             remove=Button("Удалить",121,RemoveAnnotation);
             resultBar=new StudioResult(hint);
             resultBar.Seek=index=>Safe(()=>SeekResult(index));
             BuildTools();
             bar.Controls.AddRange(new Control[]{
-                undo=Button("Назад",83,()=>History(-1)),redo=Button("Вперёд",88,()=>History(1)),
+                undo=Button("Отменить",99,()=>History(-1)),redo=Button("Вернуть",88,()=>History(1)),
                 Button("Сброс",87,ResetPlan),
-                save=Button("Сохранить правки",165,SavePlan),
-                full=Button("На весь экран · F11",185,Fullscreen),
-                export=Button("Экспорт",116,Export,true)});
+                save=Button("Сохранить правки",163,SavePlan),
+                full=Button("На весь экран · F11",172,Fullscreen),
+                export=Button("Экспорт проекта",158,()=>Export(false),true)});
             transport.Controls.AddRange(new Control[]{
-                play=Button("Пуск",94,Play),time,
-                Button("Отсюда",83,()=>SelectRange(position,position<end?end:doc.Duration)),
-                Button("Досюда",83,()=>SelectRange(begin<=position?begin:0,position+1)),
-                Button("Обрезать",97,()=>Trim(begin,end)),
-                Button("Вырезать",103,Cut),
-                Button("Всё",69,()=>SelectRange(0,doc.Duration))});
+                play=Button("Пуск",78,Play),time,
+                chooseRange=Button("Выделить",108,()=>Page(RangePage)),
+                Button("Отсюда",83,MarkStart),Button("Досюда",83,MarkEnd),
+                Button("Всё",64,()=>SelectRange(0,doc.Duration)),rangeLength});
+            hint.SetToolTip(chooseRange,"Тяните по кадрам для выделения. На других вкладках удерживайте Shift.");
+            hint.SetToolTip(rangeLength,"Длительность выделения в исходной записи. Скорость и вырезанные части учитываются при просмотре и экспорте.");
             bar.Padding=new Padding(1,1,1,8);
             transport.Dock=DockStyle.Bottom;
             transport.Padding=new Padding(1,6,1,0);
-            Controls.AddRange(new Control[]{view,transport,timeline,resultBar,state,bar});
+            Controls.AddRange(new Control[]{view,transport,resultBar,state,bar});
             hint.SetToolTip(undo,"Отменить правку · Ctrl + Z");
             hint.SetToolTip(redo,"Вернуть правку · Ctrl + Y");
-            hint.SetToolTip(timeline,"Тяните за края для выделения. Shift и мышь выделяют фрагмент. Потяните метку, чтобы сдвинуть её или изменить длину.");
+            hint.SetToolTip(timeline,"Щелчок перемещает курсор. В режиме «Выделить» протяните мышью по кадрам. На любой вкладке действуют Shift и перетягивание границ.");
             hint.SetToolTip(save,"Файл правок хранится рядом с исходной записью. Исходные кадры не меняются.");
             hint.SetToolTip(play,"Пробел — запуск и пауза");
             hint.SetToolTip(time,"Позиция в исходной записи. Итоговое время показано под шкалой монтажа.");
             timeline.Seek=Seek;
+            timeline.PreviewRange=(a,b)=>RangeLabels(a,b);
             timeline.Trim=(a,b)=>Safe(()=>SelectRange(a,b));
             timeline.Edit=(entry,a,b)=>Safe(()=>EditSpan(entry,a,b));
             timeline.FocusAt=index=>Safe(()=>FocusClick(index));
@@ -142,7 +144,7 @@ sealed partial class StudioEditor : Orbit
             timeline.Initialise(doc);
             Sync();
             position=sequence[0];
-            Page(0);
+            Page(RangePage);
         }
         catch {doc.Dispose();throw;}
     }
@@ -217,9 +219,11 @@ sealed partial class StudioEditor : Orbit
     {
         if(id==page && pages[id].Visible)pages[id].ShowStart();
         page=id;
+        chooseRange.Highlighted=timeline.Selecting=id==RangePage;
+        timeline.Invalidate();
         for(int i=0;i<pages.Length;i++)
         {
-            tabs[i].Highlighted=i==id;
+            if(i<tabs.Length)tabs[i].Highlighted=i==id;
             pages[i].Visible=i==id;
         }
         Tools();
@@ -305,6 +309,7 @@ sealed partial class StudioEditor : Orbit
         redo.Enabled=historyIndex+1<history.Count;
         save.Enabled=dirty;
         timeline.SetPlan(plan,doc.Duration,begin,end,selected);
+        SyncRange();
         Status(Summary());
         if (Visible) Render();
     }
@@ -442,7 +447,7 @@ sealed partial class StudioEditor : Orbit
         time.Text=Stamp(position)+"  /  "+Stamp(doc.Duration);
         if(rendering || shuttingDown || exporting) { pending=true;return; }
         int frame=position;
-        var options=renderPlan;
+        var options=fragmentPlan??renderPlan;
         var output=options.Canvas(doc);
         var target=MediaView.Fit(output,preview.ClientRectangle).Size;
         if(target.Width>=output.Width || target.Height>=output.Height)target=output;
@@ -464,34 +469,69 @@ sealed partial class StudioEditor : Orbit
     {
         return order.IndexOfSource(frame);
     }
+    Edition fragmentPlan;
+    int[] playback;
     void Play()
     {
-        if(playing) { StopPlayback();return; }
-        playStart=sequence[resultBar.Current]==position?resultBar.Current:SeekIndex(position);
-        if(playStart>=sequence.Length-1) playStart=0;
-        position=sequence[playStart];
-        resultBar.SetPosition(playStart,true);
-        if (EditedPcm.Available(doc,plan))
-            audio=new StudioSound(doc,renderPlan,sequence,playStart,message=>Post(()=>Status(message)));
+        if(playing){StopPlayback();return;}
+        int start=sequence[resultBar.Current]==position?resultBar.Current:SeekIndex(position);
+        StartPlayback(null,sequence,start>=sequence.Length-1?0:start);
+    }
+    void PlayRange()
+    {
+        bool stop=fragmentPlan!=null;
+        StopPlayback();
+        if(stop)return;
+        var fragment=renderPlan.Fragment(doc,begin,end);
+        StartPlayback(fragment,fragment.Timeline(doc),0);
+    }
+    void StartPlayback(Edition fragment,int[] frames,int start)
+    {
+        var options=fragment??renderPlan;
+        if(EditedPcm.Available(doc,options))
+            audio=new StudioSound(doc,options,frames,start,message=>Post(()=>Status(message)));
+        fragmentPlan=fragment;
+        playback=frames;
+        playStart=start;
+        position=frames[start];
+        if(fragment==null)resultBar.SetPosition(start,true);
+        else
+        {
+            AlignResult();
+            Status("Просмотр отрезка  ·  "+Stamp(frames.Length)+" с учётом монтажа");
+            watchRange.Text="Остановить отрезок";
+        }
         playing=true;play.Text="Пауза";Tools();
         clock.Restart();ticker.Start();Render();
     }
     void Tick()
     {
-        if(!playing) return;
-        int at=playStart+(int)(clock.Elapsed.TotalSeconds*doc.Fps);
-        if(at>=sequence.Length)
+        if(!playing)return;
+        Advance(playStart+(int)(clock.Elapsed.TotalSeconds*doc.Fps));
+    }
+    void Advance(int at)
+    {
+        if(at>=playback.Length)
         {
-            SeekResult(sequence.Length-1);return;
+            if(fragmentPlan!=null)Seek(playback[playback.Length-1]);
+            else SeekResult(sequence.Length-1);
+            return;
         }
-        if(at!=resultBar.Current)resultBar.SetPosition(at,true);
-        if(position!=sequence[at]) {position=sequence[at];Render();}
+        if(fragmentPlan==null && at!=resultBar.Current)resultBar.SetPosition(at,true);
+        if(position!=playback[at]) {position=playback[at];Render();}
     }
     void StopPlayback()
     {
-        if(!playing) return;
+        if(!playing)return;
         playing=false;clock.Stop();ticker.Stop();play.Text="Пуск";
         if(audio!=null){audio.Dispose();audio=null;}
+        if(fragmentPlan!=null)
+        {
+            fragmentPlan=null;
+            watchRange.Text="Смотреть отрезок";
+            Status(Summary());
+        }
+        playback=null;
         Tools();
     }
     void Fullscreen()
@@ -516,14 +556,16 @@ sealed partial class StudioEditor : Orbit
         }
         fullScreen=!fullScreen;
     }
-    void Export()
+    void Export(bool fragment)
     {
         if (exporting) { cancelled=true;Status("Отменяю экспорт…");return; }
         StopPlayback();
+        var options=fragment?renderPlan.Fragment(doc,begin,end):renderPlan;
+        string title=fragment?"Экспорт отрезка · "+Stamp(options.Timeline(doc).Length):"Экспорт проекта";
         string path;
         bool mp4,gif;
-        using(var dialog=new SaveFileDialog{Title="Экспорт записи",InitialDirectory=Path.GetDirectoryName(doc.Name),
-              FileName=Path.GetFileNameWithoutExtension(doc.Name),
+        using(var dialog=new SaveFileDialog{Title=title,InitialDirectory=Path.GetDirectoryName(doc.Name),
+              FileName=Path.GetFileNameWithoutExtension(doc.Name)+(fragment?"-отрезок":""),
               Filter="MP4 · H.264 / AAC|*.mp4|GIF · анимация без звука|*.gif|AVI · MJPEG / PCM|*.avi",OverwritePrompt=false})
         {
             if(dialog.ShowDialog(this)!=DialogResult.OK || shuttingDown) return;
@@ -535,7 +577,6 @@ sealed partial class StudioEditor : Orbit
         foreach(Control item in bar.Controls)if(item!=export)item.Enabled=false;
         sidebar.Enabled=timeline.Enabled=resultBar.Enabled=transport.Enabled=false;
         exporting=true;cancelled=false;Tools();Status("Подготовка видео…");
-        var options=renderPlan;
         encode=Task.Run(delegate{
             string result;
             try
@@ -550,7 +591,7 @@ sealed partial class StudioEditor : Orbit
             catch(Exception ex){result=(mp4?"Проверьте поддержку H.264 в Windows. ":"Ошибка экспорта. ")+ex.GetBaseException().Message;}
             Post(delegate{
                 exporting=false;
-                export.Text="Экспорт";
+                export.Text="Экспорт проекта";
                 foreach(Control item in bar.Controls)item.Enabled=true;
                 sidebar.Enabled=timeline.Enabled=resultBar.Enabled=transport.Enabled=true;
                 Tools();Changed(false);Status(result);
@@ -598,7 +639,11 @@ sealed partial class StudioEditor : Orbit
     {
         if (key==Keys.F11 || key==Keys.Escape && fullScreen) {Fullscreen();return true;}
         if (key==Keys.Escape && playing) {StopPlayback();return true;}
-        if (caption.Focused || exporting) return base.ProcessCmdKey(ref msg,key);
+        if (caption.Focused || exporting || inFrame.ContainsFocus || outFrame.ContainsFocus)
+            return base.ProcessCmdKey(ref msg,key);
+        if(key==Keys.I){Safe(MarkStart);return true;}
+        if(key==Keys.O){Safe(MarkEnd);return true;}
+        if(key==(Keys.Shift|Keys.Space)){Safe(PlayRange);return true;}
         if(key==Keys.Space){Safe(Play);return true;}
         if(key==(Keys.Alt|Keys.Left) || key==(Keys.Alt|Keys.Right) ||
            key==(Keys.Control|Keys.Left) || key==(Keys.Control|Keys.Right))

@@ -38,9 +38,9 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "history",
-        "История",
-        "Запуски, завершения и нагрузка",
-        "AppControl",
+        "Процессы и история",
+        "Список процессов, журнал запусков и уведомления",
+        "AppControl Argus",
     ),
     Module(
         "tasks",
@@ -51,7 +51,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "cooling",
         "Охлаждение",
-        "Датчики и предпросмотр кривых",
+        "Датчики и управление вентиляторами GPU NVIDIA",
         "Fan Control",
     ),
     Module(
@@ -119,7 +119,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "timer",
         "Таймер задач",
-        "Секундомер и таймер в трее",
+        "Круговой таймер, быстрые пресеты и отсчёт в трее",
         "Task Timer Pomodoro",
     ),
 ];

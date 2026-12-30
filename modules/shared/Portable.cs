@@ -82,8 +82,6 @@ internal sealed class Portable : IDisposable
     }
     // Only the pinned r5 asset may use the GitHub API. Never allow arbitrary
     // API routes, metadata, or untrusted header values from module settings.
-    internal const string SphynxAsset =
-        "https://api.github.com/repos/vnenapravo7-source/KuroCat-Sphynx/releases/assets/890784326";
     internal sealed class CurlFailure : IOException
     {
         internal readonly int Code;
@@ -94,10 +92,9 @@ internal sealed class Portable : IDisposable
     internal void Fetch(string url,long size,string digest,string path)
     {
         stop.Token.ThrowIfCancellationRequested();
-        bool asset=String.Equals(url,SphynxAsset,StringComparison.Ordinal);
-        if(String.IsNullOrEmpty(url) || !(asset || url.StartsWith("https://github.com/",StringComparison.Ordinal) ||
+        if(String.IsNullOrEmpty(url) || !(url.StartsWith("https://github.com/",StringComparison.Ordinal) ||
              url.StartsWith("https://raw.githubusercontent.com/vnenapravo7-source/Orbit/",StringComparison.Ordinal)) ||
-            url.IndexOfAny(new[]{' ','"', '\n','\r'})>=0 || size<=0 || size>256*1024*1024)
+            url.IndexOfAny(new[]{' ','"', '\n','\r','?','#','\\'})>=0 || size<=0 || size>256*1024*1024)
             throw new InvalidDataException("Неверная ссылка на релиз.");
         DirectoryFor(Path.GetDirectoryName(path));
         bool cached=Matches(path,size,digest);
@@ -110,7 +107,6 @@ internal sealed class Portable : IDisposable
             if(File.Exists(curl))
             {
                 var info=new ProcessStartInfo(curl,"-q -fsSL --proto =https --proto-redir =https --retry 2 "+
-                    (asset?"-A sTools -H \"Accept: application/octet-stream\" ":"")+
                     "--connect-timeout 12 --max-time 180 --retry-max-time 200 --max-filesize "+size+
                     " -o \""+temp+"\" \""+url+"\""){UseShellExecute=false,CreateNoWindow=true};
                 stop.Token.ThrowIfCancellationRequested();
@@ -138,7 +134,6 @@ internal sealed class Portable : IDisposable
                     var request=(HttpWebRequest)WebRequest.Create(url);
                     request.Timeout=request.ReadWriteTimeout=20000;
                     request.UserAgent="sTools"; request.AllowAutoRedirect=false;
-                    if(asset)request.Accept="application/octet-stream";
                     using(stop.Token.Register(request.Abort))
                     using(var response=(HttpWebResponse)request.GetResponse())
                     {

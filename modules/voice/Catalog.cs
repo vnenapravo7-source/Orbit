@@ -55,7 +55,7 @@ partial class Tool
         return file.Exists && file.Length==item.Size && (file.Attributes&FileAttributes.ReparsePoint)==0;
     }
     bool Cached(LocalSpeech.Asset item){return !damaged.Contains(item.Name) && Exists(item);}
-    bool Available(LocalSpeech.Asset item){return item==null || Cached(item) && Cached(LocalSpeech.Engine);}
+    bool Available(LocalSpeech.Asset item){return item==null || Cached(item) && Cached(LocalSpeech.EngineFor(item));}
     void RefreshCatalog()
     {
         SetModels(models.SelectedIndex);Describe();
@@ -98,7 +98,7 @@ partial class Tool
         noise.ValueChanged+=delegate{Save();};
         download.Click+=delegate{Install(false);};importButton.Click+=delegate{Install(true);};
         remove.Click+=delegate{Remove();};refresh.Click+=delegate{Discover();};
-        tip.SetToolTip(importButton,"Проверенные файлы модели BIN и движка ZIP с компьютера.");
+        tip.SetToolTip(importButton,"Проверенные локальные файлы модели и движка.");
         tip.SetToolTip(action,"В первом режиме отпустите сочетание до 300 мс для переключения. Удерживайте дольше для записи до отпускания.");
         tip.SetToolTip(delivery,"Вставка по хоткею возможна в исходное поле Edit или RichEdit. Пароли и другие поля остаются в предпросмотре.");
         tip.SetToolTip(trim,"Перед распознаванием удаляются начальная и конечная тишина с запасом 250 мс.");
@@ -168,13 +168,14 @@ partial class Tool
         download.Visible=importButton.Visible=remove.Visible=!windows;
         download.Text=ready?"Проверить":"Скачать";
         remove.Enabled=!windows && File.Exists(Path.Combine(folder,model.Name));
-        locale.Visible=language.Visible=!windows && !model.Parakeet;
+        locale.Visible=language.Visible=!windows && !model.Parakeet && !model.Gigaam;
         if(windows)summary.Text="Windows Speech · язык из системы";
         else
         {
             string needed=Cached(model)?"":model.Amount;
-            if(!Cached(LocalSpeech.Engine))needed+=(needed==""?"":" + ")+LocalSpeech.Engine.Amount+" для движка";
-            summary.Text=(ready?"Установлено":needed)+(model.Parakeet?" · автоязык":" · Whisper");
+            var engine=LocalSpeech.EngineFor(model);
+            if(!Cached(engine))needed+=(needed==""?"":" + ")+engine.Amount+" для движка";
+            summary.Text=(ready?"Установлено":needed)+(model.Gigaam?" · русский, CPU":model.Parakeet?" · автоязык":" · Whisper");
         }
         if(!windows)tip.SetToolTip(summary,model.Name+" · "+model.Url);
         else tip.SetToolTip(summary,"Встроенный голосовой пакет Windows");
@@ -256,6 +257,8 @@ partial class Tool
     {
         if(closed || job!=null || Model==null)return;
         var model=Model;
+        var engine=LocalSpeech.EngineFor(model);
+        string engineLabel=model.Gigaam?"Sherpa-ONNX":"whisper.cpp";
         bool check=Available(model) && !fromDisk;
         var cts=job=new CancellationTokenSource();
         UpdateUi();Report(check?"Проверка контрольных сумм…":"Подготовка файлов…");
@@ -266,12 +269,12 @@ partial class Tool
             string runtime=null,source=null;
             if(fromDisk)
             {
-                if(Cached(LocalSpeech.Engine))
+                if(Cached(engine))
                 {
                     // A same-size damaged ZIP must be replaceable offline too.
                     try
                     {
-                        operation=Task.Run(()=>LocalSpeech.Engine.CheckInstalled(folder,cts.Token));
+                        operation=Task.Run(()=>engine.CheckInstalled(folder,cts.Token));
                         await operation;
                         engineValid=true;
                     }
@@ -282,35 +285,41 @@ partial class Tool
                 {
                     if(!engineValid)
                     {
-                        picker.Title="Движок whisper-bin-x64.zip · b5907";picker.Filter="Движок|*.zip";
+                        picker.Title=model.Gigaam ? "Архив Sherpa-ONNX · Windows x64" : "Движок whisper-bin-x64.zip · b5907";
+                        picker.Filter=model.Gigaam ? "Движок|*.tar.bz2" : "Движок|*.zip";
                         if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
                         runtime=picker.FileName;
                     }
                     if(engineValid || !Cached(model))
                     {
-                        picker.FileName="";picker.Title="Модель "+model.Name;picker.Filter="Модель|*.bin";
+                        picker.FileName="";picker.Title="Модель "+model.Name;
+                        picker.Filter=model.Gigaam ? "Модель|*.tar.bz2" : "Модель|*.bin";
                         if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
                         source=picker.FileName;
                     }
                 }
             }
             operation=Task.Run(delegate{
-                if(check)LocalSpeech.Engine.CheckInstalled(folder,cts.Token);
-                else if(!engineValid)LocalSpeech.Engine.Install(folder,runtime,cts.Token,n=>progress.Report("whisper.cpp · "+n+" %"));
+                if(check)engine.CheckInstalled(folder,cts.Token);
+                else if(!engineValid)engine.Install(folder,runtime,cts.Token,n=>progress.Report(engineLabel+" · "+n+" %"));
                 engineValid=true;
                 if(check || fromDisk && source==null)model.CheckInstalled(folder,cts.Token);
                 else model.Install(folder,source,cts.Token,n=>progress.Report(model.Title+" · "+n+" %"));
+                if(model.Gigaam) {
+                    progress.Report("Подготовка модели GigaAM v3…");
+                    GigaamSpeech.Prepare(folder,cts.Token);
+                }
             });
             await operation;
             if(!closed)
             {
-                damaged.Remove(LocalSpeech.Engine.Name);damaged.Remove(model.Name);RefreshCatalog();
+                damaged.Remove(engine.Name);damaged.Remove(model.Name);RefreshCatalog();
                 Report(model.Title+" · файлы проверены. Можно начать запись.");
             }
         }
         catch(Exception e)
         {
-            if(!closed && engineValid && damaged.Remove(LocalSpeech.Engine.Name))RefreshCatalog();
+            if(!closed && engineValid && damaged.Remove(engine.Name))RefreshCatalog();
             if(!closed)Report(cts.IsCancellationRequested?"Загрузка отменена.":VoiceError(e));
         }
         finally
@@ -322,16 +331,19 @@ partial class Tool
     void Remove()
     {
         if(closed || Model==null || job!=null)return;
-        string path=Path.Combine(folder,Model.Name);
-        using(var dialog=new VoiceConfirmation(Model.Title))
+        var model=Model;
+        var pack=LocalSpeech.EngineFor(model);
+        string path=Path.Combine(folder,model.Name);
+        using(var dialog=new VoiceConfirmation(model.Title))
             if(dialog.ShowDialog(this)!=DialogResult.OK || closed || job!=null)return;
         try
         {
             LocalSpeech.RejectLink(folder);
             if(File.Exists(path)){LocalSpeech.RejectLink(path);File.Delete(path);}
-            if(LocalSpeech.Models.All(m=>!File.Exists(Path.Combine(folder,m.Name))))
+            if(model.Gigaam)GigaamSpeech.RemovePrepared(folder);
+            if(LocalSpeech.Models.Where(m=>LocalSpeech.EngineFor(m)==pack).All(m=>!File.Exists(Path.Combine(folder,m.Name))))
             {
-                string engine=Path.Combine(folder,LocalSpeech.Engine.Name);
+                string engine=Path.Combine(folder,pack.Name);
                 if(File.Exists(engine)){LocalSpeech.RejectLink(engine);File.Delete(engine);}
             }
             SetModels(models.SelectedIndex);Describe();Report("Модель удалена из sTools.");

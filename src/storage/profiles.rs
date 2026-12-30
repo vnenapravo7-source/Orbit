@@ -49,7 +49,7 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<(), String> {
             }
             "battery" => tx.execute_batch(
                 "DELETE FROM settings WHERE id IN ('battery.widget','battery.scale',
-                    'battery.widget.x','battery.widget.y')
+                    'battery.widget.x','battery.widget.y','battery.widget.topmost')
                     OR id GLOB 'battery.hide/hid:*' OR id GLOB 'battery.hide/BTH*'
                     OR id GLOB 'battery.icon/hid:*' OR id GLOB 'battery.icon/BTH*';
                  DELETE FROM names WHERE device GLOB 'hid:*' OR device GLOB 'BTH*';",
@@ -113,6 +113,8 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
         "layout" => &[
             ("text-templates.json", "tmp"),
             ("layout-hints.txt", "tmp"),
+            ("layout-auto.txt", "tmp"),
+            ("translation.json", "tmp"),
             ("layout-meetings.json", "tmp"),
             ("Browser/policy.json", "tmp"),
             ("Browser/manifest.json", ""),
@@ -131,6 +133,8 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
         "studio" => &[("studio.json", "tmp")],
         "clicker" => &[("clicker-settings.json", "part")],
         "timer" => &[
+            ("timer-presets.json", ""),
+            ("timer-presets.json.part", ""),
             ("TaskTimer/window.json", ""),
             ("TaskTimer/data.json", ""),
             ("TaskTimer/data.json.tmp", ""),
@@ -224,6 +228,9 @@ fn speech_file(name: &str) -> bool {
             | "parakeet-cli.exe"
             | "whisper.dll"
             | "parakeet.dll"
+            | "onnxruntime.dll"
+            | "onnxruntime_providers_shared.dll"
+            | "sherpa-onnx-c-api.dll"
             | "ggml.dll"
             | "ggml-base.dll"
     ) || name
@@ -508,7 +515,31 @@ fn ancestor(path: &str, known: &str) -> bool {
     known.strip_prefix(path).is_some_and(|s| s.starts_with('/'))
 }
 
+fn gigaam_file(name: &str) -> Action<'_> {
+    let owned = [
+        "model.int8.onnx",
+        "tokens.txt",
+        "onnxruntime.dll",
+        "onnxruntime_providers_shared.dll",
+        "sherpa-onnx-c-api.dll",
+    ]
+    .iter()
+    .any(|base| name == *base || staged(name, base, ""));
+    if owned {
+        File
+    } else {
+        Keep
+    }
+}
+
 fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
+    if id == "gigaam-v3" {
+        return match (dir, name) {
+            ("", "voice-models") | ("voice-models", "gigaam-v3-data") => Folder,
+            ("voice-models/gigaam-v3-data", _) => gigaam_file(name),
+            _ => Keep,
+        };
+    }
     if dir.is_empty() && (name == CURRENT || previous(name, id).is_some()) {
         return Folder;
     }
@@ -553,7 +584,8 @@ fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
         ("cat", _) if path == CAT || ancestor(path, CAT) => Folder,
         ("cat", _) => cat(dir, name),
         ("timer", "TaskTimer") if name == ".webview2" => WebView,
-        ("voice", "voice-models") if guid(name) => Folder,
+        ("voice", "voice-models") if guid(name) || name == "gigaam-v3-data" => Folder,
+        ("voice", "voice-models/gigaam-v3-data") => gigaam_file(name),
         ("voice", _)
             if dir.strip_prefix("voice-models/").is_some_and(guid) && speech_file(name) =>
         {
@@ -920,6 +952,7 @@ impl Sweep<'_> {
 }
 
 pub(super) fn preflight(root: &Path, id: &str) -> Result<(), String> {
+    check_id(id)?;
     sweep(root, id, false)
 }
 
@@ -928,8 +961,12 @@ pub(super) fn remove(root: &Path, id: &str) -> Result<(), String> {
     sweep(root, id, true)
 }
 
+pub(super) fn remove_gigaam_cache(root: &Path) -> Result<(), String> {
+    sweep(root, "gigaam-v3", false)?;
+    sweep(root, "gigaam-v3", true)
+}
+
 fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
-    check_id(id)?;
     if !root.is_absolute()
         || root.parent().is_none()
         || root
@@ -975,6 +1012,10 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
 // Version names, module names and hashes must all match. No earlier folder
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
+    (
+        "v0.5.10",
+        include_str!("../../assets/manifests/v0.5.10.sha256"),
+    ),
     (
         "v0.5.9",
         include_str!("../../assets/manifests/v0.5.9.sha256"),
@@ -1496,7 +1537,7 @@ mod tests {
             previous("v0.5.7", "camera"),
             Some("24a29eec8505dc4e21dc9c31e94e07ecd5ea2a14f181f2bfb43c6268bad4aa53")
         );
-        for patch in 4..=9 {
+        for patch in 4..=10 {
             let version = format!("v0.5.{patch}");
             assert_eq!(choose("camera", "", &version, &version), Folder);
             let hash = previous(&version, "camera").unwrap();
@@ -1522,6 +1563,24 @@ mod tests {
         dir.left("v0.5.7/capture.exe", true);
         dir.left("v0.5.7/camera.12.keys-new.1", true);
         dir.left("v0.5.7a/camera.124.keys", true);
+    }
+
+    #[test]
+    fn gigaam_component_cleans_only_its_extracted_files() {
+        let dir = Scratch::new();
+        let cache = "voice-models/gigaam-v3-data";
+        let weights = format!("{cache}/model.int8.onnx");
+        let engine = format!("{cache}/sherpa-onnx-c-api.dll");
+        let unowned = format!("{cache}/notes.txt");
+        let whisper = "voice-models/ggml-tiny.bin";
+        for file in [&*weights, &*engine, &*unowned, whisper] {
+            dir.put(file);
+        }
+        remove_gigaam_cache(&dir.0).unwrap();
+        dir.left(&weights, false);
+        dir.left(&engine, false);
+        dir.left(&unowned, true);
+        dir.left(whisper, true);
     }
 
     #[test]

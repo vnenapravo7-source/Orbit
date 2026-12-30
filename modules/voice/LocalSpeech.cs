@@ -31,10 +31,12 @@ static class LocalSpeech
         public readonly string Name, Hash, Url;
         public readonly int Size;
         public bool Parakeet {get{return Name.StartsWith("ggml-parakeet-",StringComparison.Ordinal);}}
+        public bool Gigaam {get{return Name==GigaamSpeech.ModelName;}}
         public string Title
         {
             get
             {
+                if(Gigaam)return "GigaAM v3 · E2E CTC INT8";
                 if(Parakeet)return "Parakeet V3 · "+(Name.Contains("q4_0")?"Q4":"Q8");
                 string tag=Path.GetFileNameWithoutExtension(Name).Substring(5).Replace("-q5_1"," · Q5")
                     .Replace("-q5_0"," · Q5").Replace("large-v3-turbo","Turbo V3").Replace("large-v3","Large V3");
@@ -45,11 +47,11 @@ static class LocalSpeech
         {
             get{return Size>=1073741824?(Size/1073741824.0).ToString("F2")+" ГиБ":(Size/1048576.0).ToString("F1")+" МиБ";}
         }
-        public Asset(string name, int size, string hash) {
+        public Asset(string name, int size, string hash, string url=null) {
             Name = name; Size = size; Hash = hash;
-            Url = name.EndsWith(".zip") ? "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip" :
+            Url = url ?? (name.EndsWith(".zip") ? "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip" :
                 (Parakeet ? "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/" :
-                 "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/") + name;
+                 "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/") + name);
         }
         public void Verify(Stream input,System.Threading.CancellationToken stop=default(System.Threading.CancellationToken))
         {
@@ -162,6 +164,7 @@ static class LocalSpeech
         new Asset("ggml-base-q5_1.bin",59707625,"422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"),
         new Asset("ggml-tiny.bin",77691713,"be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"),
         new Asset("ggml-base.bin",147951465,"60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"),
+        GigaamSpeech.Model,
         new Asset("ggml-small-q5_1.bin",190085487,"ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
         new Asset("ggml-parakeet-tdt-0.6b-v3-q4_0.bin",355615679,"aa7fe2f5fb47d863ca23e8b1d490632d63a2599f515268b6d6bd656158dad45e"),
         new Asset("ggml-small.bin",487601967,"1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
@@ -170,6 +173,7 @@ static class LocalSpeech
         new Asset("ggml-parakeet-tdt-0.6b-v3-q8_0.bin",668757119,"4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e"),
         new Asset("ggml-large-v3-q5_0.bin",1081140203,"d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1")
     };
+    internal static Asset EngineFor(Asset model) { return model!=null && model.Gigaam ? GigaamSpeech.Engine : Engine; }
     internal static void RejectLink(string path)
     {
         if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
@@ -260,7 +264,7 @@ static class LocalSpeech
     }
     internal static string Arguments(Asset model,string lang)
     {
-        if(!Models.Contains(model) || !Languages.Contains(lang))throw new InvalidDataException("Выберите модель и язык.");
+        if(!Models.Contains(model) || model.Gigaam || !Languages.Contains(lang))throw new InvalidDataException("Выберите модель и язык.");
         // In b5907, stdin also sets output-file to "-". Without -otxt this
         // exits successfully but prints no transcript to stdout.
         return "-m ..\\"+model.Name+" -f - -np"+(model.Parakeet?"":" -l "+lang+" -nt -otxt -of -");
@@ -269,6 +273,7 @@ static class LocalSpeech
     internal static string Run(string folder, Asset model, string lang, byte[] wav, System.Threading.CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
+        if(model!=null && model.Gigaam) return GigaamSpeech.Run(folder,wav,stop);
         string arguments=Arguments(model,lang);
         RejectLink(folder);
         string work=Path.Combine(folder,Guid.NewGuid().ToString("N"));

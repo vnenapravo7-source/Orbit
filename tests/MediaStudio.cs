@@ -412,6 +412,31 @@ static class MediaStudio
             int[] sorted=split.Timeline(project);
             Check(sorted.Length==75 && sorted[0]==60 && sorted[14]==74 && sorted[15]==90 &&
                 sorted[44]==119 && sorted[45]==0 && sorted[74]==58,"reordered cuts and speed");
+            string unchanged=split.Snapshot();
+            var fragment=split.Fragment(project,51,92);
+            int[] selectedFrames=fragment.Timeline(project);
+            Check(selectedFrames.SequenceEqual(Enumerable.Range(60,15).Concat(new[]{90,91,51,53,55,57,59})),
+                "range respects cuts, order, and speed starting on an odd frame");
+            Check(split.Snapshot()==unchanged,"selection leaves the original edit intact");
+            var shortClip=fragment.Fragment(project,0,52);
+            Check(shortClip.Timeline(project).SequenceEqual(new[]{51}),"one frame and prior trim");
+            try{split.Fragment(project,75,90).Timeline(project);throw new Exception("excluded range exported");}
+            catch(InvalidDataException){checks++;}
+            try{fragment.Fragment(project,92,101);throw new Exception("previous trim bypassed");}
+            catch(InvalidDataException){checks++;}
+            using(var sound=EditedPcm.Open(project,fragment,selectedFrames.Length))
+            {
+                int n=sound.Read(selectedFrames.Length-1,59);
+                Check(BitConverter.ToInt16(sound.Block,n-2)==2000,"selection audio ends at the segment boundary");
+            }
+            string export=Path.Combine(folder,"fragment.avi");
+            project.Export(export,fragment,n=>{},()=>false);
+            using(var file=new BinaryReader(File.OpenRead(export)))
+            {
+                file.BaseStream.Position=48;
+                Check(file.ReadInt32()==selectedFrames.Length,"exported AVI frame count");
+            }
+            Check(split.Snapshot()==unchanged,"fragment export leaves the original edit intact");
             var pieces=new StudioOrder(split,sorted);
             Check(pieces.Parts==3 && pieces.Start(0)==0 && pieces.Start(1)==15 && pieces.Start(2)==45 &&
                 pieces.Jump(0,2)==15 && pieces.Jump(15,2)==45 && pieces.Jump(45,2)==74 &&
@@ -537,6 +562,18 @@ partial class Tool
     }
 }
 
+sealed partial class StudioTimeline
+{
+    internal void DragFrames(int from,int to)
+    {
+        int y=(Start+StripBottom)/2;
+        var left=System.Windows.Forms.MouseButtons.Left;
+        OnMouseDown(new System.Windows.Forms.MouseEventArgs(left,1,At(from),y,0));
+        OnMouseMove(new System.Windows.Forms.MouseEventArgs(left,0,At(to),y,0));
+        OnMouseUp(new System.Windows.Forms.MouseEventArgs(left,1,At(to),y,0));
+    }
+}
+
 sealed partial class StudioEditor
 {
     internal static void CheckUi(string path,Action<bool,string> check)
@@ -557,7 +594,40 @@ sealed partial class StudioEditor
             check(window.timeline.Bottom<=window.resultBar.Top && window.resultBar.Bottom<=window.state.Top &&
                 window.resultBar.Controls.Count==4 && window.resultBar.Controls.Cast<System.Windows.Forms.Control>()
                 .All(button=>window.resultBar.ClientRectangle.Contains(button.Bounds)),"output controls at minimum size");
+            check(window.preview.Height>90 && window.preview.Right<=window.sidebar.Left &&
+                window.timeline.Right<=window.sidebar.Left && window.preview.Bottom<=window.timeline.Top &&
+                window.transport.Controls.Cast<System.Windows.Forms.Control>().All(c=>window.transport.ClientRectangle.Contains(c.Bounds)),
+                "preview and selection controls fit at minimum size");
             window.Bounds=bounds;pump();
+            string clean=window.plan.Snapshot();
+            window.timeline.DragFrames(68,18);pump();
+            check(window.begin==18 && window.end==69 && window.inFrame.Value==19 && window.outFrame.Value==69,
+                "reverse drag with inclusive endpoints");
+            window.timeline.DragFrames(35,35);
+            check(window.position==35 && window.begin==18 && window.end==69,"click seeks without clearing selection");
+            window.timeline.DragFrames(18,23);
+            window.timeline.DragFrames(69,72);
+            check(window.begin==23 && window.end==72,"adjust both handles");
+            window.inFrame.Value=26;window.outFrame.Value=26;
+            check(window.begin==25 && window.end==26 && window.position==25,"one frame via both numeric fields");
+            window.timeline.DragFrames(32,70);
+            check(window.begin==32 && window.end==71 && !window.dirty && clean==window.plan.Snapshot(),
+                "forward drag without edit or save");
+            if(Environment.GetCommandLineArgs().Contains("--show"))
+            {
+                var demo=System.Diagnostics.Stopwatch.StartNew();
+                while(demo.ElapsedMilliseconds<18000){pump();System.Threading.Thread.Sleep(15);}
+            }
+            window.plan.Gain=window.plan.SystemGain=0;window.Sync();
+            window.PlayRange();
+            int[] selected=window.renderPlan.Fragment(window.doc,32,71).Timeline(window.doc);
+            check(window.playing && window.playback.SequenceEqual(selected) && window.position==selected[0],
+                "selection playback uses export frames");
+            window.Advance(selected.Length);
+            check(!window.playing && window.position==selected.Last() && window.fragmentPlan==null,
+                "stop on last selected frame");
+            window.plan=Edition.Restore(clean,window.doc);window.Sync();
+            window.SelectRange(0,window.doc.Duration);window.SeekResult(0);
             for(int i=0;i<6;i++)
             {
                 window.Page(i);pump();

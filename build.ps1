@@ -5,7 +5,7 @@ try {
     $framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs = foreach ($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing',
-            'System.Xml','Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml',
+            'System.Xml','Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml','Accessibility',
             'System.IO.Compression','System.Speech','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
         $path = Join-Path $framework "$name.dll"
         if (!(Test-Path $path)) { $path = Join-Path $framework "WPF\$name.dll" }
@@ -49,8 +49,11 @@ try {
             $sources += @('/define:CLEAN_ARCHIVE','/resource:modules/shared/components.tsv,sTools.Components.tsv')
         }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
+        if ($id -eq 'history') { $sources += @('/define:HISTORY_COMBINED','modules/tasks.cs','modules/tasks/Rules.cs') }
         if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
+        if ($id -eq 'cooling') { $sources += '/define:COOLING' }
+        if ($id -eq 'voice') { $sources += '/define:VOICE' }
         if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
         if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if ($id -eq 'layout') {
@@ -58,11 +61,11 @@ try {
                 $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
             }
         }
-        if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history')) -and (Test-Path "modules/$id")) {
+        if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history','timer')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
-        if ($id -in @('home','voice','tasks','history','cooling','trace','layout')) { $sources += 'modules/camera/MediaUi.cs' }
+        if ($id -in @('home','voice','tasks','history','cooling','trace','layout','timer')) { $sources += 'modules/camera/MediaUi.cs' }
         if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
@@ -80,6 +83,24 @@ try {
                 & "./target/${suite}Tests.exe"
                 if ($LASTEXITCODE) { throw "$suite tests failed" }
             }
+        }
+        if ($Test -and $id -eq 'history') {
+            $testSources = $sources + @('/main:ProcessWorkspaceTests','tests/ProcessWorkspace.cs')
+            Build-ManagedModule exe 'target/ProcessWorkspaceTests.exe' $testSources
+            & './target/ProcessWorkspaceTests.exe'
+            if ($LASTEXITCODE) { throw 'ProcessWorkspace tests failed' }
+        }
+        if ($Test -and $id -eq 'timer') {
+            $testSources = $sources + @('/main:TimerTests','tests/Timer.cs')
+            Build-ManagedModule exe 'target/TimerTests.exe' $testSources
+            & './target/TimerTests.exe'
+            if ($LASTEXITCODE) { throw 'Timer tests failed' }
+        }
+        if ($Test -and $id -eq 'cooling') {
+            $testSources = $sources + @('/main:CoolingTest','/define:COOLING_TEST','tests/CoolingControl.cs')
+            Build-ManagedModule exe 'target/CoolingControlTests.exe' $testSources
+            & './target/CoolingControlTests.exe'
+            if ($LASTEXITCODE) { throw 'CoolingControl tests failed' }
         }
         if ($Test -and $id -in @('home','voice','wall')) {
             $entry = if ($id -eq "voice") { 'VoiceTest' } else { 'Tool' }
@@ -153,7 +174,7 @@ try {
         Build-ManagedModule exe 'target/AssistantTests.exe' $assistantTests
         & ./target/AssistantTests.exe
         if ($LASTEXITCODE) { throw 'Assistant checks failed' }
-        $previewTests = @('/main:PreviewTests','tests/Preview.cs','modules/Common.cs','modules/preview.cs')
+        $previewTests = @('/define:PREVIEW','/main:PreviewTests','tests/Preview.cs','modules/Common.cs','modules/preview.cs')
         $previewTests += $readers
         $previewTests += @(Get-ChildItem 'modules/preview/*.cs' | ForEach-Object { $_.FullName })
         Build-ManagedModule exe 'target/PreviewTests.exe' $previewTests

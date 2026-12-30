@@ -6,21 +6,181 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
-// Read once for the lifetime of the module. A hub style change must not
-// tear down an active capture, call or recording.
+using System.IO.MemoryMappedFiles;
+
 static class MintTheme
 {
-    internal static readonly bool Enabled=Environment.GetEnvironmentVariable("STOOLS_STYLE")=="mint" &&
-        !SystemInformation.HighContrast;
-    static readonly bool Dark=Environment.GetCommandLineArgs().Contains("dark");
-    static Color Tone(int light,int dark)
+    internal sealed class Palette
     {
-        return Color.FromArgb(unchecked((int)0xff000000)|(Dark?dark:light));
+        internal readonly bool Dark, Enabled, Matrix;
+        internal readonly Color Base, Card, Low, Edge, Text, Sub, Accent, Primary, Tint, Hover, OnPrimary, Well;
+        internal Palette(byte value)
+        {
+            Dark=(value&1)!=0;
+            Enabled=(value&2)!=0 && !SystemInformation.HighContrast;
+            Matrix=(value&4)!=0;
+            Base=Tone(0x151619,0xf5f6f8,0x1b1d21,0xe9e6e2);
+            Card=Tone(0x202226,0xffffff,0x292c31,0xffffff);
+            Low=Tone(0x414650,0xd7dbe0,0x0f1013,0xc7c2bd);
+            Edge=Tone(0x353941,0xdfe2e7,0x393b42,0xd1ccc8);
+            Text=Tone(0xf3f4f6,0x202328,0xf5f4f3,0x262528);
+            Sub=Tone(0xb2b7c0,0x575f69,0xbbbcc2,0x625f60);
+            Accent=Tone(0x83dcca,0x006b60,0xff794e,0xbc3710);
+            Primary=Tone(0xe5e8ee,0x222831,0xff794e,0xce4014);
+            Tint=Tone(0x343b43,0xe7edf0,0x382923,0xf5ded3);
+            Hover=Tone(0x2c3037,0xeef0f4,0x32363d,0xf6f3ef);
+            OnPrimary=Tone(0x1b2025,0xffffff,0x321308,0xffffff);
+            Well=Tone(0x282b31,0xfafbfc,0x16181c,0xf7f6f4);
+        }
+        // Same order as Theme in controls.slint.
+        Color Tone(int mintNight,int mintDay,int night,int day)
+        {
+            int rgb=Enabled?(Dark?mintNight:mintDay):(Dark?night:day);
+            return Color.FromArgb(unchecked((int)0xff000000)|rgb);
+        }
+        internal Color Replace(Color color, bool text)
+        {
+            if(text && color==OnPrimary)return Current.OnPrimary;
+            if(color==Base)return Current.Base;
+            if(color==Card)return Current.Card;
+            if(color==Low)return Current.Low;
+            if(color==Edge)return Current.Edge;
+            if(color==Text)return Current.Text;
+            if(color==Sub)return Current.Sub;
+            if(color==Accent)return Current.Accent;
+            if(color==Primary)return Current.Primary;
+            if(color==Tint)return Current.Tint;
+            if(color==Hover)return Current.Hover;
+            if(color==Well)return Current.Well;
+            return color;
+        }
     }
-    internal static readonly Color Base=Tone(0xf5f6f8,0x151619),Card=Tone(0xffffff,0x202226),
-        Text=Tone(0x202328,0xf3f4f6),Sub=Tone(0x60656e,0xb2b7c0),Edge=Tone(0xdfe2e7,0x353941),
-        Well=Tone(0xfafbfc,0x282b31),Hover=Tone(0xeef0f4,0x2c3037),Tint=Tone(0xe1e6eb,0x343b43),
-        Primary=Tone(0x222831,0xe5e8ee),OnPrimary=Tone(0xffffff,0x1b2025),Accent=Tone(0x006b60,0x83dcca);
+
+    internal static byte Value=(byte)(0xa0 | (Environment.GetCommandLineArgs().Contains("dark")?1:0) |
+        (Environment.GetEnvironmentVariable("STOOLS_STYLE")=="mint"?2:0) |
+        (Environment.GetEnvironmentVariable("STOOLS_FONT")=="matrix"?4:0));
+    internal static Palette Current=new Palette(Value);
+    internal static bool Enabled { get { return Current.Enabled; } }
+    internal static bool Dark { get { return Current.Dark; } }
+    internal static bool Matrix { get { return Current.Matrix; } }
+    internal static Color Base { get { return Current.Base; } }
+    internal static Color Card { get { return Current.Card; } }
+    internal static Color Low { get { return Current.Low; } }
+    internal static Color Edge { get { return Current.Edge; } }
+    internal static Color Text { get { return Current.Text; } }
+    internal static Color Sub { get { return Current.Sub; } }
+    internal static Color Accent { get { return Current.Accent; } }
+    internal static Color Primary { get { return Current.Primary; } }
+    internal static Color Tint { get { return Current.Tint; } }
+    internal static Color Hover { get { return Current.Hover; } }
+    internal static Color OnPrimary { get { return Current.OnPrimary; } }
+    internal static Color Well { get { return Current.Well; } }
+    internal static Color Field { get { return Enabled?Card:Well; } }
+
+    internal static bool Set(byte value)
+    {
+        if(value==Value || (value&0xf8)!=0xa0)return false;
+        Current=new Palette(value);
+        Value=value;
+        Environment.SetEnvironmentVariable("STOOLS_FONT",Matrix?"matrix":"roboto");
+        Environment.SetEnvironmentVariable("STOOLS_STYLE",Enabled?"mint":"classic");
+        return true;
+    }
+
+    internal static MemoryMappedViewAccessor Open(bool managed)
+    {
+        const string prefix=@"Local\sTools.theme.";
+        string name=Environment.GetEnvironmentVariable("STOOLS_THEME_MAP");
+        Environment.SetEnvironmentVariable("STOOLS_THEME_MAP",null);
+        Guid session;
+        if(!managed || name==null || !name.StartsWith(prefix,StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name.Substring(prefix.Length),"N",out session))return null;
+        try
+        {
+            using(var map=MemoryMappedFile.OpenExisting(name,MemoryMappedFileRights.Read))
+            {
+                var view=map.CreateViewAccessor(0,0,MemoryMappedFileAccess.Read);
+                Set(view.ReadByte(0));
+                AppTypeface.Bind(view);
+                return view;
+            }
+        }
+        catch(IOException e){Console.Error.WriteLine(e.Message);}
+        catch(UnauthorizedAccessException e){Console.Error.WriteLine(e.Message);}
+        return null;
+    }
+}
+
+static class AppTypeface
+{
+    [DllImport("gdi32.dll")]
+    static extern IntPtr AddFontMemResourceEx(IntPtr bytes,uint size,IntPtr reserved,ref uint count);
+    [DllImport("gdi32.dll")]
+    static extern bool RemoveFontMemResourceEx(IntPtr handle);
+
+    static MemoryMappedViewAccessor view;
+    static readonly System.Drawing.Text.PrivateFontCollection fonts=new System.Drawing.Text.PrivateFontCollection();
+    static readonly GCHandle[] pins=new GCHandle[2];
+    static readonly IntPtr[] resources=new IntPtr[2];
+    static readonly FontFamily[] families=new FontFamily[2];
+    static readonly bool[] attempted=new bool[2];
+
+    internal static void Bind(MemoryMappedViewAccessor access)
+    {
+        view=access;
+        AppDomain.CurrentDomain.ProcessExit+=delegate {
+            fonts.Dispose();
+            for(int i=0;i<resources.Length;i++)
+            {
+                if(resources[i]!=IntPtr.Zero) RemoveFontMemResourceEx(resources[i]);
+                if(pins[i].IsAllocated) pins[i].Free();
+            }
+        };
+    }
+
+    static FontFamily Selected()
+    {
+        int index=MintTheme.Matrix ? 1 : 0;
+        if(view==null || attempted[index]) return families[index];
+        attempted[index]=true;
+        int offset=index==0 ? 1 : 121333;
+        int length=index==0 ? 121332 : 282360;
+        if(view.Capacity<offset+length) return null;
+        string digest=index==0 ?
+            "b008231683f74bb1b1e2e57f9b18aa4e022f7fd8a32371efd2d9ef3ee97ec260" :
+            "4e94874633cef492c977ef0f4571e259110bd15179cecbcce757da49d43404bf";
+        var data=new byte[length];
+        view.ReadArray(offset,data,0,length);
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            if(!BitConverter.ToString(sha.ComputeHash(data)).Replace("-","").Equals(digest,StringComparison.OrdinalIgnoreCase))
+                return null;
+        pins[index]=GCHandle.Alloc(data,GCHandleType.Pinned);
+        var pointer=pins[index].AddrOfPinnedObject();
+        uint count=0;
+        try
+        {
+            resources[index]=AddFontMemResourceEx(pointer,(uint)length,IntPtr.Zero,ref count);
+            var prior=fonts.Families.Select(f=>f.Name).ToArray();
+            fonts.AddMemoryFont(pointer,length);
+            families[index]=fonts.Families.FirstOrDefault(f=>!prior.Contains(f.Name));
+        }
+        catch(ExternalException e) { Trace.TraceWarning("Шрифт sTools: "+e.Message); }
+        catch(ArgumentException e) { Trace.TraceWarning("Шрифт sTools: "+e.Message); }
+        return families[index];
+    }
+
+    internal static Font Create(int pixels)
+    {
+        var family=Selected();
+        return family==null ? new Font("Segoe UI",pixels,FontStyle.Regular,GraphicsUnit.Pixel,1) :
+            new Font(family,pixels,FontStyle.Regular,GraphicsUnit.Pixel,1);
+    }
+
+    internal static void Refresh(Form form)
+    {
+        var orbit=form as Orbit;
+        if(orbit!=null) orbit.RefreshTypeface();
+    }
 }
 
 // Independent Windows 11 utilities. No network or telemetry in the launcher.
@@ -131,10 +291,10 @@ abstract class Orbit : Form
     }
     protected static string Root =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sTools");
-    static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
-    protected static Color Surface = MintTheme.Enabled ? MintTheme.Base : Dark ? Color.FromArgb(27, 29, 33) : Color.FromArgb(233, 230, 226);
-    protected static Color Ink = MintTheme.Enabled ? MintTheme.Text : Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
-    protected static Color Accent = MintTheme.Enabled ? MintTheme.Accent : Dark ? Color.FromArgb(255,114,72) : Color.FromArgb(224,68,22);
+    static bool Dark { get { return MintTheme.Dark; } }
+    protected static Color Surface { get { return MintTheme.Base; } }
+    protected static Color Ink { get { return MintTheme.Text; } }
+    protected static Color Accent { get { return MintTheme.Accent; } }
     static string Id = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
     protected const string IpcPrefix = @"Local\Orbit03-";
     readonly System.ComponentModel.Container timers=new System.ComponentModel.Container();
@@ -183,10 +343,10 @@ abstract class Orbit : Form
         using (var dialog = new Notice(msg)) dialog.ShowDialog(Form.ActiveForm);
     }
     static readonly bool Windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
-    static readonly Color High = Dark ? Color.FromArgb(41,44,49) : Color.White;
-    static readonly Color Low = Dark ? Color.FromArgb(15,16,19) : Color.FromArgb(199,194,189);
-    static readonly Color Muted = MintTheme.Enabled ? MintTheme.Sub : Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
-    static readonly Color Field = MintTheme.Enabled ? MintTheme.Card : Dark ? Color.FromArgb(22,24,28) : Color.FromArgb(247,246,244);
+    static Color High { get { return MintTheme.Card; } }
+    static Color Low { get { return MintTheme.Low; } }
+    static Color Muted { get { return MintTheme.Sub; } }
+    static Color Field { get { return MintTheme.Field; } }
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr param, IntPtr data);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -361,13 +521,16 @@ abstract class Orbit : Form
     {
         int pixels = TextPixels(dpi);
         Font font;
-        if (!faces.TryGetValue(pixels, out font))
+        int key=MintTheme.Matrix ? -pixels : pixels;
+        if (!faces.TryGetValue(key, out font))
         {
-            font = new Font("Segoe UI", pixels, FontStyle.Regular, GraphicsUnit.Pixel, 1);
-            faces.Add(pixels, font);
+            font=AppTypeface.Create(pixels);
+            faces.Add(key,font);
         }
         return font;
     }
+
+    internal void RefreshTypeface() { Font=Face(windowDpi); }
 
     sealed class SoftButton : Button
     {
@@ -529,6 +692,19 @@ abstract class Orbit : Form
     }
 
     protected Control CaptionTools {get;set;}
+    protected int ThemePixels(int logical) { return (logical*windowDpi+48)/96; }
+    protected void ReplaceCaptionTools(Control next)
+    {
+        if(CaptionTools!=null)CaptionTools.Dispose(); // callers move reusable children first
+        CaptionTools=next;
+        if(title==null)return;
+        if(next!=null)
+        {
+            title.Controls.Add(next);
+            title.Controls.SetChildIndex(next,0);
+        }
+        title.Invalidate();
+    }
     void AddTitle()
     {
         title = new CaptionBar { AccessibleName = Text };
@@ -656,6 +832,41 @@ abstract class Orbit : Form
         // Borderless forms may not receive DWM rounding in remote sessions.
         UpdateCorners();
     }
+    protected event Action<bool> AppearanceChanged;
+
+    static void Recolor(Control c, MintTheme.Palette old)
+    {
+        if(c.IsDisposed)return;
+        var back=old.Replace(c.BackColor,false);
+        if(c is TextBoxBase || c is ListControl || c is TreeView || c is ListView || c is NumericUpDown)
+        {
+            if(c.BackColor==(old.Enabled?old.Card:old.Well))back=Field;
+        }
+        var fore=old.Replace(c.ForeColor,true);
+        if(back!=c.BackColor)c.BackColor=back;
+        if(fore!=c.ForeColor)c.ForeColor=fore;
+        foreach(Control child in c.Controls.Cast<Control>().ToArray())Recolor(child,old);
+    }
+
+    internal void ApplyTheme(byte value)
+    {
+        var old=MintTheme.Current;
+        if(!MintTheme.Set(value))return;
+        foreach(var form in Application.OpenForms.Cast<Form>().Concat(new Form[]{this}).Distinct().ToArray())
+        {
+            if(form.IsDisposed || form.InvokeRequired)continue;
+            var orbit=form as Orbit;
+            Recolor(form,old);
+            if(old.Matrix!=MintTheme.Matrix)AppTypeface.Refresh(form);
+            if(orbit!=null)
+            {
+                if(orbit.framed && orbit.IsHandleCreated)orbit.RoundWindow();
+                if(orbit.AppearanceChanged!=null)orbit.AppearanceChanged(old.Enabled!=MintTheme.Enabled);
+            }
+            form.Invalidate(true);
+        }
+    }
+
     void Style(Control parent)
     {
         foreach (Control c in parent.Controls)
@@ -1107,11 +1318,17 @@ abstract class Orbit : Form
     {
         try
         {
+#if COOLING
+            if (args.Length>0 && args[0]=="--fan-lease") return FanWorker.Run(args);
+#endif
             ConfigureDpi();
             // .NET Framework executables without an app.config may default to
             // SSL3/TLS1.0, which GitHub rejects. Defer protocol choice to Windows.
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush=true });
+#if VOICE
+            if (args.Length==1 && args[0]=="--gigaam-asr") return GigaamWorker.Run();
+#endif
 #if CLEAN_ARCHIVE
             if (args.Length == 2 && args[1] == "--remove-content")
             {
@@ -1166,6 +1383,7 @@ abstract class Orbit : Form
                 using (var stop = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
                     IpcPrefix + "stop-" + self))
                 using (var parent = args.Length > 0 ? Process.GetProcessById(pid) : null)
+                using (var theme=MintTheme.Open(parent!=null))
                 using (Orbit app = new Tool())
                 {
 #if CAMERA
@@ -1184,6 +1402,7 @@ abstract class Orbit : Form
                         {
                             try
                             {
+                                if(theme!=null)app.ApplyTheme(theme.ReadByte(0));
                                 char code=app.TakeAction(Environment.TickCount);
                                 if(code!=0)app.CatalogAction(code,pid);
                                 else if(signal.WaitOne(0))app.Open();

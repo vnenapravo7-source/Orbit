@@ -122,7 +122,8 @@ partial class Tool : Orbit
     struct OpenAs { public string path, kind; public int flags; }
     Process decoder;
     int page, pages;
-    bool held;
+    bool held, escapeHeld, querying;
+    int turns;
     int generation;
     int index;
     string[] files = {};
@@ -130,9 +131,11 @@ partial class Tool : Orbit
     IntPtr origin;
     void Dismiss()
     {
-        held = true;
+        if(!Visible)return;
+        // A different application may now own the keyboard. Never steal its focus.
+        bool restore=origin!=IntPtr.Zero && GetForegroundWindow()==Handle;
         Hide();
-        if(origin!=IntPtr.Zero) SetForegroundWindow(origin);
+        if(restore)SetForegroundWindow(origin);
     }
     void ShowMessage(string value)
     {
@@ -222,6 +225,8 @@ partial class Tool : Orbit
         {
             if (!Visible)
             {
+                // Hide may run inside ProcessCmdKey, before the next polling tick.
+                held=true;
                 generation++;
                 Clear();
                 explorer = null;
@@ -233,11 +238,12 @@ partial class Tool : Orbit
     }
     protected override bool ProcessCmdKey(ref Message message, Keys key)
     {
-        if (key == Keys.Escape || ((key & Keys.KeyCode)==EffectiveKey(Keys.Space) && CurrentModifiers()==EffectiveModifiers(Keys.Space)))
+        if (key==Keys.Escape || key==Keys.Space ||
+            ((key & Keys.KeyCode)==EffectiveKey(Keys.Space) && CurrentModifiers()==EffectiveModifiers(Keys.Space)))
         {
             // Ignore auto-repeat from the Space that opened the viewer.
             if (key != Keys.Escape && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
-            Dismiss();
+            if(Visible && !picking && Enabled)Dismiss();
             return true;
         }
         if(key==(Keys.Control|Keys.O)) { Pick(); return true; }
@@ -260,6 +266,7 @@ partial class Tool : Orbit
             if(key==Keys.D0 || key==Keys.NumPad0) { picture.Zoom(0); return true; }
             if(key==Keys.R && !media && picture.Image!=null)
             {
+                turns=(turns+1)%4;
                 picture.Image.RotateFlip(RotateFlipType.Rotate90FlipNone);
                 picture.Zoom(0);
                 Fit(picture.Image.Size);
@@ -313,6 +320,7 @@ partial class Tool : Orbit
         if (picture.IsDisposed) return;
         picture.Zoom(0);
         media=false;
+        turns=0;
         var prev = picture.Image;
         picture.Image = null;
         if (prev != null)
@@ -336,13 +344,30 @@ partial class Tool : Orbit
             "\r\n\r\nCtrl + O    Выбрать файл       Esc    Закрыть");
         Reveal();
     }
+    // Observe edges only. No global hook or registered hotkey: keystrokes in
+    // other apps remain theirs, and a visible preview never queries a selection.
+    bool ShouldOpen(bool trigger,bool space,bool escape,uint modifiers)
+    {
+        bool start=trigger && !held;
+        bool closeSpace=space && !held && modifiers==0;
+        bool closeEscape=escape && !escapeHeld && modifiers==0;
+        held=trigger || space;
+        escapeHeld=escape;
+        if(picking || !Enabled)return false;
+        start=start && modifiers==EffectiveModifiers(Keys.Space);
+        if(Visible)
+        {
+            if(closeEscape || closeSpace || start)Dismiss();
+            return false;
+        }
+        return start && !querying && !ContainsFocus;
+    }
     void Tick()
     {
-        bool down = EffectiveKey(Keys.Space)!=Keys.None && Down(EffectiveKey(Keys.Space));
-        bool start = down && !held;
-        held = down;
-        if (!start || picking || ContainsFocus || CurrentModifiers()!=EffectiveModifiers(Keys.Space))
-            return;
+        var key=EffectiveKey(Keys.Space);
+        bool space=Down(Keys.Space);
+        bool trigger=key==Keys.Space?space:key!=Keys.None && Down(key);
+        if(!ShouldOpen(trigger,space,Visible && Down(Keys.Escape),CurrentModifiers()))return;
         IntPtr h = GetForegroundWindow();
         if (!ExplorerView.Supported(ClassOf(h)))
             return;
@@ -350,6 +375,7 @@ partial class Tool : Orbit
         if (!GetGUIThreadInfo(0, ref info) || info.caret != IntPtr.Zero ||
             !new[] { "DirectUIHWND", "SysListView32" }.Contains(ClassOf(info.focus)))
             return;
+        querying=true;
         try { PreviewExplorer(h); }
         catch (FileNotFoundException)
         {
@@ -358,6 +384,7 @@ partial class Tool : Orbit
             ShowMessage("Компонент UI Automation недоступен. Выберите файл по Ctrl + O.");
             Reveal();
         }
+        finally { querying=false; }
     }
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     void PreviewExplorer(IntPtr h)
@@ -376,7 +403,7 @@ partial class Tool : Orbit
             if (String.IsNullOrEmpty(path) || GetForegroundWindow() != h || !Local(path) ||
                 (!File.Exists(path) && !Directory.Exists(path)))
                 return;
-            if (Visible && files.Length > 0 && files[index] == path) { Hide(); return; }
+            if(Visible)return;
             explorer = document;
             origin = h;
             files = new[] { path };
@@ -433,6 +460,7 @@ partial class Tool : Orbit
         ShowMessage("Открываю…");
         if (!Visible) Fit(new Size(320,120));
         Reveal();
+        if(version!=generation || !Visible)return;
         page = number;
         pages = 0;
         Process child = null;
@@ -494,6 +522,7 @@ partial class Tool : Orbit
                         continue;
                     }
                     var frame = (Bitmap)data;
+                    if(turns!=0)frame.RotateFlip((RotateFlipType)turns);
                     var old = picture.Image;
                     picture.Image = frame;
                     if (old == null || old.Size!=frame.Size) Fit(frame.Size);
@@ -604,6 +633,7 @@ partial class Tool : Orbit
                     if (!Local(path)) throw new IOException("Требуется локальный файл.");
                     string ext = Path.GetExtension(path).ToLowerInvariant();
                     if (Directory.Exists(path)) Message(output,DirectorySummary(path));
+                    else if (ext == ".gif") Gif(output,path);
                     else if (ext == ".pdf") Pdf(output, path, int.Parse(args[3]));
                     else if (IsMedia(ext))
                         Play(output, path, ext);
@@ -670,6 +700,106 @@ partial class Tool : Orbit
             }
         }
     }
+    // Validate the frame budget on the same stream before GDI+ can allocate
+    // a canvas per frame. Skip compressed data, never decompress it here.
+    static void GifPalette(BinaryReader input,int packed)
+    {
+        if((packed&128)!=0)input.BaseStream.Seek(6L<<(packed&7),SeekOrigin.Current);
+    }
+    static int[] GifTiming(BinaryReader input,out int plays)
+    {
+        plays=1;
+        string header=Encoding.ASCII.GetString(input.ReadBytes(6));
+        if(header!="GIF89a" && header!="GIF87a")throw new InvalidDataException("Неверный формат GIF.");
+        int w=input.ReadUInt16(),h=input.ReadUInt16();
+        long pixels=(long)w*h;
+        if(pixels==0 || pixels>32000000)throw new InvalidDataException("Слишком большое разрешение GIF.");
+        byte fields=input.ReadByte();
+        input.ReadUInt16();
+        GifPalette(input,fields);
+        var delays=new System.Collections.Generic.List<int>();
+        int delay=100;
+        for(;;)
+        {
+            int block=input.ReadByte();
+            if(block==0x3b)break;
+            if(block==0x2c)
+            {
+                int x=input.ReadUInt16(),y=input.ReadUInt16(),width=input.ReadUInt16(),height=input.ReadUInt16();
+                if(width==0 || height==0 || x+width>w || y+height>h)
+                    throw new InvalidDataException("Некорректная область кадра GIF.");
+                if(delays.Count>=1000 || pixels*(delays.Count+1)>48000000)
+                    throw new InvalidDataException("Слишком большая анимация GIF.");
+                delays.Add(delay);
+                delay=100;
+                GifPalette(input,input.ReadByte());
+                input.ReadByte(); // LZW code size
+            }
+            else if(block==0x21)
+            {
+                int kind=input.ReadByte();
+                if(kind==0xf9)
+                {
+                    if(input.ReadByte()!=4)throw new InvalidDataException();
+                    input.ReadByte();
+                    int ticks=input.ReadUInt16();
+                    delay=ticks==0?100:Math.Max(40,10*ticks);
+                    input.ReadByte();
+                }
+                else if(kind==0xff)
+                {
+                    int size=input.ReadByte();
+                    if(size==0)throw new InvalidDataException();
+                    string app=Encoding.ASCII.GetString(input.ReadBytes(size));
+                    if(app=="NETSCAPE2.0" || app=="ANIMEXTS1.0")
+                    {
+                        if(input.ReadByte()!=3 || input.ReadByte()!=1)throw new InvalidDataException();
+                        int repeats=input.ReadUInt16();
+                        plays=repeats==0?0:1+repeats;
+                    }
+                }
+            }
+            else throw new InvalidDataException("Некорректные данные GIF.");
+            int length;
+            while((length=input.ReadByte())!=0)input.BaseStream.Seek(length,SeekOrigin.Current);
+        }
+        if(delays.Count==0)throw new InvalidDataException("В GIF нет кадров.");
+        return delays.ToArray();
+    }
+    static void Gif(BinaryWriter output,string path)
+    {
+        using(var file=File.OpenRead(path))
+        using(var input=new BinaryReader(file))
+        {
+            if(file.Length>48*1024*1024)throw new IOException("Изображение больше 48 МБ");
+            int plays;
+            int[] delays=GifTiming(input,out plays);
+            file.Position=0;
+            using(var image=Image.FromStream(file,false,false))
+            {
+                if(delays.Length==1){Send(output,new Bitmap(image),0);return;}
+                var dimension=new FrameDimension(image.FrameDimensionsList[0]);
+                if(image.GetFrameCount(dimension)!=delays.Length)
+                    throw new InvalidDataException("Не удалось прочитать все кадры GIF.");
+                double scale=Math.Min(1,960d/Math.Max(image.Width,image.Height));
+                var size=new Size(Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale)));
+                // Blocking writes provide backpressure. Only the decoder waits,
+                // and it exits on viewer shutdown even during long frame delays.
+                for(int pass=0;plays==0 || pass<plays;pass++)
+                for(int i=0;i<delays.Length;i++)
+                {
+                    var clock=Stopwatch.StartNew();
+                    image.SelectActiveFrame(dimension,i);
+                    Send(output,new Bitmap(image,size),0);
+                    output.Flush();
+                    if(plays>0 && pass==plays-1 && i==delays.Length-1)return;
+                    int remaining=delays[i]-(int)clock.ElapsedMilliseconds;
+                    if(remaining>0)System.Threading.Thread.Sleep(remaining);
+                }
+            }
+        }
+    }
+
     static bool IsMedia(string ext)
     {
         return new[] { ".mp3", ".wav", ".mp4", ".m4a", ".mov" }.Contains(ext);
@@ -821,7 +951,6 @@ partial class Tool : Orbit
             return DecodeWebP(File.ReadAllBytes(p));
         case ".jpg":
         case ".jpeg":
-        case ".gif":
         case ".png":
         case ".bmp":
         case ".tif":

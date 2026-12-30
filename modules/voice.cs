@@ -363,8 +363,9 @@ static class VoiceTest
         }
         finally{Directory.Delete(folder,true);}
     }
-    static void Main()
+    static void Main(string[] args)
     {
+        if(args.Length==1 && args[0]=="--gigaam-asr")Environment.Exit(GigaamWorker.Run());
         CheckAssets();
         foreach(int rate in new[]{8000,11025,16000,22050,32000,44100,48000,96000})
         {
@@ -406,11 +407,37 @@ static class VoiceTest
         if(LocalSpeech.Models.Select(m=>m.Name).Distinct().Count()!=LocalSpeech.Models.Length ||
            LocalSpeech.Models.Length<10 || !LocalSpeech.Models.Any(m=>m.Parakeet))
             throw new Exception("Missing catalog");
-        foreach(var m in LocalSpeech.Models)
+        foreach(var m in LocalSpeech.Models.Where(m=>!m.Gigaam))
         {
             string cmd=LocalSpeech.Arguments(m,"ru");
             if(cmd.Contains("-otxt -of -")==m.Parakeet || !cmd.Contains("-f -") || m.Hash.Length!=64 ||
                !m.Hash.All(Uri.IsHexDigit) || m.Name!=Path.GetFileName(m.Name))throw new Exception("CLI arguments");
+        }
+        var giga=LocalSpeech.Models.Single(m=>m.Gigaam);
+        if(LocalSpeech.EngineFor(giga)!=GigaamSpeech.Engine || LocalSpeech.EngineFor(LocalSpeech.Models[0])!=LocalSpeech.Engine)
+            throw new Exception("Incorrect GigaAM runtime");
+        using(var audio=new MemoryStream(wav)) {
+            var samples=GigaamWorker.ReadWave(audio);
+            if(samples.Length!=16000 || samples.Any(x=>x!=0))throw new Exception("GigaAM PCM bridge");
+        }
+        byte[] wrong=(byte[])wav.Clone();wrong[22]=2;
+        try{GigaamWorker.ReadWave(new MemoryStream(wrong));throw new Exception("GigaAM accepted stereo");}
+        catch(InvalidDataException){}
+        var longAudio=new float[16000*40];
+        for(int i=0;i<longAudio.Length;i++)longAudio[i]=0.1f;
+        Array.Clear(longAudio,16000*22-1600,3200);
+        if(GigaamWorker.Boundary(longAudio,0)!=16000*22 ||
+           GigaamWorker.Boundary(longAudio,16000*22)!=longAudio.Length)
+            throw new Exception("GigaAM must split long input at a quiet boundary");
+        string gigaam=Environment.GetEnvironmentVariable("VOICE_TEST_GIGAAM");
+        string phrase=Environment.GetEnvironmentVariable("VOICE_TEST_GIGAAM_WAV");
+        if(!String.IsNullOrEmpty(gigaam) && !String.IsNullOrEmpty(phrase)) {
+            byte[] russian=File.ReadAllBytes(phrase);
+            string output=LocalSpeech.Run(gigaam,giga,"ru",russian,System.Threading.CancellationToken.None);
+            if(output.IndexOf("сладкой",StringComparison.OrdinalIgnoreCase)<0 ||
+               output.IndexOf("лукоморья",StringComparison.OrdinalIgnoreCase)<0)
+                throw new Exception("GigaAM missed Russian fixture");
+            Console.WriteLine("GigaAM v3 · Russian speech passed");
         }
         try{LocalSpeech.Arguments(LocalSpeech.Models[0],"auto -of bad");throw new Exception("Incorrect language");}
         catch(InvalidDataException){}
@@ -436,7 +463,7 @@ static class VoiceTest
             byte[] pcm=File.ReadAllBytes(Path.Combine(folder,"test.pcm"));
             var samples=VoiceRecorder.Prepare(pcm,pcm.Length,true);
             int n=0;
-            foreach(var m in LocalSpeech.Models.Where(m=>File.Exists(Path.Combine(folder,m.Name))))
+            foreach(var m in LocalSpeech.Models.Where(m=>!m.Gigaam && File.Exists(Path.Combine(folder,m.Name))))
             {
                 string result=LocalSpeech.Run(folder,m,"en",samples,System.Threading.CancellationToken.None);
                 if(result.IndexOf("hello world",StringComparison.OrdinalIgnoreCase)<0 ||

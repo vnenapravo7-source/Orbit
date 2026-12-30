@@ -106,6 +106,41 @@ static class PortraitTests
         Check(Math.Abs(hold.Width-crop.Width)<.01,"brief missed detection");
         for(int i=108;i<321;i++)crop=track.Step(RectangleF.Empty,i*16);
         Check(crop==PortraitFocus.Full,"return when subject leaves");
+        FramingZone();
+    }
+    static void FramingZone()
+    {
+        var face=new RectangleF(.43f,.32f,.14f,.22f);
+        var track=new PortraitFocus();
+        RectangleF crop=RectangleF.Empty;
+        int now=0;
+        for(int i=0;i<200;i++)crop=track.Step(face,now+=17,70,43,20);
+        var still=crop;
+        var shifted=face;
+        shifted.Offset(.037f,.014f);
+        for(int i=0;i<80;i++)crop=track.Step(i%2==0?face:shifted,now+=17,70,43,20);
+        Near(crop.X,still.X,"inside zone horizontal hold");
+        Near(crop.Y,still.Y,"inside zone vertical hold");
+        for(int i=0;i<80;i++)crop=track.Step(shifted,now+=17,70,43,0);
+        Check(crop.X>still.X+.03 && crop.Y>still.Y+.01,"zero zone follows small moves");
+        shifted.Offset(.12f,.09f);
+        for(int i=0;i<100;i++)crop=track.Step(shifted,now+=17,70,43,20);
+        var projected=PortraitFocus.Project(shifted,crop);
+        Check(PortraitFocus.Guide(20,43).Contains(projected.X+projected.Width/2,
+            projected.Y+projected.Height/2),"return to inner zone after larger move");
+        for(int i=0;i<170;i++)crop=track.Step(face,now+=17,70,65,20);
+        Check(crop.Width<still.Width-.12 && crop.Right<=1 && crop.Bottom<=1,"close framing");
+        var tight=PortraitFocus.Guide(40,65);
+        Check(tight.Top>.325 && tight.Width>.39,"limit vertical room to keep head in frame");
+        for(int i=0;i<170;i++)crop=track.Step(face,now+=17,70,25,20);
+        Check(crop.Width>.98,"wide framing");
+        for(int i=0;i<100;i++)
+        {
+            var corner=new RectangleF(i%2==0?.01f:.85f,i%3==0?.01f:.77f,.14f,.22f);
+            crop=track.Step(corner,now+=33,100,999,-30);
+            Check(crop.X>=0 && crop.Y>=0 && crop.Right<=1.00001 && crop.Bottom<=1.00001,
+                "clamp invalid settings and corners");
+        }
     }
     static void Masks()
     {
@@ -192,6 +227,20 @@ static class PortraitTests
     }
     static void Lifecycle()
     {
+        var detail=new PortraitEngine.VideoDetail();
+        const float cpuRatio=272f/512;
+        Check(detail.Ratio(true,true)==1 && detail.Ratio(true,false)==cpuRatio,"quality RVM on GPU and CPU");
+        Check(detail.Ratio(false,true)==.5f && detail.Ratio(false,false)==.5f,"frame budget keeps RVM compact");
+        for(int i=0;i<4;i++){detail.Completed(1,80);detail.Completed(1,10);}
+        Check(detail.Ratio(true,true)==1,"one slow frame does not change recurrent state");
+        for(int i=0;i<5;i++)detail.Completed(1,50);
+        Check(detail.Ratio(true,true)==cpuRatio,"reduce persistently late GPU matte");
+        for(int i=0;i<32;i++)detail.Completed(cpuRatio,12);
+        Check(detail.Ratio(true,true)==cpuRatio,"do not oscillate after reducing");
+        for(int i=0;i<5;i++)detail.Completed(cpuRatio,61);
+        Check(detail.Ratio(true,true)==.5f,"keep up on slower devices");
+        detail.Reset();
+        Check(detail.Ratio(true,true)==1,"new stream starts with requested quality");
         foreach(bool video in new[]{false,true})
         {
             var cadence=new PortraitEngine.MatteCadence();

@@ -16,10 +16,52 @@ sealed class CameraPreview : MediaView
     Point last;
     GestureInfo pose;
     readonly Timer fade=new Timer{Interval=1650};
+    readonly Timer guideTimer=new Timer{Interval=2100};
+    int guideZone,guideFace;
     internal CameraPreview()
     {
         fade.Tick+=delegate{Feedback(null);};
+        guideTimer.Tick+=delegate{ClearFraming();};
         TabStop=true;
+    }
+    internal void Framing(int zone,int face)
+    {
+        guideZone=zone;guideFace=face;
+        guideTimer.Stop();guideTimer.Start();
+        Invalidate();
+    }
+    internal void ClearFraming()
+    {
+        if(!guideTimer.Enabled)return;
+        guideTimer.Stop();Invalidate();
+    }
+    // UI overlay only. The bitmap handed to the encoder, screenshots
+    // and virtual camera never contains the guide.
+    void DrawGuide(Graphics g,Rectangle bounds)
+    {
+        var target=PortraitFocus.Guide(guideZone,guideFace);
+        float cx=bounds.Left+bounds.Width*(.5f+(.5f-centerX)*magnification);
+        float cy=bounds.Top+bounds.Height*(.5f+(PortraitFocus.FaceY-centerY)*magnification);
+        float w=target.Width*bounds.Width*magnification,h=target.Height*bounds.Height*magnification;
+        float unit=Math.Max(1f,Font.Height/18f);
+        var state=g.Save();
+        g.SetClip(bounds,CombineMode.Intersect);
+        if(before!=null)g.SetClip(new RectangleF(bounds.X+bounds.Width*split,bounds.Top,
+            bounds.Width*(1-split),bounds.Height),CombineMode.Intersect);
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        if(w>=3 && h>=3)
+        {
+            using(var fill=new SolidBrush(Color.FromArgb(38,MediaStyle.Accent)))
+                g.FillRectangle(fill,cx-w/2,cy-h/2,w,h);
+        }
+        for(int pass=0;pass<2;pass++)
+        using(var line=new Pen(pass==0?Color.FromArgb(145,0,0,0):Color.White,(pass==0?3.5f:1.5f)*unit))
+        {
+            if(w>=3 && h>=3)g.DrawRectangle(line,cx-w/2,cy-h/2,w,h);
+            g.DrawLine(line,cx-unit*5,cy,cx+unit*5,cy);
+            g.DrawLine(line,cx,cy-unit*5,cx,cy+unit*5);
+        }
+        g.Restore(state);
     }
     internal float Split{get{return split;}}
     internal int ZoomLevel { get{return magnification;} }
@@ -40,7 +82,7 @@ sealed class CameraPreview : MediaView
         if(before!=null)before.Dispose();
         before=reference;
         Present(image);
-        if(image==null){dragging=panning=Capture=false;}
+        if(image==null){dragging=panning=Capture=false;ClearFraming();}
     }
     internal void ClearReference()
     {
@@ -201,6 +243,7 @@ sealed class CameraPreview : MediaView
                 if(x-zone.Left>72)DrawBadge(g,"До",zone.Left+8,zone.Top+8,54);
                 if(zone.Right-x>98)DrawBadge(g,"После",zone.Right-90,zone.Top+8,82);
             }
+            if(guideTimer.Enabled)DrawGuide(g,zone);
             g.Restore(state);
         }
         if(pose==null || String.IsNullOrEmpty(pose.Text) || Height<76 || Width<190)return;
@@ -232,7 +275,7 @@ sealed class CameraPreview : MediaView
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing){raster.Dispose();fade.Dispose();ClearReference();}
+        if(disposing){raster.Dispose();fade.Dispose();guideTimer.Dispose();ClearReference();}
         base.Dispose(disposing);
     }
 }

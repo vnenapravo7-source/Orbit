@@ -32,11 +32,13 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         });
         return LRESULT(0);
     }
-    if msg == WM_HOTKEY && (1..=4).contains(&wp.0) {
+    if msg == WM_HOTKEY && (1..=crate::shortcuts::AUDIO_COUNT).contains(&wp.0) {
         ROOT.with(|r| {
             if let Some(ui) = r.borrow().as_ref().and_then(|v| v.upgrade()) {
                 if wp.0 == 1 {
                     ui.invoke_action("guard".into(), "".into(), 0);
+                } else if wp.0 == crate::shortcuts::AUDIO_COUNT {
+                    ui.invoke_action("route-cycle-all".into(), "".into(), 0);
                 } else {
                     ui.invoke_action("route-cycle".into(), "".into(), wp.0 as i32 - 2);
                 }

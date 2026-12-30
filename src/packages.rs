@@ -216,16 +216,137 @@ pub fn command(id: &str) -> Result<Command, String> {
 pub fn accepts_actions(id: &str) -> bool {
     matches!(id, "capture" | "studio" | "clicker" | "voice")
 }
+// The first byte carries live theme flags. The rest holds the immutable
+// fonts already bundled in the main EXE, shared with managed modules.
+const MODULE_FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
+    include_bytes!("../assets/fonts/MatrixSansPrint-Regular.ttf"),
+];
+struct ThemeMap {
+    name: String,
+    _handle: std::os::windows::io::OwnedHandle,
+    view: windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+}
+
+impl ThemeMap {
+    fn new() -> windows::core::Result<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::{
+            core::HSTRING,
+            Win32::{
+                Foundation::INVALID_HANDLE_VALUE,
+                System::{
+                    Com::CoCreateGuid,
+                    Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_WRITE, PAGE_READWRITE},
+                },
+            },
+        };
+        let name = format!(
+            r"Local\sTools.theme.{:032x}",
+            unsafe { CoCreateGuid()? }.to_u128()
+        );
+        let size = 1 + MODULE_FONTS.iter().map(|font| font.len()).sum::<usize>();
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                size as u32,
+                &HSTRING::from(name.as_str()),
+            )?
+        };
+        let owner = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, size) };
+        if view.Value.is_null() {
+            return Err(windows::core::Error::from_win32());
+        }
+        let mut offset = 1;
+        for font in MODULE_FONTS {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    font.as_ptr(),
+                    view.Value.cast::<u8>().add(offset),
+                    font.len(),
+                );
+            }
+            offset += font.len();
+        }
+        Ok(Self {
+            name,
+            _handle: owner,
+            view,
+        })
+    }
+}
+impl Drop for ThemeMap {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Memory::UnmapViewOfFile(self.view);
+        }
+    }
+}
+
+pub struct LiveTheme {
+    map: Option<ThemeMap>,
+    value: std::cell::Cell<u8>,
+}
+impl LiveTheme {
+    pub fn new() -> Self {
+        let map = ThemeMap::new()
+            .map_err(|e| eprintln!("Синхронизация оформления: {e}"))
+            .ok();
+        Self {
+            map,
+            value: std::cell::Cell::new(0),
+        }
+    }
+    pub fn publish(&self, dark: bool, mint: bool, matrix: bool) {
+        let value = 0xa0 | dark as u8 | ((mint as u8) << 1) | ((matrix as u8) << 2);
+        self.value.set(value);
+        if let Some(map) = &self.map {
+            unsafe {
+                map.view.Value.cast::<u8>().write_volatile(value);
+            }
+        }
+    }
+}
+
+#[test]
+fn live_theme_flags() {
+    let theme = LiveTheme::new();
+    for bits in 0..8 {
+        theme.publish(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        let view = theme.map.as_ref().unwrap().view;
+        assert_eq!(
+            unsafe { view.Value.cast::<u8>().read_volatile() },
+            0xa0 | bits
+        );
+    }
+}
+
 pub fn start(
     id: &str,
-    dark: bool,
-    mint: bool,
+    theme: &LiveTheme,
     limit: i32,
     audio: bool,
     keys: &str,
     replace_shell: bool,
 ) -> Result<Child, String> {
     let mut cmd = command(id)?;
+    let bits = theme.value.get();
+    let dark = bits & 1 != 0;
+    let mint = bits & 2 != 0;
+    cmd.env_remove("STOOLS_THEME_MAP");
+    if id != "audio" {
+        if let Some(map) = &theme.map {
+            cmd.env("STOOLS_THEME_MAP", &map.name);
+        }
+        cmd.env(
+            "STOOLS_FONT",
+            if bits & 4 != 0 { "matrix" } else { "roboto" },
+        );
+    }
     cmd.env("STOOLS_KEYS", keys);
     cmd.env("STOOLS_STYLE", if mint { "mint" } else { "classic" });
     cmd.env_remove("STOOLS_QUICK")

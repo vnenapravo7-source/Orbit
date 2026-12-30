@@ -8,6 +8,7 @@ mod meters;
 mod navigation;
 mod quick;
 mod quick_camera;
+mod route_notice;
 mod routing;
 mod shade;
 mod shortcuts;
@@ -54,6 +55,7 @@ struct Removal {
     task: std::thread::JoinHandle<Status>,
 }
 struct State {
+    theme: packages::LiveTheme,
     quick: quick::Snapshot,
     panel: dashboard::Panel,
     removal: Option<Removal>,
@@ -112,6 +114,11 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
     let battery = ui.get_page() == "battery";
     if battery {
         ui.set_widget_enabled(charge::enabled(db));
+        ui.set_widget_pinned(charge::pinned(db));
+        let editing = ui.get_battery_edit();
+        if !editing.is_empty() && !items.iter().any(|d| d.0 == editing.as_str()) {
+            ui.set_battery_edit("".into());
+        }
     }
     ui.set_has_sessions(items.iter().any(|d| d.0.starts_with("app:")));
     let plan = if items.iter().any(|d| d.0.starts_with("app:")) {
@@ -273,8 +280,7 @@ impl State {
         } else {
             let mut c = packages::start(
                 id,
-                ui.get_dark(),
-                ui.get_mint(),
+                &self.theme,
                 0,
                 self.active("audio"),
                 &shortcuts::env(&self.db, id),
@@ -297,7 +303,7 @@ impl State {
         ui.set_guarded(false);
         self.manual.clear();
         if on {
-            let c = packages::start("audio", false, false, ui.get_ceiling(), false, "", false)?;
+            let c = packages::start("audio", &self.theme, ui.get_ceiling(), false, "", false)?;
             self.workers.insert("audio".into(), c);
             ui.set_guarded(true);
         }
@@ -354,12 +360,15 @@ impl State {
         {
             return Err("Выключите модуль и дождитесь завершения операции.".into());
         }
-        if whole && id == "tasks" && packages::root().join("tasks-blocks.json").exists() {
+        if whole
+            && matches!(id, "tasks" | "history")
+            && packages::root().join("tasks-blocks.json").exists()
+        {
             return Err(
-                "Включите «Процессы» и снимите оставшиеся ограничения перед удалением.".into(),
+                "Откройте «Процессы и история» и снимите ограничения перед удалением.".into(),
             );
         }
-        let keep_argus = shared && !component && (installed(other) || busy(other));
+        let keep_argus = id == "tasks" && shared && !component && (installed(other) || busy(other));
         let id = id.to_owned();
         let selection = component.then(|| key.to_owned());
         // Keep a disabled row until the cleanup transaction commits. A
@@ -370,7 +379,12 @@ impl State {
         let target = id.clone();
         let task = std::thread::Builder::new()
             .name("remove-module".into())
-            .spawn(move || storage::remove(&target, selection.as_deref(), keep_argus))
+            .spawn(move || {
+                if target == "history" && selection.is_none() {
+                    storage::remove("tasks", None, true)?;
+                }
+                storage::remove(&target, selection.as_deref(), keep_argus)
+            })
             .map_err(err)?;
         self.removal = Some(Removal {
             id: id.clone(),
@@ -412,12 +426,14 @@ impl State {
         let ids: Vec<_> = CATALOG
             .iter()
             .filter(|m| {
-                (key == "all"
-                    || key == m.0
-                    || previous.as_ref().is_some_and(|p| {
-                        p.join(format!("{}.exe", m.0)).is_file()
-                            && (!storage::bundled_program(m.0) || storage::ready(m.0))
-                    }))
+                m.0 != "tasks"
+                    && (key == "all"
+                        || key == m.0
+                        || previous.as_ref().is_some_and(|p| {
+                            (p.join(format!("{}.exe", m.0)).is_file()
+                                || (m.0 == "history" && p.join("tasks.exe").is_file()))
+                                && (!storage::bundled_program(m.0) || storage::ready(m.0))
+                        }))
                     && packages::expected(m.0).is_some()
                     && (!installed(m.0) || !self.active(m.0))
             })
@@ -484,6 +500,7 @@ impl State {
         Ok(())
     }
     fn go(&mut self, ui: &Hub, id: &str) -> Status {
+        let id = if id == "tasks" { "history" } else { id };
         let m = CATALOG.iter().find(|m| m.0 == id);
         if let Some(m) = m {
             if !self.active(id) {
@@ -598,8 +615,15 @@ impl State {
             "quick-set" | "quick-mute" | "quick-screen" | "quick-widget" => {
                 self.quick_command(ui, action, key, value)?
             }
-            "appearance" => {
-                self.save("mint", i32::from(value == 1))?;
+            "appearance" | "typeface" => {
+                self.save(
+                    if action == "typeface" {
+                        "matrix"
+                    } else {
+                        "mint"
+                    },
+                    i32::from(value == 1),
+                )?;
                 self.appearance(ui);
                 ui.set_status("".into());
             }
@@ -775,15 +799,8 @@ impl State {
                 packages::signal(pid, "folder")?;
             }
             "theme" => {
-                ui.set_dark(!ui.get_dark());
-                self.save("dark", ui.get_dark() as i32)?;
-                self.fly.set_night(ui.get_dark());
-                if let Some(c) = &self.charge {
-                    c.update(
-                        &self.db,
-                        self.cache.get("battery").map_or(&[], Vec::as_slice),
-                    );
-                }
+                self.save("dark", i32::from(!ui.get_dark()))?;
+                self.appearance(ui);
             }
             "install" => self.install(ui, key, HashSet::new()),
             "toggle" => {
@@ -950,7 +967,7 @@ impl State {
                     ui.set_widget_enabled(on);
                     ui.set_status(
                         if on && !ui.get_devices().iter().any(|v| v.included) {
-                            "Выберите устройства для виджета в меню значков"
+                            "Включите показ нужных устройств кнопкой в каждой строке"
                         } else if on {
                             "Виджет включён · перетащите его в удобное место"
                         } else {
@@ -960,14 +977,55 @@ impl State {
                     );
                 }
             }
-            "rename-battery" => {
-                if let Some(c) = &self.charge {
-                    let item = self
-                        .cache
-                        .get("battery")
-                        .and_then(|v| v.iter().find(|d| d.0 == key))
-                        .ok_or("Устройство отключено")?;
-                    c.rename(&self.db, item, value == 1)?;
+            "battery-name" | "battery-name-save" | "battery-visible" | "battery-icon"
+            | "widget-pinned" => {
+                let items = self.cache.get("battery").map_or(&[][..], Vec::as_slice);
+                if action == "widget-pinned" {
+                    self.save(charge::PINNED, i32::from(!charge::pinned(&self.db)))?;
+                } else {
+                    if !items.iter().any(|d| d.0 == key) {
+                        return Err("Устройство отключено".into());
+                    }
+                    match action {
+                        "battery-name" => {
+                            ui.set_battery_draft(
+                                charge::alias(&self.db.0, key)
+                                    .map_err(err)?
+                                    .unwrap_or_default()
+                                    .into(),
+                            );
+                            ui.set_battery_edit(key.into());
+                            return Ok(());
+                        }
+                        "battery-name-save" => {
+                            if ui.get_battery_edit().as_str() != key {
+                                return Ok(());
+                            }
+                            charge::update_profile(
+                                &self.db.0,
+                                key,
+                                Some(ui.get_battery_draft().as_str()),
+                                None,
+                                None,
+                            )?;
+                            ui.set_battery_edit("".into());
+                        }
+                        "battery-visible" => charge::update_profile(
+                            &self.db.0,
+                            key,
+                            None,
+                            Some(!charge::included(&self.db.0, key)),
+                            None,
+                        )?,
+                        _ => charge::update_profile(&self.db.0, key, None, None, Some(value))?,
+                    }
+                }
+                if let Some(widget) = &self.charge {
+                    widget.update(&self.db, items);
+                }
+                self.refresh_quick(ui);
+                if ui.get_page() == "battery" {
+                    rows(ui, items, &self.db, &self.manual);
                 }
             }
             "driver-install"
@@ -983,8 +1041,10 @@ impl State {
                     let _ = tx.send(Event::Driver(generation, result));
                 });
             }
-            "route-tab" | "route-app" | "route-cycle" | "route-move" | "route-forget"
-            | "route-virtual" => self.routing_action(ui, action, key, value)?,
+            "route-tab" | "route-app" | "route-cycle" | "route-cycle-all" | "route-move"
+            | "route-forget" | "route-exclude" | "route-virtual" => {
+                self.routing_action(ui, action, key, value)?
+            }
             "sound" => platform::settings(),
             "eq" => {
                 self.edit(ui, key)?;
@@ -1619,6 +1679,7 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     let fly = BrightPanel::new()?;
     displays::connect(&ui, &fly);
     let mut s = State {
+        theme: packages::LiveTheme::new(),
         quick: Default::default(),
         panel: Default::default(),
         removal: None,
@@ -1666,7 +1727,13 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         .nth(1)
         .is_some_and(|arg| arg == "--after-update")
         && !platform::old_version();
-    let resume = pending_upgrades(&s.db, upgrading, installed)?;
+    let mut resume = pending_upgrades(&s.db, upgrading, installed)?;
+    if upgrading && s.db.enabled("tasks").unwrap_or(false) {
+        resume.insert("history");
+    }
+    if s.db.enabled("tasks").unwrap_or(false) {
+        s.db.set("tasks", false)?;
+    }
     s.go(&ui, "")?;
     if let Err(e) = storage::retire(&packages::root()) {
         ui.set_status(e.into());
@@ -1682,7 +1749,7 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     {
         let mut s = state.borrow_mut();
         for m in CATALOG {
-            if s.active(m.0) && !platform::old_version() {
+            if m.0 != "tasks" && s.active(m.0) && !platform::old_version() {
                 if let Err(e) = s.launch(&ui, m.0) {
                     ui.set_status(e.into());
                     s.db.set(m.0, false)?;

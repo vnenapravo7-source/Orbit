@@ -30,6 +30,74 @@ partial class Tool
         }while(!done() && clock.ElapsedMilliseconds<18000);
         Check(done(),"preview ready");
     }
+    // 1x1 synthetic GIF, opaque red then blue. Source delays are 10 and 120 ms.
+    const string Once="R0lGODlhAQABAIAAAP8AAAAA/yH5BAABAAAALAAAAAABAAEAAAICRAEAIfkEAAwAAAAsAAAAAAEAAQAAAgJMAQA7";
+    const string Loop="R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQAAQAAACwAAAAAAQABAAACAkQBACH5BAAMAAAALAAAAAABAAEAAAICTAEAOw==";
+    static void GifChecks(string path)
+    {
+        int plays;
+        using(var reader=new BinaryReader(new MemoryStream(Convert.FromBase64String(Loop))))
+            Check(GifTiming(reader,out plays).SequenceEqual(new[]{40,120}) && plays==0,"GIF repeat and rate cap");
+        byte[] bytes=Convert.FromBase64String(Once);
+        File.WriteAllBytes(path,bytes);
+        using(var stream=new MemoryStream())
+        using(var writer=new BinaryWriter(stream))
+        {
+            Gif(writer,path);
+            stream.Position=0;
+            using(var reader=new BinaryReader(stream))
+            using(var red=(Bitmap)Receive(reader))
+            using(var blue=(Bitmap)Receive(reader))
+                Check(red.GetPixel(0,0).R>240 && blue.GetPixel(0,0).B>240 && stream.Position==stream.Length,
+                    "both frames across preview pipe and no extra loop");
+        }
+        // Both 1x1 frame rectangles fit, but the logical canvases total 50 MP.
+        bytes[6]=bytes[8]=0x88;
+        bytes[7]=bytes[9]=0x13;
+        using(var reader=new BinaryReader(new MemoryStream(bytes)))
+        {
+            try{GifTiming(reader,out plays);throw new Exception("GIF budget exceeded");}
+            catch(InvalidDataException){checks++;}
+        }
+        using(var reader=new BinaryReader(new MemoryStream(Convert.FromBase64String(Once).Take(38).ToArray())))
+        {
+            try{GifTiming(reader,out plays);throw new Exception("truncated GIF accepted");}
+            catch(EndOfStreamException){checks++;}
+        }
+        File.WriteAllBytes(path,Convert.FromBase64String(Loop));
+    }
+    static void TestGifWindow(string path)
+    {
+        using(var app=new Tool())
+        using(var other=new Form())
+        {
+            app.StartModule();
+            app.files=new[]{path};
+            app.LoadFile(path);
+            WaitForPreview(()=>app.picture.Visible && app.picture.Image!=null);
+            var first=app.picture.Image;
+            WaitForPreview(()=>app.picture.Image!=first);
+            Check(app.decoder!=null && !app.decoder.HasExited,"looping decoder active");
+            Message repeat=System.Windows.Forms.Message.Create(app.Handle,0x100,(IntPtr)32,(IntPtr)0x40000000);
+            Check(app.ProcessCmdKey(ref repeat,Keys.Space) && app.Visible,"opening key repeat");
+            other.Show();
+            other.Activate();
+            Application.DoEvents();
+            app.ShouldOpen(false,false,false,0);
+            Check(!app.ShouldOpen(true,true,false,0) && !app.Visible && app.decoder==null &&
+                app.picture.Image==null && app.files.Length==0,"Space after focus change, no Explorer query");
+            Check(!app.ShouldOpen(true,true,false,0),"held Space cannot reopen");
+            Message late=System.Windows.Forms.Message.Create(app.Handle,0x100,(IntPtr)32,IntPtr.Zero);
+            app.ProcessCmdKey(ref late,Keys.Space);
+            Check(!app.ShouldOpen(true,true,false,0),"late command cannot reopen");
+            app.ShouldOpen(false,false,false,0);
+            Check(app.ShouldOpen(true,true,false,0),"new press accepted");
+            app.LoadFile(path);
+            Check(!app.ShouldOpen(false,false,true,0) && !app.Visible,"Escape during decoder startup");
+            WaitForPreview(()=>!app.Visible && app.picture.Image==null && app.decoder==null);
+            app.StopModule();
+        }
+    }
     static void TestWindow(string file,string phrase,bool wait)
     {
         using(var app=new Tool())
@@ -52,6 +120,7 @@ partial class Tool
             Message key=System.Windows.Forms.Message.Create(app.Handle,0x100,(IntPtr)32,IntPtr.Zero);
             Check(app.ProcessCmdKey(ref key,Keys.Space),"Space handled");
             Check(!app.Visible && app.decoder==null && app.files.Length==0,"dismiss discards frame and exits decoder");
+            Check(!app.ShouldOpen(true,true,false,0),"command before polling cannot reopen");
             app.StopModule();
         }
     }
@@ -96,6 +165,9 @@ partial class Tool
             using(var src=new Bitmap(41,32))src.Save(image,System.Drawing.Imaging.ImageFormat.Png);
             using(var result=(Bitmap)Read(image))Check(result.Size==new Size(41,32),"normal image size");
             File.Move(image,image+".old");
+            string gif=Path.Combine(dir,"frames.gif");
+            GifChecks(gif);
+            if(args.Contains("--ui"))TestGifWindow(gif);
             if(args.Contains("--ui") || args.Contains("--show"))TestWindow(word,"План проекта",args.Contains("--show"));
             if(args.Contains("--office"))
             {

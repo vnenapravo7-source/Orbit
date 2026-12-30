@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -212,6 +213,40 @@ internal static class WindowChromeTests
             TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 
+    static void LiveTheme()
+    {
+        byte original=MintTheme.Value;
+        string name=@"Local\sTools.theme."+Guid.NewGuid().ToString("N");
+        using(var map=MemoryMappedFile.CreateNew(name,1))
+        using(var writer=map.CreateViewAccessor())
+        {
+            writer.Write(0,(byte)0xa1);
+            Environment.SetEnvironmentVariable("STOOLS_THEME_MAP",name);
+            Check(MintTheme.Open(false)==null,"standalone must ignore inherited channels");
+            Environment.SetEnvironmentVariable("STOOLS_THEME_MAP",name);
+            using(var reader=MintTheme.Open(true))
+            using(var form=new Tool())
+            {
+                Check(reader!=null && !reader.CanWrite && MintTheme.Value==0xa1,"read-only startup theme");
+                IntPtr handle=form.Handle;
+                Rectangle bounds=form.Bounds;
+                foreach(byte value in new byte[]{0xa3,0xa2,0xa6,0xa0,0xa1})
+                {
+                    writer.Write(0,value);
+                    form.ApplyTheme(reader.ReadByte(0));
+                    Check(form.BackColor==MintTheme.Base && form.ForeColor==MintTheme.Text &&
+                        form.SampleAction.BackColor==MintTheme.Base,"consistent live palette");
+                    Check(MintTheme.Matrix==((value&4)!=0) && MintTheme.Dark==((value&1)!=0) &&
+                        MintTheme.Enabled==((value&2)!=0 && !SystemInformation.HighContrast),"theme flags");
+                    Check(!form.Visible && form.Handle==handle && bounds==form.Bounds,"hidden HWND and bounds");
+                }
+                form.ApplyTheme(0xff);
+                Check(MintTheme.Value==0xa1,"reject unsupported bits");
+                form.ApplyTheme(original);
+            }
+        }
+    }
+
     static void Session()
     {
         Timer polling;
@@ -323,6 +358,7 @@ internal static class WindowChromeTests
                     app.EnqueueAction("W",'W',0);
                     Check(app.TakeAction(1500)==0,"expired screenshot request");
                 }
+                LiveTheme();
                 Session();
                 ModuleLifetime();
             }

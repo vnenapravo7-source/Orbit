@@ -1,12 +1,12 @@
 using System;
 
-// RVM-MobileNetV3 takes one RGB image, four recurrent tensors and a fixed
+// RVM-MobileNetV3 takes one RGB image, four recurrent tensors and a
 // downsampling ratio. Keep the four tensors on their original WinML device.
 // Only the alpha result crosses the ABI as a managed array. In particular,
 // don't copy the network's predicted foreground colour into the user's frame.
 sealed partial class WinModel
 {
-    static readonly float[] InitialState={0f},HalfResolution={.5f};
+    static readonly float[] InitialState={0f};
     static readonly long[] EmptyStateShape={1,1,1,1},ScalarShape={1};
     static readonly string[] StateInputs={"r1i","r2i","r3i","r4i"};
     static readonly string[] StateOutputs={"r1o","r2o","r3o","r4o"};
@@ -36,20 +36,20 @@ sealed partial class WinModel
         ClearStates(states);
         if(portable!=null)portable.ClearVideo();
     }
-    internal float[][] VideoFrame(float[] rgb,IntPtr[] states)
+    internal float[][] VideoFrame(float[] rgb,IntPtr[] states,float ratio)
     {
         if(!initialized && portable==null)throw new ObjectDisposedException("WinModel");
         if(states==null || states.Length!=4 || spec.OutputNames.Length!=1 || spec.OutputNames[0]!="pha" ||
            spec.Shape.Length!=4 || rgb.Length!=checked(3*spec.Shape[2]*spec.Shape[3]))
             throw new ArgumentException("Размер входа RVM.");
-        if(portable!=null)return portable.VideoFrame(rgb);
+        if(portable!=null)return portable.VideoFrame(rgb,ratio);
         IntPtr result=IntPtr.Zero,map=IntPtr.Zero;
         var next=new IntPtr[4];
         try
         {
             Check(Method<Reset>(binding,8)(binding));
             BindArray(spec.InputName,spec.Shape,rgb);
-            BindArray("downsample_ratio",ScalarShape,HalfResolution);
+            BindArray("downsample_ratio",ScalarShape,new[]{ratio});
             for(int i=0;i<4;i++)
             {
                 if(states[i]==IntPtr.Zero)BindArray(StateInputs[i],EmptyStateShape,InitialState);

@@ -178,14 +178,14 @@ sealed unsafe class NativeInference : IDisposable
     }
     // Keep state tensors resident. Input and output bindings differ between
     // the first frame and later frames, so DML memory patterns stay disabled.
-    internal float[][] VideoFrame(float[] image)
+    internal float[][] VideoFrame(float[] image,float ratio)
     {
         if(disposed)throw new ObjectDisposedException("NativeInference");
         if(spec.InputName!="src" || spec.OutputNames.Length!=1 || spec.OutputNames[0]!="pha" ||
             image.Length!=elements)throw new ArgumentException("Ожидается модель RVM.");
         if(matteInputs==null)matteInputs=Keys("src","r1i","r2i","r3i","r4i","downsample_ratio");
         if(matteOutputs==null)matteOutputs=Keys("pha","r1o","r2o","r3o","r4o");
-        float initial=0,ratio=.5f;
+        float initial=0;
         long* dim=stackalloc long[4];
         for(int i=0;i<4;i++)dim[i]=1;
         IntPtr* input=stackalloc IntPtr[6];

@@ -313,6 +313,79 @@ static class MatteTests
         Buffer.BlockCopy(File.ReadAllBytes(file),0,data,0,data.Length*4);
         return data;
     }
+    static void SecondView()
+    {
+        var budget=new MatteBudget();
+        Check(budget.Begin(31,11),"30 Hz starts with a complete mask");
+        budget.Complete(31,46);
+        Check(budget.Begin(31,9),"allow one late result");
+        budget.Complete(31,42);
+        Check(budget.Begin(31,10),"ignore short spikes");
+        budget.Complete(31,36);
+        int trials=0;
+        for(int i=0;i<70;i++)
+        {
+            if(!budget.Begin(31,14))continue;
+            trials++;
+            budget.Complete(31,42);
+        }
+        Check(trials>0 && trials<=4,"persistent load uses sparse probes");
+        bool restored=false;
+        for(int i=0;i<48;i++)
+        {
+            if(!budget.Begin(31,12))continue;
+            budget.Complete(31,23);
+            if(!budget.Begin(31,12))continue;
+            restored=true;
+            budget.Complete(31,24);
+            break;
+        }
+        Check(restored,"return to a balanced backend even if primary stays above 29 percent");
+        for(int i=0;i<8;i++)
+        {
+            Check(budget.Begin(31,13),"keep the extra view under budget");
+            budget.Complete(31,26);
+        }
+        Check(!budget.Begin(0,6),"frame priority always single pass");
+        for(int i=0;i<8;i++)Check(!budget.Begin(15,9),"keep up with 60 Hz");
+        Check(!budget.Begin(15,4) && !budget.Begin(15,4) && budget.Begin(15,4),"fast 60 Hz backend");
+
+        const int n=192;
+        var context=new MatteContext();
+        var rgb=new float[3*Area];
+        var scores=new float[2*Area];
+        var primary=new PersonMask(20);
+        for(int y=0,p=0;y<n;y++)
+        for(int x=0;x<n;x++,p++)
+        {
+            bool body=x>=48 && x<100 && y>=44 && y<151;
+            bool sleeve=x>=100 && x<116 && y>=74 && y<102;
+            if(body)primary.Alpha[p]=255;
+            rgb[p]=body || sleeve?.9f:-.6f;
+            rgb[p+Area]=.35f;
+            rgb[p+2*Area]=body || sleeve?-.25f:.75f;
+            // Secondary sees the sleeve and also makes two mistakes.
+            // A strip of wall touches the subject on the left. A separate
+            // patch to the right has no contact with the subject.
+            double u=(x-42+.5)*192/108,v=(y-42+.5)*192/108;
+            if(u>=48 && u<100 && v>=44 && v<151 ||
+               u>=100 && u<116 && v>=74 && v<102 ||
+               u>=32 && u<48 && v>=60 && v<116 ||
+               u>=127 && u<142 && v>=74 && v<110)scores[p+Area]=1;
+        }
+        float[] scaled=context.Input(rgb);
+        Check(scaled[0]==rgb[0] && scaled[Area-1]==rgb[Area-1] &&
+            Math.Abs(scaled[Area+46]-.35f)<.001f && scaled[n*95+92]>.8f,"context projection");
+        Check(context.Repair(primary,scores,rgb),"recover attached sleeve");
+        Check(primary.Alpha[n*88+109]>220 && primary.Recovered[n*88+109]>220,"supported foreground");
+        Check(primary.Alpha[n*84+42]==0 && primary.Alpha[n*84+133]==0,"no chair or floating patch");
+        Check(primary.Alpha[n*84+60]==255 && primary.Recovered[n*84+60]==0,"leave solid original untouched");
+        var blank=new PersonMask(30);
+        Check(!context.Repair(blank,scores,rgb) && blank.Recovered==null,"no new silhouette");
+        Array.Clear(scores,0,scores.Length);
+        Check(!context.Repair(blank,scores,rgb) && Array.TrueForAll(blank.Alpha,v=>v==0),"no carryover");
+    }
+
     static void Actual(string folder,string mode)
     {
         var video=PortraitEngine.VideoModel;
@@ -355,6 +428,10 @@ static class MatteTests
                 evaluator.Reset();
                 var fresh=evaluator.Evaluate(tensor)[0];
                 Check(Array.TrueForAll(Difference(fresh,first),x=>x<.02f),"reset removes recurrent history");
+                var detailed=(float[])evaluator.VideoInput(tensor,true)[0].Clone();
+                Check(Array.Exists(Difference(detailed,first),x=>x>.04f),"quality changes recurrent grid");
+                var restored=evaluator.VideoInput(tensor,false)[0];
+                Check(Array.TrueForAll(Difference(restored,first),x=>x<.02f),"grid switch releases all old tensors");
             }
         }
     }
@@ -519,8 +596,61 @@ static class MatteTests
 
     // Optional real-model comparison. Re-clone one exposure for every pass
     // including the warm-up frames. Do not write originals, masks or renders.
+    static void StaticShoulder(string folder)
+    {
+        // Same 16:9 sampling and independent PP/RVM sessions as preview.
+        // The flag touches the left shoulder but must not become a sleeve.
+        const int w=640,h=360;
+        using(var frame=new Bitmap(w,h))
+        using(var net=new WinModel(folder,VisionModel.Person,false))
+        using(var video=new PortraitEngine.Evaluator(folder,PortraitEngine.VideoModel.ForFrame(
+            new long[]{1,3,288,512},288*512),false))
+        {
+            using(var g=Graphics.FromImage(frame))
+            using(var source=new Bitmap(Path.Combine(folder,"astronaut.png")))
+            {
+                for(int x=0;x<w;x+=2)g.FillRectangle(x%4==0?Brushes.White:Brushes.Black,x,0,2,h);
+                g.DrawImage(source,140,0,h,h);
+            }
+            var tracking=new BackgroundMotion();
+            var context=new MatteContext();
+            var low=new float[3*Area];
+            var high=new float[3*512*288];
+            PersonMask basic=null;
+            long flag=0,face=0,pixels=0;
+            for(int i=0;i<32;i++)
+            {
+                var input=new VisionImage(frame,true);
+                var image=new PortraitImage();
+                image.Capture(frame,512,true);
+                input.Input(low,true);
+                image.ColorInput(high,512,288,false);
+                basic=input.Segment(net.Evaluate(low)[0],i*33,basic,context,net,low);
+                var mask=PortraitInference.Matte(video.VideoInput(high,true)[0],512,288,i*33,null);
+                mask.Reference=image.Reference;
+                mask.Reference.Tick=basic.Reference.Tick=Environment.TickCount;
+                // Follow may unmix colours in the output, not the next input.
+                using(var copy=(Bitmap)frame.Clone())
+                {
+                    var result=tracking.Follow(copy,mask,basic,true);
+                    if(i<24)continue;
+                    for(int y=40;y<75;y++)
+                    for(int x=43;x<58;x++)
+                    {
+                        flag+=result.Alpha[y*192+x];
+                        face+=result.Alpha[(y-12)*192+x+40];
+                        pixels++;
+                    }
+                }
+            }
+            Console.WriteLine("Static shoulder: wall {0}/255, face {1}/255",flag/pixels,face/pixels);
+            Check(flag<8*pixels && face>225*pixels,"preserve the face without a flag on the shoulder");
+        }
+    }
+
     static void Pairs(string folder)
     {
+        StaticShoulder(folder);
         using(var file=new Bitmap(Path.Combine(folder,"portrait.jpg")))
         using(var input=FrameOps.Scale(file,new Size(410,512),true))
         {
@@ -561,7 +691,7 @@ static class MatteTests
     [MTAThread]
     public static void Main(string[] args)
     {
-        Input();Contour();Motion();Occlusion(null);OpticalControls(null);PictureLoading();Fallback();Sampling();
+        Input();Contour();Motion();Occlusion(null);OpticalControls(null);PictureLoading();Fallback();Sampling();SecondView();
         BlurSampling(799,601,48,4,true);
         BlurSampling(1280,720,5,4,false);
         BlurSampling(2560,1440,48,8,true);

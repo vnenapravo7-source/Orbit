@@ -48,8 +48,59 @@ sealed partial class StudioEditor
     {
         return MediaStyle.Label(text,FieldWidth,height);
     }
+    readonly Label rangeLength=MediaStyle.Label("",146),startTime=MediaStyle.Label("",142),
+        endTime=MediaStyle.Label("",142);
+    readonly NumericUpDown inFrame=FrameBox("Первый кадр"),outFrame=FrameBox("Последний кадр");
+    MediaButton chooseRange,watchRange;
+    bool updatingRange;
+    static NumericUpDown FrameBox(string label)
+    {
+        return new NumericUpDown{Minimum=1,Value=1,Width=96,Margin=new Padding(5,6,4,5),
+            AccessibleName=label,TextAlign=HorizontalAlignment.Center};
+    }
+    void BuildRange()
+    {
+        inFrame.Maximum=outFrame.Maximum=doc.Duration;
+        inFrame.ValueChanged+=delegate{if(!updatingRange)Safe(()=>AdjustBoundary(true));};
+        outFrame.ValueChanged+=delegate{if(!updatingRange)Safe(()=>AdjustBoundary(false));};
+        pages[RangePage].Body.Controls.AddRange(new Control[]{
+            Note("Протяните мышью по кадрам. Для точной правки введите номера кадров.",61),
+            startTime,inFrame,endTime,outFrame,
+            watchRange=Button("Смотреть отрезок",FieldWidth,PlayRange),
+            Button("Экспорт отрезка",FieldWidth,()=>Export(true),true),
+            Button("Обрезать",121,()=>Trim(begin,end)),Button("Вырезать",121,Cut),
+            Note("Просмотр и экспорт учитывают обрезку, скорость и порядок частей. Исходник не меняется.",84)});
+        hint.SetToolTip(inFrame,"Первый кадр включительно. Клавиша I ставит начало у курсора.");
+        hint.SetToolTip(outFrame,"Последний кадр включительно. Клавиша O ставит конец у курсора.");
+        hint.SetToolTip(watchRange,"Shift + пробел · просмотр выделенного отрезка с учётом монтажа");
+    }
+    void MarkStart(){SelectRange(position,position<end?end:doc.Duration);}
+    void MarkEnd(){SelectRange(begin<=position?begin:0,position+1);}
+    // The fields show inclusive frame numbers starting at one. Internally
+    // ranges are zero-based and half-open, including a one-frame selection.
+    void AdjustBoundary(bool start)
+    {
+        int frame=(int)(start?inFrame.Value:outFrame.Value)-1;
+        if(start)SelectRange(frame,Math.Max(frame+1,end));
+        else SelectRange(Math.Min(begin,frame),frame+1);
+        Seek(frame);
+    }
+    void RangeLabels(int a,int b)
+    {
+        rangeLength.Text="Длина  "+Stamp(b-a);
+        startTime.Text="От  "+Stamp(a);
+        endTime.Text="До  "+Stamp(b-1);
+    }
+    void SyncRange()
+    {
+        RangeLabels(begin,end);
+        updatingRange=true;
+        try{inFrame.Value=begin+1;outFrame.Value=end;}
+        finally{updatingRange=false;}
+    }
     void BuildTools()
     {
+        BuildRange();
         captionBox=new MediaInput(caption);
         fixedRange.Text="На выделенном фрагменте";
         pages[0].Body.Controls.AddRange(new Control[]{aspect,crop,cropX,cropY,background,
@@ -153,6 +204,7 @@ sealed partial class StudioEditor
         if(a<0 || b>doc.Duration || a>=b)return;
         StopPlayback();
         begin=a;end=b;
+        SyncRange();
         var rate=plan.Speeds.FirstOrDefault(x=>x.First==begin && x.Last==end);
         speed.Value=rate==null?100:rate.Percent;
         timeline.SetPlan(plan,doc.Duration,begin,end,selected);

@@ -99,7 +99,7 @@ sealed partial class BackgroundMotion
     // guide and queue are reused, even when fingers split and rejoin.
     const byte Tracked=1,Local=2;
     readonly byte[] region=new byte[Count];
-    readonly int[] queue=new int[Count];
+    int[] queue=new int[Count];
     bool hasLocal;
     void Spread(ref int end,int first,int last,int minAlpha)
     {

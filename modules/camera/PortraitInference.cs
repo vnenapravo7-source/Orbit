@@ -9,6 +9,7 @@ sealed class PortraitImage
 {
     internal int Width, Height, Epoch;
     internal long Time;
+    internal bool Paired;
     int[] pixels,columns,mattePixels,depthPixels;
     Size matteSize;
     internal BackgroundMotion.Reference Reference;

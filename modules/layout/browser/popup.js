@@ -169,13 +169,6 @@ async function initialize() {
         statusLine.textContent='Восстановлено полей · '+count;
     });
     bind('wipe',async()=>{await storage.remove(pageKey);statusLine.textContent='Сохранённая анкета удалена.';});
-    bind('detect',()=>{ui('date').value=meetingDate(text());});
-    bind('calendar',()=>{
-        const href=URL.createObjectURL(new Blob([appointment(ui('date').value,ui('meeting').value)],{type:'text/calendar;charset=utf-8'}));
-        const link=document.createElement('a');
-        link.download='meeting.ics'; link.href=href; link.click();
-        setTimeout(()=>URL.revokeObjectURL(href),3000);
-    });
     bind('digits',async()=>{
         const code=ui('manual').value.replace(/[\s-]/g,'');
         if(!/^\d{4,10}$/.test(code)) throw new Error('Введите от 4 до 10 цифр.');

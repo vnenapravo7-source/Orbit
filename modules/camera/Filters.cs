@@ -376,6 +376,9 @@ sealed class BackdropMixer
             int weight=Weight(alpha);
             B+=(pixel&255)*weight;G+=((pixel>>8)&255)*weight;R+=((pixel>>16)&255)*weight;W+=weight;
         }
+        // The small non-zero floor in Weight guards arithmetic near mixed
+        // edges; by itself that floor is not a trusted background sample.
+        internal const float MinimumSupport=48f;
         internal int Color()
         {
             if(W<=0)return -1;
@@ -475,12 +478,27 @@ sealed class BackdropMixer
             Parallel.For(0,sw,Pixels.Options,x=>BlurLine(work,reduced,x,sw,sh,radius));
         }
     }
+    static int BackgroundColor(Weighted sample,int average)
+    {
+        int local=sample.Color();
+        if(local<0)return average;
+        if(average<0 || sample.W>=Weighted.MinimumSupport)return local;
+        int distance=Math.Max(Math.Abs((local>>16)-(average>>16)),Math.Max(
+            Math.Abs(((local>>8)&255)-((average>>8)&255)),Math.Abs((local&255)-(average&255))));
+        // Keep coherent faint samples. Reject foreground-colour remnants
+        // only when the kernel has very little support and differs from
+        // the trusted background. Feather the switch to avoid a new seam.
+        int confidence=Math.Max(0,Math.Min(255,(distance-8)*255/24));
+        return Blend(local,average,confidence);
+    }
     int Average()
     {
         double b=0,g=0,r=0,w=0;
         for(int i=0;i<reduced.Length;i++)
         {
-            b+=reduced[i].B;g+=reduced[i].G;r+=reduced[i].R;w+=reduced[i].W;
+            var sample=reduced[i];
+            if(sample.W<Weighted.MinimumSupport)continue;
+            b+=sample.B;g+=sample.G;r+=sample.R;w+=sample.W;
         }
         return w<=0 ? -1 : (int)(b/w+.5)|((int)(g/w+.5)<<8)|((int)(r/w+.5)<<16);
     }
@@ -513,7 +531,7 @@ sealed class BackdropMixer
             for(int x=0;x<sw;x++)reduced[row+x]=Tile(data,x*step,y*step);
         });
         int veil=(Math.Max(0,Math.Min(100,power))*250+50)/100;
-        int average=veil==0 ? -1 : Average();
+        int average=Average();
         Spread(sigma);
         bool variable=distance!=null && depth>0;
         if(variable)
@@ -521,7 +539,7 @@ sealed class BackdropMixer
             if(distance.Length!=256*256)throw new ArgumentException("distance");
             depth=Math.Min(100,depth);
             if(near==null || near.Length!=small.Length)near=new int[small.Length];
-            for(int i=0;i<small.Length;i++)near[i]=reduced[i].Color();
+            for(int i=0;i<small.Length;i++)near[i]=BackgroundColor(reduced[i],average);
             // The second Gaussian adds variance only to the far plane.
             Spread(Math.Max(2.4*sigma,height/29.0));
         }
@@ -530,13 +548,13 @@ sealed class BackdropMixer
             for(int x=0;x<sw;x++)
             {
                 int i=row+x;
-                int c=reduced[i].Color();
+                int c=BackgroundColor(reduced[i],average);
                 if(variable)
                 {
                     int far=(Distance(distance,x,y,sw,sh)*depth+50)/100;
                     c=Interpolate(near[i],c,far);
                 }
-                small[i]=average<0 ? c : Interpolate(c,average,veil);
+                small[i]=Interpolate(c,average,veil);
             }
             int pitch=step*2;
             for(int x=0,dst=y*width;x<width;x++,dst++)

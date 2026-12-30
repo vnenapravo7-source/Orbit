@@ -59,19 +59,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(stale.len(), list.len());
     assert!(stale.iter().all(|d| d.2 == -1 && !d.3));
     assert!(charge::recover(Ok(Vec::new()), Some(&stale))?.is_empty());
-    let widget = charge::Widget::new(&db, || {})?;
+    charge::update_profile(&db.0, "test:audio", Some("Гарнитура"), None, None)?;
+    assert_eq!(charge::icon(&db.0, "test:audio"), 3);
+    assert!(charge::included(&db.0, "test:audio"));
+    let widget = std::rc::Rc::new(charge::Widget::new(&db, || {})?);
     widget.update(&db, &list);
     assert!(widget.toggle(&db)?);
-    // Mimic the first right-click after the real HWND is visible.
-    let widget = std::rc::Rc::new(widget);
-    let initial = widget.clone();
     let db = std::rc::Rc::new(db);
-    let d = db.clone();
-    slint::Timer::single_shot(Duration::from_millis(450), move || {
-        initial.rename(&d, &list[2], true).unwrap();
+    let pinned = db.clone();
+    let floating = widget.clone();
+    slint::Timer::single_shot(Duration::from_millis(1500), move || {
+        pinned
+            .0
+            .execute(
+                "INSERT INTO settings VALUES ('battery.widget.topmost',0)",
+                [],
+            )
+            .unwrap();
+        floating.update(&pinned, &list);
     });
     let check = slint::Timer::default();
-    let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = std::rc::Rc::new(std::cell::Cell::new(0));
     let seen = observed.clone();
     check.start(
         slint::TimerMode::Repeated,
@@ -79,7 +87,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move || unsafe {
             if let Ok(hwnd) = FindWindowW(None, w!("sTools · Заряд")) {
                 if IsWindowVisible(hwnd).as_bool() {
-                    seen.set(true);
+                    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                    seen.set(seen.get() | if ex & WS_EX_TOPMOST.0 == 0 { 2 } else { 1 });
                     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
                     assert_eq!(style & (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU).0, 0);
                     let mut outer = RECT::default();
@@ -95,11 +104,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let finish = slint::Timer::default();
     finish.start(
         slint::TimerMode::SingleShot,
-        Duration::from_secs(30),
+        Duration::from_secs(if std::env::args().any(|arg| arg == "quick") {
+            5
+        } else {
+            30
+        }),
         || slint::quit_event_loop().unwrap(),
     );
     slint::run_event_loop()?;
-    assert!(observed.get(), "не удалось найти окно виджета");
+    assert_eq!(
+        observed.get(),
+        3,
+        "виджет должен менять закрепление без закрытия"
+    );
     widget.hide();
     drop(widget);
     drop(db);

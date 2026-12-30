@@ -55,7 +55,7 @@ impl State {
         let mut cards = Vec::new();
         let mut featured = vec![Card::default(); FEATURED.len()];
         let mut detail = Card::default();
-        for m in CATALOG {
+        for m in CATALOG.iter().filter(|module| module.0 != "tasks") {
             let on = self.active(m.0);
             active += i32::from(on);
             let card = Card {
@@ -91,7 +91,7 @@ impl State {
             _ => cards.sort_by_key(|m| order(&m.id)),
         }
         ui.set_count(active);
-        ui.set_total(CATALOG.len() as i32);
+        ui.set_total(CATALOG.iter().filter(|module| module.0 != "tasks").count() as i32);
         ui.set_capture_active(self.active("capture"));
         ui.set_cards(Rc::new(VecModel::from(cards)).into());
         ui.set_featured(Rc::new(VecModel::from(featured)).into());
@@ -105,6 +105,7 @@ impl State {
     pub(super) fn appearance(&self, ui: &Hub) {
         let mint = self.pref("mint", 0) == 1;
         ui.set_mint(mint);
+        ui.set_matrix(self.pref("matrix", 0) == 1);
         ui.set_top_tabs(
             self.pref(if mint { "mint-tabs" } else { "top-tabs" }, i32::from(mint)) == 1,
         );
@@ -114,7 +115,9 @@ impl State {
         );
         ui.set_overview(self.pref("overview", 1) != 0);
         ui.set_dark(self.pref("dark", 0) != 0);
+        self.theme.publish(ui.get_dark(), mint, ui.get_matrix());
         self.fly.set_mint(mint);
+        self.fly.set_matrix(ui.get_matrix());
         self.fly.set_night(ui.get_dark());
         if let Some(c) = &self.charge {
             c.update(

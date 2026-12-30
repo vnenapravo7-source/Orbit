@@ -928,6 +928,42 @@ static class BackgroundMotionTests
 
     // At 60 Hz one fresh compact result may arrive just 16 ms after a
     // portrait result. A new sleeve can cross the edge in that time.
+    static void RecoveredHand()
+    {
+        const int n=384;
+        using(var room=Image(n,n,(x,y)=>x>=96 && x<182?0x393246:0x848582))
+        using(var frame=Image(n,n,(x,y)=>x>=96 && x<182?0x393246:
+            x>=182 && x<242 && y>=150 && y<258?0xb28465:0x848582))
+        foreach(bool cut in new[]{false,true})
+        {
+            Func<int,int,int> shape=(x,y)=>x>=96 && x<182 ||
+                x>=182 && x<242 && y>=150 && y<258?255:0;
+            var partial=Mask(frame,n,(x,y)=>x<211?shape(x,y):0);
+            var none=Mask(frame,n,(x,y)=>x>=96 && x<182?255:0);
+            var current=Mask(frame,n,shape);
+            var stale=Mask(room,n,shape);
+            current.Recovered=new byte[192*192];
+            for(int y=75;y<129;y++)
+            for(int x=91;x<121;x++)current.Recovered[y*192+x]=255;
+            // Same exposure, but a second compact-only patch touches the
+            // opposite shoulder. The real hand cannot confirm this patch.
+            for(int y=46;y<68;y++)
+            for(int x=27;x<48;x++)current.Recovered[y*192+x]=255;
+            stale.Recovered=(byte[])current.Recovered.Clone();
+            int now=Environment.TickCount;
+            partial.Reference.Tick=none.Reference.Tick=current.Reference.Tick=stale.Reference.Tick=now;
+            int tip=200*n+227;
+            var match=new BackgroundMotion().Follow(frame,partial,current,cut);
+            Check(match.Matte[tip]>224,"aligned proposal completes hand");
+            Check(match.Matte[114*n+73]<8,"hand cannot confirm unrelated background");
+            var unmatched=new BackgroundMotion().Follow(frame,partial,stale,cut);
+            Check(unmatched.Matte[tip]<8,"no projection across exposures");
+            var unrelated=new BackgroundMotion().Follow(frame,none,current,cut);
+            Check(unrelated.Matte[tip]<8,"require detailed support for a proposal");
+            Check(partial.Matte[tip]==0 && current.Matte[tip]==255,"no changes to inference output");
+        }
+    }
+
     static void CurrentGuide()
     {
         const int n=384;
@@ -1039,6 +1075,80 @@ static class BackgroundMotionTests
         Check(errors==0,"packed RGB matches scalar average including hidden and unaligned pixels");
     }
 
+    static void StillAccessoriesDuringMotion()
+    {
+        const int n=384;
+        Func<int,int,bool> head=(x,y)=>x>=153 && x<232 && y>=78 && y<158;
+        Func<int,int,bool> jacket=(x,y)=>x>=175 && x<238 && y>=152;
+        Func<int,int,bool> ear=(x,y)=>x>=139 && x<156 && y>=100 && y<134;
+        Func<int,int,bool> band=(x,y)=>y>=69 && y<81 &&
+            (x>=151 && x<176 || x>=207 && x<233);
+        Func<int,int,bool> elbow=(x,y)=>x>=161 && x<175 && y>=199 && y<225;
+        Func<int,int,bool> strand=(x,y)=>x>=186 && x<201 && y>=72 && y<78;
+        Func<int,int,bool,bool,int> colour=(x,y,shift,gone)=>
+            !gone && (ear(x,y) || band(x,y))?0x172b32:!gone && elbow(x,y)?0x686249:
+            strand(x,y)?0x1e1914: head(x,y)?0xcf8866: jacket(x,y)?0x686249:
+            y>=165 && y<244 && x>=(shift?312:270) && x<(shift?350:308)?0xa45528:0xd6e0e5;
+        Func<int,int,bool,bool,int,int> alpha=(x,y,shift,missed,hair)=>
+            strand(x,y)?hair: head(x,y) || jacket(x,y) || !missed && (ear(x,y) || band(x,y) || elbow(x,y)) ||
+            y>=165 && y<244 && x>=(shift?312:270) && x<(shift?350:308)?255:0;
+
+        using(var room=Image(n,n,(x,y)=>colour(x,y,false,false)))
+        using(var sameAccessories=Image(n,n,(x,y)=>colour(x,y,true,false)))
+        using(var revealed=Image(n,n,(x,y)=>colour(x,y,false,true)))
+        foreach(bool cutout in new[]{false,true})
+        {
+            var tracker=new BackgroundMotion();
+            int cup=110*n+146,headband=74*n+163,tip=214*n+166,wisp=75*n+192;
+            var confident=Mask(room,n,(x,y)=>alpha(x,y,false,false,58));
+            tracker.Follow(room,confident,null,cutout,0,50);
+            var jumped=Mask(sameAccessories,n,(x,y)=>alpha(x,y,true,true,228));
+            var result=tracker.Follow(sameAccessories,jumped,null,cutout,0,50);
+            Check(result.Matte[cup]>183 && result.Matte[headband]>183 && result.Matte[tip]>183,
+                "hold one supported earcup, headband and elbow miss while the other arm moves");
+            Check(result.Matte[wisp]<139,"do not admit the whole static hair spike");
+            Check(result.Matte[215*n+330]==255 && result.Matte[215*n+285]==0,
+                "real moving hand is kept and its old position is cleared");
+            var repeated=tracker.Follow(sameAccessories,jumped,null,cutout,0,50);
+            Check(repeated.Matte[cup]>183,"display frequency is not a second dropout vote");
+            var missedAgain=Mask(sameAccessories,n,(x,y)=>alpha(x,y,true,true,228));
+            var released=tracker.Follow(sameAccessories,missedAgain,null,cutout,0,50);
+            Check(released.Matte[cup]==0 && released.Matte[headband]==0 && released.Matte[tip]==0,
+                "two missing estimates release unsupported parts");
+            tracker.Follow(room,confident,null,cutout,0,50);
+            var clear=Mask(revealed,n,(x,y)=>alpha(x,y,false,true,58));
+            var gone=tracker.Follow(revealed,clear,null,cutout,0,50);
+            Check(gone.Matte[cup]==0 && gone.Matte[headband]==0 && gone.Matte[tip]==0,
+                "actual exposure change releases previous silhouette immediately");
+        }
+    }
+
+    static void DefocusWithDistantBackground(GpuEnhance gpu)
+    {
+        const int n=384;
+        var cpu=new BackdropMixer();
+        var depth=new byte[256*256];
+        for(int i=0;i<depth.Length;i++)depth[i]=(byte)(i%256);
+        using(var original=Image(n,n,(x,y)=>x<28?0x1044eb:0xef3826))
+        {
+            // The camera is almost filled by red fabric. The uncertain
+            // interior nominally contributes small support, but cannot
+            // become the background colour at the distant centre.
+            var mask=Mask(original,n,(x,y)=>x<28?0:x>240 && x<320?130:255);
+            foreach(int radius in new[]{6,30,58,100})
+            using(var output=(Bitmap)original.Clone())
+            {
+                if(gpu==null)cpu.Apply(output,Backdrop.Blur,mask,null,radius,0,null,depth,100);
+                else gpu.Apply(output,null,new FrameTone(),Backdrop.Blur,mask,null,radius,0,null,depth,100);
+                var uncertain=output.GetPixel(284,180);
+                Check(uncertain.R<164 && uncertain.B>116,
+                    "real blue background extends behind sparse foreground at radius "+radius+
+                    " (R "+uncertain.R+", B "+uncertain.B+")");
+                Check(output.GetPixel(216,180).R==239,"opaque foreground unchanged at radius "+radius);
+            }
+        }
+    }
+
     static void Benchmark()
     {
         using(var original=Scene(1280,720,0))
@@ -1062,10 +1172,11 @@ static class BackgroundMotionTests
     {
         CutoutTimeline();CompactContour();SwitchMaskResolution();PairedExposures();
         Controls();StaticEdge();OpaqueDisagreement();DetachedFragments();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
-        FalseForeground(384);FalseForeground(512);StillContours();MovingSleeve();CurrentGuide();
+        FalseForeground(384);FalseForeground(512);StillContours();MovingSleeve();CurrentGuide();RecoveredHand();
+        StillAccessoriesDuringMotion();DefocusWithDistantBackground(null);
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
         WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();
-        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){CutoutObjects(gpu);Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}
+        if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){CutoutObjects(gpu);Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);DefocusWithDistantBackground(gpu);}
         if(Array.IndexOf(args,"--bench")>=0)Benchmark();
         Console.WriteLine("BackgroundMotion: "+checks+" checks passed");
     }

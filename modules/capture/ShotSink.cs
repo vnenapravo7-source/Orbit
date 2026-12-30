@@ -110,6 +110,15 @@ partial class Tool
         }
     }
 
+    static ShotEditor.Theme EditorTheme()
+    {
+        return MintTheme.Enabled ? new ShotEditor.Theme {
+            Surface=MintTheme.Base,Ink=MintTheme.Text,Muted=MintTheme.Sub,Accent=MintTheme.Accent,
+            Panel=MintTheme.Card,Well=MintTheme.Well,Edge=MintTheme.Edge,
+            Primary=MintTheme.Primary,OnPrimary=MintTheme.OnPrimary
+        } : null;
+    }
+
     void ShowShot(Bitmap image)
     {
         // ShotDocument borrows the caller's image until this dialog closes.
@@ -117,15 +126,13 @@ partial class Tool
         int width = Math.Min(bounds.Width * 9 / 10, Math.Max(1040, image.Width + 48));
         int height = Math.Min(bounds.Height * 9 / 10, Math.Max(640, image.Height + 200));
         bounds = new Rectangle(bounds.Left+(bounds.Width-width)/2, bounds.Top+(bounds.Height-height)/2, width, height);
-        var theme=MintTheme.Enabled ? new ShotEditor.Theme {
-            Surface=MintTheme.Base,Ink=MintTheme.Text,Muted=MintTheme.Sub,Accent=MintTheme.Accent,
-            Panel=MintTheme.Card,Well=MintTheme.Well,Edge=MintTheme.Edge,
-            Primary=MintTheme.Primary,OnPrimary=MintTheme.OnPrimary
-        } : null;
-        using(var editor=new ShotEditor(image,bounds,Surface.GetBrightness()<.5,ChooseFolder,SaveShot,Warn,theme))
+        using(var editor=new ShotEditor(image,bounds,Surface.GetBrightness()<.5,ChooseFolder,SaveShot,Warn,EditorTheme()))
         {
             editor.Shown+=delegate{editor.Activate();};
-            editor.ShowDialog();
+            Action<bool> update=delegate{editor.ApplyAppearance(MintTheme.Dark,EditorTheme());};
+            AppearanceChanged+=update;
+            try{editor.ShowDialog();}
+            finally{AppearanceChanged-=update;}
         }
     }
     static void CopyResult(Bitmap image, byte[] png)

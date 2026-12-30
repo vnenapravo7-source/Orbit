@@ -1,7 +1,7 @@
 # PowerShell 7 x64 or Windows PowerShell 5.1 x64. Run from a checkout matching the installed version.
 # Creates a temporary, current-user test camera with a random name. Does not
 # open the webcam, change its driver or install any COM components.
-# Example: .\tests\Test-VirtualCamera.ps1 -CameraExe "$env:LOCALAPPDATA\sTools\v0.5.10\camera.exe"
+# Example: .\tests\Test-VirtualCamera.ps1 -CameraExe "$env:LOCALAPPDATA\sTools\v0.5.11\camera.exe"
 [CmdletBinding(DefaultParameterSetName='Device')]
 param(
     [Parameter(Mandatory=$true,ParameterSetName='Device')][string]$CameraExe,

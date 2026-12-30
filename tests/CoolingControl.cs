@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+static class CoolingControlTests
+{
+    sealed class Hardware : IFanHardware
+    {
+        internal readonly bool[] Manual=new bool[3];
+        internal readonly List<int> Restored=new List<int>();
+        internal readonly List<int> Speeds=new List<int>();
+        internal readonly ManualResetEventSlim Applied=new ManualResetEventSlim();
+        internal int Degrees=49, SetFailure=-1, RestoreFailure=-1;
+        public int Count { get { return Manual.Length; } }
+        public int Minimum { get { return 25; } }
+        public int Maximum { get { return 93; } }
+        public int Temperature() { return Degrees; }
+        public bool Automatic(int fan) { return !Manual[fan]; }
+        public void Set(int fan,int value)
+        {
+            Manual[fan]=true;
+            Speeds.Add(value);
+            Applied.Set();
+            if (SetFailure==fan) throw new InvalidOperationException("Set failed");
+        }
+        public void Restore(int fan)
+        {
+            Restored.Add(fan);
+            if (RestoreFailure==fan) throw new InvalidOperationException("Restore failed");
+            Manual[fan]=false;
+        }
+    }
+
+    sealed class PipeInput : TextReader
+    {
+        readonly BlockingCollection<char> queue=new BlockingCollection<char>();
+        internal void Send(string line)
+        {
+            foreach (char ch in line+"\n") queue.Add(ch);
+        }
+        internal void End() { queue.CompleteAdding(); }
+        public override int Read()
+        {
+            char ch;
+            try { ch=queue.Take(); }
+            catch (InvalidOperationException) { return -1; }
+            return ch;
+        }
+    }
+
+    static void Check(bool success,string context)
+    {
+        if (!success) throw new Exception("CoolingControl: "+context);
+    }
+
+    static void ExpectFailure(Action operation,string context)
+    {
+        try { operation(); }
+        catch (InvalidOperationException) { return; }
+        throw new Exception("No failure: "+context);
+    }
+
+    static void VerifyPipeRelease(bool close)
+    {
+        var hardware=new Hardware();
+        var input=new PipeInput();
+        var output=new StringWriter();
+        using (var owner=Process.GetCurrentProcess())
+        {
+            string first=FanWorker.Encode(new FanCommand { Points=FanCurve.Preset(0).Pack(),Delay=15,Hysteresis=3 });
+            var task=Task.Run(()=>FanWorker.RunLease(hardware,1,owner,input,output));
+            input.Send(first);
+            Check(hardware.Applied.Wait(2000),"first command starts explicitly");
+            if (close) input.End();
+            Check(task.Wait(5000),"worker terminates after EOF or timeout");
+            if (!close) input.End();
+            Check(task.Result==0 && hardware.Restored.SequenceEqual(new[]{1}) &&
+                hardware.Manual.All(value=>!value),"pipe close or timeout restores only its own fan");
+            string log=output.ToString();
+            Check(log.Contains("active ") && log.Contains("automatic "), "acknowledges active and restored state");
+            Check(close || log.Contains("warning "), "reports expired heartbeat");
+        }
+    }
+
+    internal static void Run()
+    {
+        var curve=FanCurve.Preset(0);
+        var hardware=new Hardware();
+        using (var lease=new FanLease(hardware,1))
+        {
+            Check(hardware.Speeds.Count==0,"opening is read-only");
+            Check(lease.Apply(curve,null,15,3,0)>=35,"safe minimum");
+            Check(hardware.Manual.SequenceEqual(new[]{false,true,false}),"single output selected");
+            hardware.Degrees=86;
+            int hot=lease.Apply(curve,19,15,3,500);
+            Check(hot==hardware.Maximum,"GPU safety overrides unrelated low reading and respects driver limit");
+            Check(lease.Apply(curve,19,15,3,1000)==hot && hardware.Speeds.Count==2,"no redundant writes");
+        }
+        Check(hardware.Restored.SequenceEqual(new[]{1}),"normal release restores its fan");
+
+        var existing=new Hardware();
+        existing.Manual[2]=true;
+        ExpectFailure(()=>new FanLease(existing,-1),"do not steal existing manual registration");
+        Check(existing.Speeds.Count==0 && existing.Manual[2],"existing manual owner untouched");
+
+        var partial=new Hardware { SetFailure=1 };
+        using (var lease=new FanLease(partial,-1))
+            ExpectFailure(()=>lease.Apply(curve,50,0,0,0),"mid-group write fails");
+        Check(partial.Restored.SequenceEqual(new[]{0,1}) && partial.Manual.All(value=>!value),
+            "restores written fans and the fan with incomplete acknowledgement");
+
+        var bad=new Hardware { RestoreFailure=0 };
+        var attempt=new FanLease(bad,-1);
+        attempt.Apply(curve,null,0,0,0);
+        ExpectFailure(attempt.Dispose,"failed restoration reported");
+        Check(bad.Restored.SequenceEqual(new[]{0,0,0,1,2}) && !bad.Manual[1] && !bad.Manual[2],
+            "does not skip remaining fans when one fails");
+
+        VerifyPipeRelease(true);
+        VerifyPipeRelease(false);
+        Console.WriteLine("CoolingControl tests passed");
+    }
+}

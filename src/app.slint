@@ -1,13 +1,15 @@
-import "../assets/fonts/sToolsSans-Regular.ttf";
-import "../assets/fonts/sToolsSans-SemiBold.ttf";
+import "../assets/fonts/Roboto-Regular.ttf";
+import "../assets/fonts/Roboto-SemiBold.ttf";
+import "../assets/fonts/MatrixSansPrint-Regular.ttf";
 import { ComboBox, AboutSlint } from "std-widgets.slint";
 export struct StorageRow {key:string,title:string,size:string,blocked:bool,whole:bool}
 import {Card,Device,RouteRow,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Drop,NumberField,Icon,Glyph} from "controls.slint";
 import {Dashboard,Appearance,Navigation} from "catalog.slint";
 export component Hub inherits Window {
- default-font-family:"sTools Sans";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
+ default-font-family:root.matrix ? "Matrix Sans Print":"Roboto";title:"sTools " + root.version;no-frame:true;icon:@image-url("../assets/stools.svg");background:Theme.base;preferred-width:1020px;preferred-height:694px;min-width:855px;min-height:570px;
  in property<string> version;
  in-out property<bool> mint <=> Theme.mint;
+ in-out property<bool> matrix <=> Theme.matrix;
  in-out property<bool> overview;
  in property<[Card]> featured;
  in property<Card> selection;
@@ -36,6 +38,9 @@ export component Hub inherits Window {
  in-out property<length> scroll-y;
  in-out property<int> widget-scale:100;
  in property<bool> widget-enabled;
+ in property<bool> widget-pinned;
+ in-out property<string> battery-edit;
+ in-out property<string> battery-draft;
  in-out property<string> capture-folder;
  in-out property<bool> capture-active;
  in property<[int]> peaks;
@@ -66,6 +71,7 @@ export component Hub inherits Window {
  in property<[string]> assigned;
  in property<string> routing-note;
  in property<string> cycle-key;
+ in property<string> cycle-all-key;
  in-out property<int> bus;
  in-out property<bool> bus-ready;
  in-out property<bool> virtual-audio;
@@ -112,7 +118,7 @@ export component Hub inherits Window {
  callback action(string,string,int);
  private property<bool> compact;
  private property<string> hint;
- changed page=>{hint="";}
+ changed page=>{hint="";battery-edit="";}
  changed mixer=>{hint="";}
  changed width => {compact=root.height<680px || root.width<970px;}
  changed height => {compact=root.height<680px || root.width<970px;}
@@ -297,12 +303,15 @@ export component Hub inherits Window {
  Soft{height:200px;clip:true;AboutSlint{}}
  Btn{label:"Лицензии компонентов";hit=>{root.action("licenses","",0);}} Rectangle{vertical-stretch:1;}}
  if root.page=="eq":VerticalLayout{spacing:root.compact || root.top-tabs ? 6px:11px;
-  HorizontalLayout{height:40px;spacing:14px;
+  HorizontalLayout{height:38px;spacing:12px;
    Btn{label:"‹  Звук";width:85px;hit=>{root.nav("audio");}}
    Txt{text:root.eq-title;font-weight:600;horizontal-stretch:1;font-size:14px;}
-   Drop{width:137px;menu-width:205px;label:"Свой";options:root.personal-preset ? ["Ровно","Бас","Голос","Игры","Кино","Ночь","Мой пресет","Сохранить текущий"] : ["Ровно","Бас","Голос","Игры","Кино","Ночь","Сохранить текущий"];current:root.preset-index;pick(i)=>{root.action("preset","",i);}}
+   Drop{width:145px;height:38px;menu-width:205px;align-right:true;label:"Свой";options:root.personal-preset ? ["Ровно","Бас","Голос","Игры","Кино","Ночь","Мой пресет","Сохранить текущий"] : ["Ровно","Бас","Голос","Игры","Кино","Ночь","Сохранить текущий"];current:root.preset-index;pick(i)=>{root.action("preset","",i);}}
    Btn{label:root.eq-details ? "К графику" : "Эффекты";width:102px;selected:root.eq-details;hit=>{root.eq-details=!root.eq-details;}}
-   Switch{label:"Обработка звука";on:!root.bypass;hit=>{root.action("bypass","",0);}}
+   Rectangle{width:134px;height:38px;
+    Txt{x:0;y:0;width:effect-toggle.x - 8px;height:parent.height;text:"Обработка";font-size:13px;color:Theme.sub;}
+    effect-toggle:=Switch{x:parent.width - self.width;y:(parent.height - self.height)/2;label:"Обработка звука";on:!root.bypass;hit=>{root.action("bypass","",0);}}
+   }
   }
   if !root.eq-details:Rectangle{min-height:132px;vertical-stretch:1;border-radius:16px;background:Theme.low.with-alpha(0.58);
    graph:=Rectangle{x:45px;y:15px;width:parent.width - 74px;height:parent.height - 48px;
@@ -339,16 +348,18 @@ export component Hub inherits Window {
     }
    }
   }
-  if !root.eq-details && root.point-count>0:HorizontalLayout{height:35px;spacing:10px;
-    Txt{text:"№ "+(root.selected-band+1);width:38px;font-size:13px;font-weight:600;}
-    Drop{menu-width:174px;up:true;label:"Тип фильтра";options:["Колокол","Низкая полка","Высокая полка","Срез низких","Срез высоких","Режекторный"];current:root.shapes[root.selected-band] - 1;
+  if !root.eq-details && root.point-count>0:HorizontalLayout{height:36px;spacing:8px;
+    Rectangle{horizontal-stretch:1;}
+    Txt{text:"Точка "+(root.selected-band+1);width:57px;font-size:13px;font-weight:600;}
+    Drop{width:146px;menu-width:174px;up:true;label:"Тип фильтра";options:["Колокол","Низкая полка","Высокая полка","Срез низких","Срез высоких","Режекторный"];current:root.shapes[root.selected-band] - 1;
      pick(i)=>{root.action("shape",""+root.selected-band,i+1);}}
     NumberField{width:114px;value:root.freqs[root.selected-band];suffix:"Гц";set(v)=>{root.action("freq",""+root.selected-band,v);}}
     NumberField{width:96px;value:root.gains[root.selected-band];suffix:"дБ";enabled:root.shapes[root.selected-band]<4;set(v)=>{root.action("gain",""+root.selected-band,v);}}
     NumberField{width:82px;value:root.widths[root.selected-band];suffix:"Q";set(v)=>{root.action("width",""+root.selected-band,v);}}
     FlatButton{width:42px;icon-only:true;glyph:@image-url("../assets/trash.svg");label:"Удалить точку";hit=>{root.action("point-del",""+root.selected-band,0);}}
+    Rectangle{horizontal-stretch:1;}
   }
-  if !root.eq-details:Txt{text:root.point-count<10 ? "Щелчок по графику добавит точку. ПКМ удалит её. Колесо меняет ширину Q." : "Все 10 точек заняты. ПКМ удалит точку. Колесо меняет ширину Q.";height:20px;font-size:12px;color:Theme.sub;}
+  if !root.eq-details:Txt{text:root.point-count<10 ? "Щелчок по графику добавит точку. ПКМ удалит её. Колесо меняет ширину Q." : "Все 10 точек заняты. ПКМ удалит точку. Колесо меняет ширину Q.";height:20px;font-size:12px;color:Theme.sub;horizontal-alignment:center;}
   if !root.eq-details:HorizontalLayout{height:38px;spacing:14px;
     for label[i] in ["Бас","Голос","Верх"]:HorizontalLayout{spacing:7px;
       Txt{text:label;width:46px;font-size:13px;}
@@ -418,7 +429,12 @@ export component Hub inherits Window {
       Txt{text:root.cycle-key;font-size:13px;color:Theme.sub;width:144px;horizontal-alignment:right;}
       Btn{width:132px;label:"Переключить";hit=>{root.action("route-cycle","",root.bus);}}
     }
-    Txt{text:"Первое подключённое устройство получает звук. При отключении sTools выберет следующее.";wrap:word-wrap;font-size:13px;color:Theme.sub;height:34px;}
+    if root.bus!=2:HorizontalLayout{height:36px;spacing:12px;
+      Txt{text:"Общий выход Gaming и Chat";font-size:14px;color:Theme.sub;horizontal-stretch:1;}
+      Txt{text:root.cycle-all-key;font-size:13px;color:Theme.sub;width:144px;horizontal-alignment:right;}
+      Btn{width:132px;label:"Оба канала";hit=>{root.action("route-cycle-all","",0);}}
+    }
+    Txt{text:"sTools выбирает первое доступное устройство. Исключения действуют только для этого канала.";wrap:word-wrap;font-size:13px;color:Theme.sub;height:34px;}
     order:=ScrollPane{
      position<=>root.scroll-y;
      property<length> head:max(1,root.priorities.length)*51px;
@@ -429,9 +445,10 @@ export component Hub inherits Window {
        HorizontalLayout{height:34px;padding-left:9px;padding-right:10px;spacing:12px;
         Txt{text:""+(i+1);width:29px;font-weight:600;horizontal-alignment:center;color:p.selected ? Theme.accent : Theme.sub;}
         Txt{text:p.title;horizontal-stretch:1;font-size:14px;color:p.online ? Theme.ink:Theme.sub;}
-        Txt{text:p.selected ? "Выбрано": p.online ? "В резерве" : "Отключено";width:95px;font-size:13px;color:p.selected ? Theme.accent:Theme.sub;}
-        FlatButton{label:"↑";width:39px;hit=>{root.action("route-move",p.key,-1);}}
-        FlatButton{label:"↓";width:39px;hit=>{root.action("route-move",p.key,1);}}
+        Txt{text:p.excluded ? "Исключено":p.selected ? "Выбрано": p.online ? "В резерве" : "Отключено";width:98px;font-size:13px;color:p.selected ? Theme.accent:Theme.sub;}
+        FlatButton{label:p.excluded ? "Вернуть":"Исключить";width:96px;hit=>{root.action("route-exclude",p.key,0);}}
+        if !p.excluded:FlatButton{label:"↑";width:39px;hit=>{root.action("route-move",p.key,-1);}}
+        if !p.excluded:FlatButton{label:"↓";width:39px;hit=>{root.action("route-move",p.key,1);}}
         if !p.online:FlatButton{width:36px;icon-only:true;glyph:@image-url("../assets/trash.svg");label:"Забыть";hit=>{root.action("route-forget",p.key,0);}}
        }
      }
@@ -467,8 +484,9 @@ export component Hub inherits Window {
   Rectangle{vertical-stretch:1;}
  }
  if root.page=="audio" || root.page=="brightness" ||root.page=="battery":VerticalLayout{spacing:10px;
- if root.page=="battery":HorizontalLayout{height:42px;spacing:16px;
+ if root.page=="battery":HorizontalLayout{height:42px;spacing:8px;
   Btn{width:165px;selected:root.widget-enabled;label:root.widget-enabled ? "Скрыть виджет" : "Показать виджет";hit=>{root.action("widget","",0);}}
+  Btn{width:145px;selected:root.widget-pinned;label:root.widget-pinned ? "Поверх окон ✓":"Поверх окон";hit=>{root.action("widget-pinned","",0);}}
   Txt{text:"Размер";width:67px;}
   Rail{value:round((root.widget-scale - 75)*100/125);set(v)=>{root.action("widget-scale","",75 + round(v/4)*5);}}
   Txt{text:root.widget-scale+" %";width:62px;}
@@ -544,26 +562,38 @@ export component Hub inherits Window {
   property<bool> audio:root.page=="audio";
   property<length> top: self.audio && root.output-count>0 ? 31px : 0px;
   property<length> split:self.audio && root.output-count<root.devices.length ? 35px : 0px;
-  viewport-height:root.devices.length*74px+self.top+self.split;
+  property<length> row-height:self.audio ? 88px:74px;
+  viewport-height:root.devices.length*self.row-height+self.top+self.split;
   if devices-list.top>0px:Txt{x:10px;y:0px;width:92px;height:28px;text:"Выход";font-size:15px;font-weight:600;color:Theme.dark ? #70bdf5 : #186aa1;}
-  if devices-list.split>0px:Rectangle{y:devices-list.top+root.output-count*74px;height:32px;width:devices-list.visible-width;
+  if devices-list.split>0px:Rectangle{y:devices-list.top+root.output-count*devices-list.row-height;height:32px;width:devices-list.visible-width;
     Txt{x:10px;y:0px;width:70px;height:31px;text:"Вход";font-size:15px;font-weight:600;color:Theme.dark ? #50cdb9 : #157560;}
     Rectangle{x:73px;width:parent.width - 82px;height:1px;background:Theme.sub.with-alpha(0.58);}
   }
-  for d[idx] in root.devices:Rectangle{height:74px;y:devices-list.top + idx*74px+(idx>=root.output-count ? devices-list.split : 0px);width:devices-list.visible-width;
- Soft{x:9px;y:5px;width:parent.width - 24px;height:60px;
+  for d[idx] in root.devices:Rectangle{height:devices-list.row-height;y:devices-list.top + idx*devices-list.row-height+(idx>=root.output-count ? devices-list.split : 0px);width:devices-list.visible-width;
+ Soft{x:9px;y:5px;width:parent.width - 24px;height:devices-list.audio ? 76px:60px;
  HorizontalLayout{padding:8px;spacing:12px;
- VerticalLayout{horizontal-stretch:1;
+ VerticalLayout{horizontal-stretch:1;spacing:root.page=="audio" ? 4px:0px;
  Rectangle{height:root.page=="battery" || d.level<0 ? 39px:19px;clip:true;
-  Txt{width:parent.width;height:parent.height;text:root.page=="audio" ? d.name+(d.primary ? "  ·  Основной":"") : d.title;wrap:root.page=="battery" ? word-wrap : no-wrap;font-weight:600;font-size:14px;}
-  TouchArea{changed has-hover=>{root.hint=self.has-hover ? d.title : "";}}
+  late-name:=Txt{visible:root.battery-edit!=d.key || root.page!="battery";width:parent.width;height:parent.height;text:root.page=="audio" ? d.name+(d.primary ? "  ·  Основной":"") : d.title;wrap:root.page=="battery" ? word-wrap : no-wrap;font-weight:600;font-size:14px;}
+  TouchArea{enabled:late-name.visible;changed has-hover=>{root.hint=self.has-hover ? d.title : "";}}
+  Rectangle{visible:!late-name.visible;border-radius:8px;background:Theme.low;border-width:1px;border-color:Theme.accent;
+   FocusScope{key-pressed(e)=>{if e.text==Key.Escape {root.battery-edit="";return accept;}return reject;}
+    name-input:=TextInput{x:10px;width:parent.width - 20px;single-line:true;text<=>root.battery-draft;color:Theme.ink;vertical-alignment:center;
+     accessible-label:"Название устройства";accepted=>{root.action("battery-name-save",d.key,0);}
+    }
+   }
+  }
  }
  if root.page=="audio" && !d.session && idx<root.peaks.length && root.peaks[idx]>=0:Rectangle{height:3px;background:Theme.low;Rectangle{x:0;width:parent.width * root.peaks[idx] / 100;background:#27c5a5;}}
  if root.page!="battery" && d.level>=0:Rail{tint:root.page!="audio" ? Theme.accent : d.output ? #459de0 : #19b99c;value:d.level;set(v)=>{root.action("set",d.key,v);}}
  }
  Txt{text:d.level==-2 ? "Заряжается" : d.level<0 ? (root.page=="brightness" ? "Поиск…" : "Нет данных") : d.level+" %";width:d.level<0 ? 108px : 57px;font-weight:700;}
- if root.page=="battery":Btn{width:46px;icon-only:true;glyph:@image-url("../assets/pencil.svg");label:"Переименовать";hit=>{root.action("rename-battery",d.key,0);}}
- if root.page=="battery":Btn{width:46px;icon-only:true;selected:root.widget-enabled && d.included;glyph:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][d.symbol];label:"Значок и показ на виджете";hit=>{root.action("rename-battery",d.key,1);}}
+ if root.page=="battery":Btn{width:46px;icon-only:true;glyph:root.battery-edit==d.key ? @image-url("../assets/done.svg"):@image-url("../assets/pencil.svg");label:root.battery-edit==d.key ? "Сохранить имя":"Переименовать";
+  hit=>{if root.battery-edit==d.key {root.action("battery-name-save",d.key,0);} else {root.action("battery-name",d.key,0);name-input.focus();name-input.select-all();}}}
+ if root.page=="battery":Btn{width:46px;icon-only:true;selected:d.included;glyph:d.included ? @image-url("../assets/preview.svg"):@image-url("../assets/eye-off.svg");label:d.included ? "Убрать из виджета":"Показывать на виджете";hit=>{root.action("battery-visible",d.key,0);}}
+ if root.page=="battery":Drop{width:53px;align-right:true;menu-width:153px;icon-only:true;label:"Значок устройства";current:d.symbol;
+  glyph:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][d.symbol];
+  options:["Батарея","Мышь","Клавиатура","Наушники","Геймпад"];pick(i)=>{root.action("battery-icon",d.key,i);}}
  if root.page=="brightness":Btn{width:115px;label:"Настроить";hit=>{root.action("display",d.key,0);}}
  if root.page=="audio" && !d.session:FlatButton{width:102px;label:d.preferred ? "Убрать" : "Приоритет";accent:d.preferred;hit=>{root.action("prefer",d.key,0);}}
  if root.page=="audio" && !d.session:FlatButton{label:"EQ";width:46px;hit=>{root.action("eq",d.key,0);}}
@@ -591,14 +621,14 @@ component BrightAction inherits Rectangle {
     in property<bool> selected;
     in property<bool> available: true;
     callback hit();
-    private property<color> accent: mint ? (night ? #83dcca : #222831) : night ? #ff794e : #d63b10;
-    private property<color> ink: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f6f8 : #18191c;
-    private property<color> on-accent: night ? #132c29 : #ffffff;
+    private property<color> accent: mint ? (night ? #e5e8ee : #222831) : night ? #ff794e : #bc3710;
+    private property<color> ink: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f4f3 : #262528;
+    private property<color> on-accent: night ? #1b2025 : #ffffff;
     border-radius: (mint ? 14px : 9px) * factor;
     border-width: 1px;
     border-color: mint ? (focus.has-focus ? (selected ? on-accent : accent) : transparent)
         : focus.has-focus || (tap.has-hover && available) ? accent : ink.with-alpha(0.13);
-    background: mint ? (selected ? accent : tap.pressed ? (night ? #343b43 : #e1e6eb)
+    background: mint ? (selected ? accent : tap.pressed ? (night ? #343b43 : #e7edf0)
         : tap.has-hover && available ? (night ? #2c3037 : #eef0f4) : night ? #202226 : #ffffff)
         : tap.pressed || selected ? accent.with-alpha(0.15)
         : tap.has-hover && available ? ink.with-alpha(0.12) : ink.with-alpha(0.055);
@@ -626,7 +656,8 @@ component BrightAction inherits Rectangle {
 }
 
 export component BrightPanel inherits Window {
-    default-font-family: "sTools Sans";
+    in property<bool> matrix;
+    default-font-family: matrix ? "Matrix Sans Print":"Roboto";
     title: "sTools · Яркость";
     no-frame: true;
     always-on-top: true;
@@ -645,11 +676,11 @@ export component BrightPanel inherits Window {
     callback toggle-sync();
     callback drag(int);
     callback adjust(int);
-    background: mint ? (night ? #151619 : #f5f6f8) : night ? #191a1d : #f6f5f3;
-    private property<color> fg: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f6f8 : #18191c;
-    private property<color> muted: mint ? (night ? #b2b7c0 : #60656e) : night ? #b3b7be : #62656b;
-    private property<color> accent: mint ? (night ? #83dcca : #006b60) : night ? #ff794e : #d63b10;
-    private property<color> track: mint ? (night ? #343b43 : #e1e6eb) : muted;
+    background: mint ? (night ? #151619 : #f5f6f8) : night ? #1b1d21 : #e9e6e2;
+    private property<color> fg: mint ? (night ? #f3f4f6 : #202328) : night ? #f5f4f3 : #262528;
+    private property<color> muted: mint ? (night ? #b2b7c0 : #575f69) : night ? #bbbcc2 : #625f60;
+    private property<color> accent: mint ? (night ? #83dcca : #006b60) : night ? #ff794e : #bc3710;
+    private property<color> track: mint ? (night ? #343b43 : #e7edf0) : muted;
     private property<length> row-height: 84px * factor;
     preferred-width: 372px * factor;
     preferred-height: ((warning && screens.length > 0) ? 125px : 98px) * factor

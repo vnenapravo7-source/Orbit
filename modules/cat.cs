@@ -20,7 +20,8 @@ internal static class Sphynx
     internal const string Archive = "KuroCat-Sphynx-Windows-x64.zip";
     internal const long Size = 12457493;
     internal const string Digest = "be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd";
-    const string Source = "https://github.com/vnenapravo7-source/KuroCat-Sphynx/releases/download/" + Version + "/" + Archive;
+    internal const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/bb36ce8c12adc27c9245509554c780166fa9e9bb/" + Archive;
+    internal const string Mirror = "https://github.com/vnenapravo7-source/Orbit/raw/bb36ce8c12adc27c9245509554c780166fa9e9bb/" + Archive;
     const string Executable = "KuroCat.exe";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -87,7 +88,7 @@ internal static class Sphynx
     }
 
     // Some networks return an HTTP error on the human-readable release URL,
-    // yet serve the exact same public asset through GitHub's binary API.
+    // yet serve the same public asset through GitHub's alternate raw URL.
     // Retry once only for a transport error. A local I/O error, a certificate
     // failure or an unexpected file must still stop the installation.
     internal static void Acquire(Portable p, Action<string> fetch)
@@ -114,7 +115,7 @@ internal static class Sphynx
             }
         }
         Check(p);
-        fetch(Portable.SphynxAsset);
+        fetch(Mirror);
     }
 
     internal static string Download(Portable p, string root)

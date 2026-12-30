@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Diagnostics;
 using System.Text;
-using System.Threading.Tasks;
 
 partial class Tool : Orbit
 {
@@ -50,29 +49,7 @@ partial class Tool : Orbit
             using (var target = File.Open(Path.Combine(folder,name), FileMode.Create, FileAccess.Write)) stream.CopyTo(target);
         }
     }
-    static string Expand(string template,string text,DateTime now)
-    {
-        return template.Replace("{дата}",now.ToString("dd.MM.yyyy"))
-                       .Replace("{время}",now.ToString("HH:mm")).Replace("{текст}",text);
-    }
-    static string ReplaceLiteral(string source,string key,string replacement)
-    {
-        if (String.IsNullOrEmpty(key)) throw new FormatException("Введите сокращение для замены.");
-        var result = new System.Text.StringBuilder();
-        int at = 0, match;
-        while ((match=source.IndexOf(key,at,StringComparison.Ordinal))>=0)
-        {
-            if (result.Length+match-at+replacement.Length>32000) throw new FormatException("Результат больше 32 000 символов.");
-            result.Append(source,at,match-at).Append(replacement);
-            at=match+key.Length;
-        }
-        if (result.Length+source.Length-at>32000) throw new FormatException("Результат больше 32 000 символов.");
-        return result.Append(source,at,source.Length-at).ToString();
-    }
-    readonly string templatePath=Path.Combine(Root,"text-templates.json");
     readonly string hintPath=Path.Combine(Root,"layout-hints.txt");
-    readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=1024*1024};
-    Dictionary<string,string> entries=new Dictionary<string,string>();
     readonly Label status=MediaStyle.Label("",620,42);
     readonly List<MediaPage> pages=new List<MediaPage>();
     readonly List<MediaButton> tabs=new List<MediaButton>();
@@ -142,91 +119,33 @@ partial class Tool : Orbit
         Row(Choose(label,width,()=>Info(EffectiveKey(key)==Keys.None ? EnableShortcut : hint)),
             MediaStyle.Label(title,602-width));
     }
-    void Overview()
+    readonly string autoPath=Path.Combine(Root,"layout-auto.txt");
+    bool autoLayout;
+    void LayoutSettings()
     {
-        Tab("Действия",116);
-        Row(Title("Работает в фоне"));
-        Row(Description("Поставьте курсор после слова или выделите фразу в редакторе. Закрытие этого окна оставляет команды доступными.",48));
-        ShortcutRow(Keys.L,"Исправить раскладку RU ↔ EN","Выделите ghbdtn и нажмите "+CompactHotkey(Keys.L)+", чтобы получить «привет».");
-        ShortcutRow(Keys.R,"Открыть меню рядом с текстом","Если текст не выделен, шаблон вставится в позицию курсора.");
-        Row(Description("В меню доступны регистр, пробелы, пояснения и шаблоны. Если выделить приглашение с датой и временем, можно добавить напоминание.",51));
-        var hints=new MediaCheck("Подсказывать раскладку у курсора",460,File.Exists(hintPath) && File.ReadAllText(hintPath)=="1");
-        SetHints(hints.Checked);
-        hints.CheckedChanged+=delegate {
-            try {Write(hintPath,hints.Checked?"1":"0"); SetHints(hints.Checked);}
-            catch(Exception e){Info(e.Message);}
-        };
-        Row(hints);
-        Row(Description("В обычных полях Windows нажмите подсказку или горячую клавишу, даже сразу после пробела. История ввода не ведётся.",45));
-        Row(Choose("Шаблоны",142,()=>Switch(1)),Choose("Доступ к сайтам",176,()=>Switch(2)),Choose("Помощь в Windows",185,()=>Switch(3)));
-    }
-    void Templates()
-    {
-        Tab("Шаблоны",122);
-        Row(Title("Быстрые ответы"));
-        if(File.Exists(templatePath))
-        {
+        Tab("Раскладка",124);
+        ShortcutRow(Keys.L,"Исправить раскладку RU ↔ EN","Выделите текст или поставьте курсор после слова.");
+        ShortcutRow(Keys.U,"Отменить автозамену","Сразу после исправления нажмите сочетание. Оно вернёт исходный текст и прежнюю раскладку.");
+        var automatic=new MediaCheck("Автоматически исправлять раскладку RU ↔ EN",Line,autoLayout);
+        var hints=new MediaCheck("Подсказывать раскладку у курсора",Line,File.Exists(hintPath) && File.ReadAllText(hintPath)=="1");
+        automatic.CheckedChanged+=delegate {
             try
             {
-                if(new FileInfo(templatePath).Length>1024*1024) throw new IOException("Размер больше 1 МиБ.");
-                var data=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(templatePath));
-                if(data==null || data.Count>100 || data.Any(item=>String.IsNullOrWhiteSpace(item.Key) ||
-                    item.Key.Length>64 || item.Value==null || item.Value.Length>4000))
-                    throw new FormatException("Неверный формат шаблонов.");
-                entries=data;
+                WatchLayout(automatic.Checked);
+                Write(autoPath,automatic.Checked?"1":"0");
+                autoLayout=automatic.Checked;
+                SetHints(hints.Checked);
             }
-            catch(Exception e){Row(Description("Не удалось загрузить шаблоны. "+e.Message));return;}
-        }
-        else entries.Add(";ответ","Добрый день!\r\n\r\n{текст}\r\n\r\n{дата}");
-        var list=new MediaChoice("Выберите шаблон",246);
-        var key=Entry("Сокращение",180,64);
-        var body=new TextBox{AccessibleName="Текст шаблона",Multiline=true,MaxLength=4000,
-            Width=Line-24,Height=118,ScrollBars=ScrollBars.None,Dock=DockStyle.Fill,AcceptsReturn=true};
-        var frame=new Panel{Padding=new Padding(12),Width=Line,Height=133,BackColor=MediaStyle.Surface};
-        frame.Controls.Add(body);
-        frame.Paint+=(s,e)=>{e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            MediaStyle.Pill(e.Graphics,new Rectangle(1,1,frame.Width-3,frame.Height-3),14,body.BackColor,body.Focused?MediaStyle.Accent:MediaStyle.Edge);};
-        body.GotFocus+=delegate{frame.Invalidate();};body.LostFocus+=delegate{frame.Invalidate();};
-        list.SelectedIndexChanged+=delegate {
-            var name=list.SelectedItem as string;
-            key.Text=name??""; body.Text=name==null?"":entries[name];
+            catch(Exception e) { WatchLayout(autoLayout); Info(e.Message); }
         };
-        Action<string> refresh=name=>{
-            var keys=entries.Keys.OrderBy(x=>x).ToArray();
-            list.Set(keys,Math.Max(0,Array.IndexOf(keys,name)));
+        hints.CheckedChanged+=delegate {
+            try { Write(hintPath,hints.Checked?"1":"0"); SetHints(hints.Checked); }
+            catch(Exception e) { Info(e.Message); }
         };
-        refresh(null);
-        Row(list,Choose("Новый",110,delegate{key.Clear();body.Clear();key.Focus();}),
-            MediaStyle.Label("Сокращение",105),new MediaInput(key){Width=126});
-        Row(Description(EffectiveKey(Keys.R)==Keys.None ? "Для вставки шаблонов назначьте клавиши меню в настройках sTools." : "Вставляйте из меню "+CompactHotkey(Keys.R)+" или напечатайте сокращение и выберите «Раскрыть сокращение».",45));
-        Row(frame);
-        Row(Description("{текст}   выделение       {дата}   сегодня       {время}   текущее время",33));
-        string removeKey=null;
-        Action<bool> persist=remove=>{
-            string name=key.Text.Trim();
-            if(name.Length==0 || name.Length>64) throw new FormatException("Введите сокращение до 64 символов.");
-            var next=new Dictionary<string,string>(entries);
-            if(remove)
-            {
-                if(!next.Remove(name)) throw new FormatException("Выберите сохранённый шаблон.");
-                if(removeKey!=name){removeKey=name;Info("Чтобы удалить шаблон «"+name+"», нажмите «Удалить» ещё раз.");return;}
-            }
-            else
-            {
-                if(body.TextLength==0) throw new FormatException("Введите текст шаблона.");
-                next[name]=body.Text;
-                if(next.Count>100) throw new FormatException("Можно сохранить до 100 шаблонов.");
-            }
-            Write(templatePath,json.Serialize(next));
-            removeKey=null; entries=next; refresh(name);
-            if(entries.Count==0) {key.Clear();body.Clear();}
-            Info(remove?"Шаблон удалён.":EffectiveKey(Keys.R)==Keys.None ? "Шаблон сохранён. "+EnableShortcut : "Шаблон доступен по "+CompactHotkey(Keys.R)+".");
-        };
-        body.TextChanged+=delegate{removeKey=null;};
-        key.TextChanged+=delegate{removeKey=null;};
-        Row(Choose("Сохранить",152,()=>persist(false),true),
-            Choose("Пример",117,()=>Info(Expand(body.Text,"Ваше выделение",DateTime.Now).Replace("\r\n"," ").Trim())),
-            Choose("Удалить",121,()=>persist(true)));
+        SetHints(hints.Checked);
+        Row(automatic);
+        Row(hints);
+        Row(Description("Автозамена срабатывает после пробела в поддерживаемых полях Windows, когда исправленное слово распознано уверенно.",46));
     }
     string PolicyFile {get{return Path.Combine(browserFolder,"policy.json");}}
     Policy permissions=new Policy();
@@ -240,7 +159,7 @@ partial class Tool : Orbit
         }
         var mode=new MediaChoice("Доступ к страницам",225,"Выключено","По запросу","Выбранные сайты");
         mode.SelectedIndex=permissions.mode>=0 && permissions.mode<3?permissions.mode:0;
-        var sites=Entry("Домены HTTPS через запятую",344,4096);
+        var sites=Entry("Домены HTTPS через запятую",332,4096);
         sites.Text=String.Join(", ",permissions.sites??new string[0]);
         var domains=new MediaInput(sites);
         var audit=new MediaCheck("Предупреждения о подписках",300,permissions.audit);
@@ -252,10 +171,22 @@ partial class Tool : Orbit
         var offer=new MediaCheck("Подхватывать выделение при открытии расширения",Line,permissions.offer);
         var model=new MediaCheck("Использовать модель браузера для краткого пересказа отзывов",Line,permissions.model);
         Row(Title("Расширение для Chrome и Edge"));
-        Row(mode,domains);
-        Row(Description("Работает по нажатию на значок или Alt + Shift + Y на странице HTTPS. В режиме выбранных сайтов введите домены через запятую.",46));
-        Row(audit,forms); Row(translate,spell); Row(draft,explain); Row(offer); Row(model);
-        Row(Description("Перевод и пересказ могут потребовать загрузки моделей браузера по запросу. sTools не получает пароли и банковские данные.",45));
+        var location=Entry("Папка расширения",Line,32767);
+        location.ReadOnly=true;
+        location.Text=browserFolder;
+        location.Width=Line-26;
+        Row(new MediaInput(location));
+        var openFolder=Choose("Открыть папку",146,delegate {
+            if(!File.Exists(Path.Combine(browserFolder,"manifest.json"))) { Info("Сначала подготовьте расширение."); return; }
+            Process.Start(browserFolder);
+        });
+        var copyPath=Choose("Копировать путь",144,delegate {
+            Clipboard.SetText(browserFolder);
+            Info("Путь к расширению скопирован");
+        });
+        Row(mode);
+        Row(domains);
+        Action refresh=null;
         var save=Choose("Подготовить расширение",237,delegate {
             var next=new Policy {mode=mode.SelectedIndex,sites=mode.SelectedIndex==2?Sites(sites.Text):new string[0],
                 audit=audit.Checked,forms=forms.Checked,translate=translate.Checked,spelling=spell.Checked,
@@ -268,18 +199,25 @@ partial class Tool : Orbit
                     WriteResource(browserFolder,name);
             }
             Write(PolicyFile,serializer.Serialize(next));permissions=next;
+            refresh();
             if(next.mode==0){Info("Доступ отключён. Закройте открытое окно расширения.");return;}
             Info("На странице chrome://extensions или edge://extensions включите режим разработчика. Загрузите распакованное расширение из этой папки или обновите его.");
             Process.Start(browserFolder);
         },true);
-        Action refresh=delegate{
+        refresh=delegate{
             domains.Visible=mode.SelectedIndex==2;
             audit.Enabled=forms.Enabled=translate.Enabled=spell.Enabled=draft.Enabled=explain.Enabled=offer.Enabled=mode.SelectedIndex!=0;
             model.Enabled=mode.SelectedIndex!=0 && explain.Checked;
-            save.Text=mode.SelectedIndex==0?"Отключить доступ":"Подготовить расширение";
+            bool disabling=mode.SelectedIndex==0 && permissions.mode!=0;
+            save.Text=disabling ? "Отключить доступ" : "Подготовить расширение";
+            save.Enabled=mode.SelectedIndex!=0 || disabling;
         };
         mode.SelectedIndexChanged+=delegate{refresh();};explain.CheckedChanged+=delegate{refresh();};
-        Row(save,Choose("Как установить",168,()=>Info("На странице chrome://extensions или edge://extensions включите режим разработчика и загрузите папку расширения sTools.")));
+        Row(save,openFolder,copyPath);
+        Row(Description("Выберите доступ и подготовьте расширение. В chrome://extensions или edge://extensions включите режим разработчика и загрузите эту папку как распакованное расширение.",58));
+        Row(Description("На открытой странице HTTPS нажмите значок расширения или Alt + Shift + Y.",36));
+        Row(audit,forms); Row(translate,spell); Row(draft,explain); Row(offer); Row(model);
+        Row(Description("Перевод и пересказ могут потребовать загрузки моделей браузера по запросу. sTools не получает пароли и банковские данные.",45));
         refresh();
     }
     protected override void StartModule()
@@ -289,8 +227,18 @@ partial class Tool : Orbit
         status.Dock=DockStyle.Bottom;status.ForeColor=MediaStyle.Accent;
         Controls.Add(surface);Controls.Add(status);Controls.Add(strip);
         Hotkey(Keys.L,()=>Command(Keys.L));
-        Hotkey(Keys.R,()=>Command(Keys.R));
-        Overview();Templates();Browser();Tools();Meetings();Switch(0);
+        Hotkey(Keys.U,UndoLayout);
+        RegisterTranslation();
+        autoLayout=File.Exists(autoPath) && File.ReadAllText(autoPath)=="1";
+        string layoutError=null;
+        if(autoLayout)
+        {
+            try { WatchLayout(true); }
+            catch(Exception e) { autoLayout=false; layoutError=e.Message; }
+        }
+        LayoutSettings(); TranslationSettings(); Browser(); Switch(0);
+        if(layoutError!=null) Info(layoutError);
+
     }
     protected override void Open(){Reveal();}
 }

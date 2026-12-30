@@ -62,10 +62,10 @@ partial class Tool
     {
         public IntPtr window, handle;
         public string text;
-        public int start, end, selection;
+        public int start, end, selection, selectionEnd;
         public object element;
         public Point position;
-        public bool plain;
+        public bool plain, line, draft;
     }
     static readonly int CurrentPid=Process.GetCurrentProcess().Id;
     static GuiState FocusInfo(IntPtr window,out uint process)
@@ -76,23 +76,27 @@ partial class Tool
             GetForegroundWindow()!=window) return new GuiState();
         return state;
     }
-    static Target ReadTarget(IntPtr window,bool allowWord,bool nativeOnly)
+    static Target ReadTarget(IntPtr window,bool allowWord,bool nativeOnly,bool line=false,bool draft=false)
     {
         uint pid;
         var info=FocusInfo(window,out pid);
         if(info.focus==IntPtr.Zero) return null;
         var point=new Point(info.left+6,info.bottom+6);
         if(info.caret==IntPtr.Zero || !ClientToScreen(info.caret,ref point)) point=Cursor.Position;
-        if(!EditClass(info.focus))
+        bool native=EditClass(info.focus);
+        if(!native || draft)
         {
-            if(nativeOnly) return null;
+            if(nativeOnly && !native) return null;
             // Keep browser access behind the separate, site-specific permission.
             using(var owner=Process.GetProcessById((int)pid))
             {
                 if(Regex.IsMatch(owner.ProcessName,@"^(chrome|msedge|firefox|browser|opera|brave|vivaldi|iexplore|msedgewebview2|keepass|keepassxc|1password|bitwarden)$",RegexOptions.IgnoreCase)) return null;
             }
-            try {return ReadAccessible(window,info.focus,pid,allowWord,point);}
-            catch(System.IO.FileNotFoundException){return null;}
+            if(!native)
+            {
+                try {return ReadAccessible(window,info.focus,pid,allowWord,point,line,draft);}
+                catch(System.IO.FileNotFoundException){return null;}
+            }
         }
         if(!PlainEdit(info.focus))return null;
         IntPtr range,length,read;
@@ -103,42 +107,67 @@ partial class Tool
         if(end<from || end>length.ToInt32() || (nativeOnly && from!=end)) return null;
         var value=new StringBuilder(length.ToInt32()+1);
         if(GetEditText(info.focus,0xd,(IntPtr)value.Capacity,value,2,120,out read)==IntPtr.Zero || end>value.Length) return null;
-        int start=(allowWord && end==from) ? WordStart(value.ToString(),from) : from;
+        string content=value.ToString();
+        int start=from, last=end;
+        if(draft) { start=0; last=content.Length; }
+        else if(end==from)
+        {
+            if(line && from>0) start=content.LastIndexOfAny(new[]{'\r','\n'},from-1)+1;
+            else if(allowWord) start=WordStart(content,from);
+        }
         return new Target{window=window,handle=info.focus,plain=true,position=point,
-            text=value.ToString(start,end-start),selection=from,start=start,end=end};
+            text=content.Substring(start,last-start),selection=from,selectionEnd=end,start=start,end=last,line=line,draft=draft};
     }
     // Keep UI Automation in separate methods. Native edit controls can be
     // serviced even if an application does not implement a UIA provider.
-    static Target ReadAccessible(IntPtr window,IntPtr handle,uint pid,bool allowWord,Point point)
+    static Target ReadAccessible(IntPtr window,IntPtr handle,uint pid,bool allowWord,Point point,bool line,bool draft)
     {
         var current=AutomationElement.FocusedElement;
         if(current==null || current.Current.IsPassword || !current.Current.IsEnabled ||
             current.Current.ProcessId!=pid || Sensitive.IsMatch(current.Current.Name+" "+current.Current.AutomationId)) return null;
         var kind=current.Current.ControlType;
-        if(kind!=ControlType.Edit && kind!=ControlType.Document) return null;
+        if(kind!=ControlType.Edit && (draft || kind!=ControlType.Document)) return null;
         object raw;
         if(!current.TryGetCurrentPattern(TextPattern.Pattern,out raw)) return null;
-        var ranges=((TextPattern)raw).GetSelection();
+        var pattern=(TextPattern)raw;
+        var ranges=pattern.GetSelection();
         if(ranges.Length!=1) return null;
-        var range=ranges[0];
+        var selection=ranges[0];
+        var range=draft ? pattern.DocumentRange : selection;
         string selected=range.GetText(32001);
         if(selected.Length>32000) return null;
         string original=selected;
-        if(allowWord && original.Length==0)
+        if(!draft && line && original.Length==0)
+        {
+            var bounds=range.Clone();
+            bounds.ExpandToEnclosingUnit(TextUnit.Line);
+            range.MoveEndpointByRange(TextPatternRangeEndpoint.Start,bounds,TextPatternRangeEndpoint.Start);
+            selected=range.GetText(8001);
+        }
+        else if(!draft && allowWord && original.Length==0)
         {
             range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Word,-1);
             selected=range.GetText(81);
             if(selected.Length>80 || selected.TrimEnd(' ').Any(Char.IsWhiteSpace)) return null;
         }
-        return new Target{window=window,handle=handle,element=new object[]{current,ranges[0]},text=selected,
-            end=selected.Length,selection=original.Length,position=point};
+        return new Target{window=window,handle=handle,element=new object[]{current,range,selection},text=selected,
+            end=selected.Length,selection=original.Length,selectionEnd=selected.Length,position=point,line=line,draft=draft};
     }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool SameAccessibleElement(Target previous,Target current)
+    {
+        var a=(object[])previous.element;
+        var b=(object[])current.element;
+        return Automation.Compare((AutomationElement)a[0],(AutomationElement)b[0]);
+    }
+
     static bool SameAccessible(Target previous,Target current)
     {
         var a=(object[])previous.element;
         var b=(object[])current.element;
         return Automation.Compare((AutomationElement)a[0],(AutomationElement)b[0]) &&
-            ((TextPatternRange)a[1]).Compare((TextPatternRange)b[1]);
+            ((TextPatternRange)a[1]).Compare((TextPatternRange)b[1]) &&
+            (!previous.draft || ((TextPatternRange)a[2]).Compare((TextPatternRange)b[2]));
     }
     static void SelectAccessible(Target current)
     {
@@ -147,13 +176,14 @@ partial class Tool
     static bool Match(Target a,Target b)
     {
         return b!=null && a.handle==b.handle && a.window==b.window && a.plain==b.plain &&
-            a.start==b.start && a.end==b.end && a.selection==b.selection && a.text==b.text &&
+            a.start==b.start && a.end==b.end && a.selection==b.selection &&
+            a.selectionEnd==b.selectionEnd && a.draft==b.draft && a.text==b.text &&
             (a.plain || SameAccessible(a,b));
     }
     static bool NativeReplace(Target current,string replacement)
     {
         IntPtr ignored;
-        if (current.selection!=current.start && Dispatch(current.handle,0xb1,(IntPtr)current.start,
+        if ((current.selection!=current.start || current.selectionEnd!=current.end) && Dispatch(current.handle,0xb1,(IntPtr)current.start,
                 (IntPtr)current.end,2,150,out ignored)==IntPtr.Zero) return false;
         return PutEditText(current.handle,0xc2,(IntPtr)1,replacement,2,250,out ignored)!=IntPtr.Zero;
     }
@@ -170,9 +200,9 @@ partial class Tool
         if(old==null) Clipboard.Clear();
         else Clipboard.SetDataObject(old,true,4,25);
     }
-    async Task<Target> Snapshot(IntPtr window,bool word)
+    async Task<Target> Snapshot(IntPtr window,bool word,bool line=false,bool draft=false)
     {
-        var task=Task.Run(()=>ReadTarget(window,word,false));
+        var task=Task.Run(()=>ReadTarget(window,word,false,line,draft));
         if(await Task.WhenAny(task,Task.Delay(1600))!=task)
             throw new TimeoutException("Приложение не ответило. Повторите действие.");
         return await task;
@@ -183,7 +213,7 @@ partial class Tool
             throw new FormatException("Допустимо до 32 000 символов обычного текста.");
         if(result==initial.text) return;
         var current=await Snapshot(initial.window,initial.start!=initial.selection ||
-            (!initial.plain && initial.selection==0 && initial.text.Length!=0));
+            (!initial.plain && initial.selection==0 && initial.text.Length!=0),initial.line,initial.draft);
         if(stopping || !Match(initial,current) || GetForegroundWindow()!=initial.window)
             throw new InvalidOperationException("Выделение изменилось. Повторите действие.");
         if(current.plain)
@@ -226,7 +256,7 @@ partial class Tool
                 if(target.text.Length==0) { Note("Выделите слово или поставьте курсор после него."); return; }
                 await Apply(target,Swap(target.text));
             }
-            else ShowTools(target);
+
         }
         catch(Exception e) { if(!stopping) Note(e.Message); }
         finally { running=false; }

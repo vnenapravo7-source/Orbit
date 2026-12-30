@@ -144,6 +144,26 @@ partial class Tool
             Action<bool,string> check=WorkbenchTests.Check;
             ui.Show();
             Application.DoEvents();
+            byte originalTheme=MintTheme.Value;
+            var previewHandle=ui.preview.Handle;
+            var cameraBounds=ui.Bounds;
+            var selected=ui.profiles.SelectedIndex;
+            ui.pages[FrameSection].SetExpanded(true);
+            foreach(byte value in new byte[]{0xa3,0xa2,0xa0,0xa1,originalTheme})
+            {
+                ui.ApplyTheme(value);
+                Application.DoEvents();
+                check(ui.preview.Handle==previewHandle && ui.Bounds==cameraBounds &&
+                    ui.profiles.SelectedIndex==selected && ui.pages[FrameSection].Expanded,
+                    "live theme preserves preview, geometry, preset and inspector");
+                check(ui.start.Parent!=null && ui.refresh.Parent==ui.start.Parent &&
+                    ui.saveView.Parent==ui.profiles.Parent &&
+                    (ui.targetMode.Parent==ui.devices.Parent)==MintTheme.Enabled &&
+                    (ui.CaptionTools!=null)==MintTheme.Enabled && ui.saveView.Primary==MintTheme.Enabled,
+                    "camera controls follow theme");
+            }
+            ui.pages[FrameSection].SetExpanded(false);
+            Application.DoEvents();
             check(ui.pages.All(group=>group.Visible && !group.Expanded && !group.Body.Visible),
                 "all settings start folded under reachable headings");
             foreach(int index in ui.navigation)
@@ -159,7 +179,7 @@ partial class Tool
                 !ui.headings.Contains("Автокадрирование"),"every group has one landmark and a hint");
             ui.SelectTab(FrameSection);
             var framing=ui.pages[FrameSection].Body;
-            check(new Control[]{ui.mirror,ui.zoom,ui.orientation,ui.frameSpeed,ui.barrel}.All(c=>c.Parent==framing) &&
+            check(new Control[]{ui.mirror,ui.zoom,ui.orientation,ui.frameSpeed,ui.frameFace,ui.frameZone,ui.barrel}.All(c=>c.Parent==framing) &&
                 ui.items.Count(e=>e.Switch.Parent==framing && (e.Item.Flag==Effect.Framing ||
                 e.Item.Flag==Effect.Lens || e.Item.Flag==Effect.Stabilize))==3,"all framing controls grouped together");
             check(ui.items.All(x=>ui.items.Count(y=>y.Item.Flag==x.Item.Flag)==1) &&
@@ -180,7 +200,7 @@ partial class Tool
             ui.detail.Value=77;
             ui.qualityMode.SelectedIndex=1;
             ui.SetEffect(Effect.Lens,true);
-            ui.frameSpeed.Value=88;
+            ui.frameSpeed.Value=88;ui.frameFace.Value=54;ui.frameZone.Value=23;
             ui.temporal.Value=28;
             check(ui.BlurPower==0,"old profiles keep full background defocus");
             ui.blur.Value=81;ui.boostBlur.Checked=true;ui.diffusion.Value=37;
@@ -190,7 +210,7 @@ partial class Tool
             ui.qualityMode.SelectedIndex=0;
             ui.targetMode.SelectedIndex=3;
             ui.detail.Value=8;
-            ui.frameSpeed.Value=14;ui.waitHorns.Value=32;
+            ui.frameSpeed.Value=14;ui.frameFace.Value=31;ui.frameZone.Value=0;ui.waitHorns.Value=32;
             ui.temporal.Value=8;
             ui.boostBlur.Checked=false;ui.blur.Value=25;ui.diffusion.Value=95;
             ui.separation.Value=10;ui.edgeStability.Value=32;ui.depthAmount.Value=0;
@@ -212,6 +232,10 @@ partial class Tool
             check(ui.ResolutionHeight==2160,"preset must keep the manually selected output");
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.frameSpeed.Value==88 && ui.waitHorns.Value==32,"restore framing speed independently of gesture delays");
+            var framingOptions=new CameraOptions();
+            ui.InspectorOptions(framingOptions);
+            check(framingOptions.FrameFace==54 && framingOptions.FrameZone==23 && framingOptions.FrameSpeed==88,
+                "preset restores camera framing target and free zone");
             check(ui.temporal.Value==28,"restore temporal strength");
             check(ui.separation.Value==80 && ui.edgeStability.Value==17 && ui.depthAmount.Value==64,"preset restores separation, stability and distance");
             check(ui.BlurPower==37 && ui.blur.Value==81,"preset restores radius and diffusion independently");

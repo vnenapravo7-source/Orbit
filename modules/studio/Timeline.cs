@@ -6,17 +6,18 @@ using System.Windows.Forms;
 using System.Threading;
 using System.Runtime.InteropServices;
 
-sealed class StudioTimeline : Control
+sealed partial class StudioTimeline : Control
 {
     readonly Bitmap[] pictures=new Bitmap[14];
     int first,last,position,total,drag=-1,selected;
-    int origin,a,b;
+    int origin,a,b,pressX;
+    internal bool Selecting;
     int[] clicks=new int[0];
     byte[] mic,system;
     Edition plan;
     Edition.Span moving;
     public Action<int> Seek,FocusAt;
-    public Action<int,int> Trim;
+    public Action<int,int> Trim,PreviewRange;
     public Action<Edition.Span,int,int> Edit;
 
     internal StudioTimeline()
@@ -135,7 +136,7 @@ sealed class StudioTimeline : Control
         g.SmoothingMode=SmoothingMode.AntiAlias;
         int pad=LabelWidth,left=At(first),right=At(last),y=Start,bottom=StripBottom;
         var strip=new Rectangle(pad,y,Pixels,bottom-y);
-        Label(g,"Зум",0);Label(g,"Метки",Row);Label(g,"Темп",2*Row);Label(g,"Экран",y+(strip.Height-Row)/2);
+        Label(g,"Зум",0);Label(g,"Метки",Row);Label(g,"Темп",2*Row);Label(g,Selecting?"Отрезок":"Экран",y+(strip.Height-Row)/2);
         for(int i=0;i<3;i++)
             MediaStyle.Pill(g,new Rectangle(pad,i*Row+2,Pixels,Row-4),4,MediaStyle.Field,MediaStyle.Edge);
         MediaStyle.Pill(g,strip,7,MediaStyle.Field,MediaStyle.Edge);
@@ -197,7 +198,15 @@ sealed class StudioTimeline : Control
         foreach(var part in plan.Speeds)Item(g,part,2,blue,part.Percent+"%",false);
         if(mic!=null)Audio(g,"Микрофон",mic,bottom,MediaStyle.Accent,plan.Gain);
         if(system!=null)Audio(g,"Windows",system,bottom+(mic!=null?Row:0),MediaStyle.Dark?Color.Turquoise:teal,plan.SystemGain);
-        using(var pen=new Pen(MediaStyle.Accent,2))
+        // The tint plus white contrast line stays visible on bright and dark recordings.
+        if(first!=0 || last!=total)
+        {
+            using(var tint=new SolidBrush(Color.FromArgb(42,MediaStyle.Accent)))
+                g.FillRectangle(tint,left,y,Math.Max(1,right-left),strip.Height);
+            using(var rim=new Pen(Color.FromArgb(205,Color.White),Math.Max(3,Edge/3)))
+                g.DrawRectangle(rim,left,y,Math.Max(1,right-left),strip.Height);
+        }
+        using(var pen=new Pen(MediaStyle.Accent,Math.Max(2,Edge/5)))
         {
             g.DrawLine(pen,left,y,right,y);
             g.DrawLine(pen,left,bottom,right,bottom);
@@ -253,6 +262,7 @@ sealed class StudioTimeline : Control
         else if(drag==1)first=Math.Min(last-1,f);
         else if(drag==2)last=Math.Max(first+1,f);
         else if(drag==6){first=Math.Min(origin,Math.Min(total-1,f));last=Math.Min(total,Math.Max(origin,f)+1);}
+        if((drag==1 || drag==2 || drag==6) && PreviewRange!=null)PreviewRange(first,last);
         if(Seek!=null)Seek(drag==1?first:drag==2?last-1:drag==4?a:drag==5?b-1:Math.Min(total-1,f));
         Invalidate();
     }
@@ -261,6 +271,7 @@ sealed class StudioTimeline : Control
         base.OnMouseDown(e);
         if(total<1 || e.Button!=MouseButtons.Left || e.X<LabelWidth-Edge)return;
         Focus();Capture=true;
+        pressX=e.X;
         origin=Math.Min(total-1,Frame(e.X));
         moving=Hit(e.Location,out drag);
         if((ModifierKeys&Keys.Shift)!=0){moving=null;drag=6;}
@@ -268,7 +279,8 @@ sealed class StudioTimeline : Control
         else if(e.Y>=Start && e.Y<=StripBottom)
         {
             int low=Math.Abs(e.X-At(first)),high=Math.Abs(e.X-At(last));
-            drag=low<=Edge && low<high?1:high<=Edge?2:0;
+            drag=low<=Edge && (low<high || low==high && e.X<=At(first))?1:
+                high<=Edge?2:Selecting?7:0;
         }
         MoveHead(e.X);
     }
@@ -288,19 +300,27 @@ sealed class StudioTimeline : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if(Capture && drag>=0)MoveHead(e.X);
+        if(Capture && drag>=0)
+        {
+            // A plain click still seeks, without replacing an existing selection.
+            if(drag==7 && Math.Abs(e.X-pressX)>=Math.Max(3,Edge/3))drag=6;
+            MoveHead(e.X);
+        }
         else
         {
             int mode;
             var span=Hit(e.Location,out mode);
             bool trim=e.Y>=Start && e.Y<=StripBottom && Math.Min(Math.Abs(e.X-At(first)),Math.Abs(e.X-At(last)))<Edge;
-            Cursor=trim || mode>3?Cursors.SizeWE:span!=null?Cursors.SizeAll:Cursors.Hand;
+            Cursor=trim || mode>3?Cursors.SizeWE:span!=null?Cursors.SizeAll:
+                Selecting && e.Y>=Start && e.Y<=StripBottom?Cursors.Cross:Cursors.Hand;
         }
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
         if(e.Button!=MouseButtons.Left)return;
+        if(drag==7 && Math.Abs(e.X-pressX)>=Math.Max(3,Edge/3))drag=6;
+        if(drag==1 || drag==2 || drag==6)MoveHead(e.X);
         int mode=drag;var item=moving;
         drag=-1;moving=null;Capture=false;
         if(item!=null && Edit!=null)Edit(item,a,b);

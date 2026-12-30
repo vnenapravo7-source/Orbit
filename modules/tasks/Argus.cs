@@ -109,6 +109,23 @@ struct ProcessTotals
         finally { CloseHandle(process); }
     }
 
+    internal static string ExecutablePath(int pid,long started)
+    {
+        if(pid<=0 || started<=0)return null;
+        IntPtr process=OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero)return null;
+        try
+        {
+            long birth,exit,kernel,user;
+            if(!GetProcessTimes(process,out birth,out exit,out kernel,out user) || birth!=started || exit!=0)
+                return null;
+            var path=new System.Text.StringBuilder(32768);
+            int length=path.Capacity;
+            return QueryFullProcessImageName(process,0,path,ref length)?path.ToString():null;
+        }
+        finally { CloseHandle(process); }
+    }
+
     internal static double Rate(ulong previous,ulong now,double seconds)
     {
         if(now<previous || seconds<=0 || seconds>12 || Double.IsNaN(seconds) || Double.IsInfinity(seconds))return -1;

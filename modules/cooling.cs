@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 partial class Tool : Orbit
@@ -23,13 +24,17 @@ partial class Tool : Orbit
         ItemHeight=34, BorderStyle=BorderStyle.None, AccessibleName="Датчики температур и оборотов" };
     readonly HashSet<string> selected = new HashSet<string>();
     readonly FanPreview preview = new FanPreview();
-    readonly FanControlPackage fanControl = new FanControlPackage(Root);
+    readonly MediaChoice fanPicker=new MediaChoice("Выберите вентилятор",235);
+    readonly Label fanState=Caption(32);
+    FanControlProcess controls;
+    Task<FanTarget[]> scan;
+    long nextWrite;
     readonly CoolingProfiles library = new CoolingProfiles(Root);
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly SensorFeed[] feeds;
     readonly ToolTip tips = new ToolTip { AutoPopDelay=12000, InitialDelay=420, ReshowDelay=120 };
     readonly Dictionary<string,Queue<double>> trends=new Dictionary<string,Queue<double>>();
-    MediaButton open,remove,plus,minus;
+    MediaButton controlFan,remove,plus,minus;
     Settings draft;
     string editName="";
     bool filling,stopped,refreshing,catalogReady;
@@ -53,16 +58,21 @@ partial class Tool : Orbit
         MinimumSize = new Size(848,508);
         Size = new Size(982,604);
         var actions=MediaStyle.Row();
-        open=new MediaButton(fanControl.Title,196,OpenControl,true);
         remove=new MediaButton("Удалить",93,RemoveProfile);
         var save=new MediaButton("Сохранить",110,SaveProfile);
-        var exchange=new MediaButton("Файл FanControl",155,Exchange);
-        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange,open});
+        var exchange=new MediaButton("Кривые из файла",159,Exchange);
+        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange});
         tips.SetToolTip(save,"Сохранить текущие настройки или создать именованный профиль");
         tips.SetToolTip(exchange,"Открыть кривую из JSON или добавить её в новую копию конфигурации FanControl");
-        tips.SetToolTip(open,"Управлять вентиляторами в оригинальном FanControl");
-        var note=Caption(32);
-        note.Text="sTools читает датчики и рассчитывает кривую. Обороты меняются только в FanControl.";
+        var controlRow=MediaStyle.Row();
+        controlFan=new MediaButton("Применить кривую",176,ToggleControl,true) { Enabled=false };
+        var rescan=new MediaButton("Найти устройства",145,ScanOutputs);
+        controlRow.Controls.AddRange(new Control[]{fanPicker,controlFan,rescan});
+        fanPicker.Enabled=false;
+        tips.SetToolTip(fanPicker,"Управление доступно для вентиляторов, которые драйвер NVIDIA предоставляет через NVML.");
+        tips.SetToolTip(rescan,"Обновить список поддерживаемых устройств");
+        fanState.Text="Поиск управляемых вентиляторов NVIDIA…";
+        fanState.ForeColor=Ink;
 
         var layout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
@@ -72,7 +82,7 @@ partial class Tool : Orbit
         var sourceRow=MediaStyle.Row();
         var all=new MediaButton("Все",48,AllSources);
         sourceRow.Controls.AddRange(new Control[]{mix,all,new MediaButton("Обновить",94,()=>Poll(true))});
-        tips.SetToolTip(mix,"Выберите одну или несколько температур в списке. Объединение относится только к предпросмотру.");
+        tips.SetToolTip(mix,"Выберите одну или несколько температур в списке. При активной кривой температура своего GPU всегда учитывается отдельно.");
         tips.SetToolTip(all,"Снова использовать все доступные температуры");
         empty.Dock=DockStyle.Fill;
         empty.TextAlign=ContentAlignment.MiddleCenter;
@@ -109,7 +119,7 @@ partial class Tool : Orbit
         band.ValueChanged+=delegate { Edit(true); };
         delay.ValueChanged+=delegate { Edit(true); };
         hint.Dock=DockStyle.Bottom;
-        Controls.AddRange(new Control[]{layout,hint,adjustments,note,actions});
+        Controls.AddRange(new Control[]{layout,hint,adjustments,fanState,controlRow,actions});
 
         var errors=new List<string>();
         try { draft=library.Load(); } catch (Exception e) { errors.Add(e.Message); }
@@ -119,27 +129,135 @@ partial class Tool : Orbit
         RefreshProfiles(saved?3:1);
         profiles.SelectedIndexChanged+=SelectProfile;
         mix.SelectedIndexChanged+=delegate { Edit(true); };
-        manual.CheckedChanged+=delegate { Reset(); };
+        manual.CheckedChanged+=delegate {
+            if (manual.Checked && controls!=null) controls.Stop();
+            Reset();
+            UpdateControl(false);
+        };
+        FormClosing+=delegate(object sender,FormClosingEventArgs e)
+        {
+            if (e.CloseReason==CloseReason.UserClosing && controls!=null) controls.Stop();
+        };
         temp.ValueChanged+=delegate { Render(); };
         list.SelectedIndexChanged+=SelectSources;
         ShowSensors(new List<Sensor>(), "Поиск датчиков…");
         LoadSettings(draft);
-        Every(500,delegate { if (Visible && WindowState!=FormWindowState.Minimized) Poll(false); });
+        Every(500,delegate {
+            CollectOutputs();
+            if (controls!=null || Visible && WindowState!=FormWindowState.Minimized) Poll(false);
+        });
+        ScanOutputs();
         Open();
         if (errors.Count>0) BeginInvoke((Action)delegate { Warn(String.Join("\r\n",errors)); });
     }
 
-    async void OpenControl()
+    void ScanOutputs()
     {
-        try { await fanControl.Open(this,open); }
-        catch (Exception e) { if (!stopped && !IsDisposed) Warn(e.Message); }
+        if (stopped || controls!=null || scan!=null) return;
+        fanState.Text="Поиск управляемых вентиляторов NVIDIA…";
+        fanPicker.Enabled=controlFan.Enabled=false;
+        scan=Task.Run(delegate { using (var nvml=new NvidiaFans()) return nvml.Targets(); });
+    }
+
+    void CollectOutputs()
+    {
+        if (scan==null || !scan.IsCompleted || stopped) return;
+        var done=scan;
+        scan=null;
+        try
+        {
+            var previous=fanPicker.SelectedItem as FanTarget;
+            var targets=done.GetAwaiter().GetResult();
+            fanPicker.Set(targets,Math.Max(0,Array.FindIndex(targets,fan=>fan.Same(previous))));
+            fanState.Text=targets.Length>0 ?
+                "Выберите вентилятор и нажмите «Применить кривую»." :
+                "Управляемых вентиляторов NVML нет. Доступны показания и проверка кривой.";
+        }
+        catch (Exception e)
+        {
+            fanPicker.Set(new FanTarget[0],0);
+            fanState.Text=e.Message+" · Показания и тест доступны.";
+        }
+        UpdateControl(false);
+    }
+
+    void ToggleControl()
+    {
+        if (controls!=null)
+        {
+            controls.Stop();
+            UpdateControl(false);
+            return;
+        }
+        var target=fanPicker.SelectedItem as FanTarget;
+        if (target==null || scan!=null || manual.Checked) return;
+        if (selected.Count>0 && !SensorFeed.Temperature(list.Items.OfType<Sensor>(),selected,mix.SelectedIndex).HasValue)
+        {
+            Status("Нет свежих показаний выбранных датчиков. Проверьте выбор.");
+            return;
+        }
+        string message=target+"\r\n\r\n"+
+            "sTools применит кривую и будет следить за температурой GPU. "+
+            "При остановке управления или потере связи вернётся штатная автоматика. "+
+            "Закройте другие программы управления вентиляторами.";
+        if (MessageBox.Show(this,message,"Применить кривую охлаждения",MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+        try
+        {
+            controls=new FanControlProcess(target);
+            nextWrite=0;
+            UpdateControl(true);
+        }
+        catch (Exception e)
+        {
+            fanState.Text=e.Message;
+            UpdateControl(false);
+        }
+    }
+
+    void UpdateControl(bool send)
+    {
+        if (controls!=null && controls.Finished)
+        {
+            string warning=controls.Warning;
+            controls.Dispose();
+            controls=null;
+            fanState.Text=warning.Length==0 ? "Управление остановлено. Штатный режим восстановлен." : warning;
+            tips.SetToolTip(fanState,fanState.Text);
+        }
+        fanPicker.Enabled=controls==null && scan==null && fanPicker.Count>0;
+        controlFan.Enabled=controls==null ? fanPicker.Enabled && !manual.Checked : !controls.Stopping;
+        controlFan.Text=controls==null ? "Применить кривую" : controls.Stopping ? "Возврат автоматики…" : "Стоп · Автоматика";
+        if (controls==null) return;
+        if (controls.Stopping)
+        {
+            fanState.Text="Возврат штатной автоматики…";
+            return;
+        }
+        double? degrees=SensorFeed.Temperature(list.Items.OfType<Sensor>(),selected,mix.SelectedIndex);
+        if (manual.Checked || selected.Count>0 && !degrees.HasValue)
+        {
+            controls.Stop();
+            Status("Управление остановлено: тестовый режим или потеря показаний датчика.");
+            return;
+        }
+        string speed=controls.Speed;
+        fanState.Text=speed.Length==0 ? "Проверка драйвера и температуры GPU…" :
+            "Кривая активна · цель "+speed+" % · защитный контроль температуры GPU";
+        long now=clock.ElapsedMilliseconds;
+        if (!send || now<nextWrite) return;
+        nextWrite=now+400;
+        controls.Update(new FanCommand {
+            Points=chart.Graph.Pack(), Temperature=selected.Count==0 ? null : degrees,
+            Delay=delay.Value, Hysteresis=band.Value
+        });
     }
 
     protected override void StopModule()
     {
         stopped=true;
+        if (controls!=null) controls.Dispose();
         tips.Dispose();
-        fanControl.Dispose();
         base.StopModule();
     }
     protected override void Open()
@@ -398,7 +516,6 @@ partial class Tool : Orbit
     void Render()
     {
         if (stopped || IsDisposed) return;
-        if (!fanControl.Working && open.Text!=fanControl.Title) open.Text=fanControl.Title;
         long now=clock.ElapsedMilliseconds;
         if (now>=hintEnd && hintEnd>=0)
         {
@@ -406,6 +523,7 @@ partial class Tool : Orbit
             hint.Text="ЛКМ добавляет точку, ПКМ удаляет. Тяните с Shift по одной оси, с Ctrl точнее. При 90 °C всегда 100 %.";
             tips.SetToolTip(hint,hint.Text);
         }
+        UpdateControl(true);
         double? t=manual.Checked ? (double?)temp.Value :
             SensorFeed.Temperature(list.Items.OfType<Sensor>(),selected,mix.SelectedIndex);
         if (!t.HasValue)
@@ -478,7 +596,7 @@ partial class Tool : Orbit
             foreach (string key in trends.Keys.Where(k=>!ids.Contains(k)).ToArray()) trends.Remove(key);
             string note=samples.Length<feeds.Length ? "Поиск датчиков…" :
                 samples.Select(s=>s.Note).FirstOrDefault(n=>!String.IsNullOrEmpty(n)) ??
-                "Нет показаний. Проверьте кривую в тесте или откройте FanControl.";
+                "Нет показаний. Проверьте кривую в тестовом режиме.";
             ShowSensors(data,note);
         }
         Render();
@@ -523,6 +641,7 @@ static class CoolingTest
         catch (InvalidDataException) { rejected = true; }
         Check(rejected);
         Console.WriteLine("FanPreview tests passed");
+        CoolingControlTests.Run();
     }
 }
 #endif

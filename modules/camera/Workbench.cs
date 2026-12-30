@@ -16,6 +16,14 @@ sealed class CameraGroup : Panel
     internal bool Expanded {get{return expanded;}}
     internal event Action<bool> ExpansionChanged;
     bool arranging;
+    internal void RefreshColors()
+    {
+        BackColor=MintTheme.Enabled?MintTheme.Card:Color.Empty;
+        Body.BackColor=MintTheme.Enabled?MintTheme.Well:Color.Empty;
+        caption.ForeColor=MediaStyle.Text;
+        caption.FlatAppearance.MouseOverBackColor=MintTheme.Enabled?MintTheme.Hover:MediaStyle.Field;
+        caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
+    }
     internal CameraGroup(string text,string summary,int width)
     {
         Margin=new Padding(1,0,1,3);
@@ -27,13 +35,7 @@ sealed class CameraGroup : Panel
         AccessibleName=text;
         AccessibleDescription=summary;
         caption.FlatAppearance.BorderSize=0;
-        if(MintTheme.Enabled)
-        {
-            BackColor=MintTheme.Card;
-            Body.BackColor=MintTheme.Well;
-        }
-        caption.FlatAppearance.MouseOverBackColor=MintTheme.Enabled?MintTheme.Hover:MediaStyle.Field;
-        caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
+        RefreshColors();
         caption.Paint+=delegate(object sender,PaintEventArgs e){
             var g=e.Graphics;
             using(var pen=new Pen(MediaStyle.Edge))g.DrawLine(pen,4,0,caption.Width-10,0);
@@ -133,7 +135,7 @@ partial class Tool
         public Settings Values;
         public override string ToString(){return Name;}
     }
-    void CreateWorkbench(Panel sidebar)
+    FlowLayoutPanel CreateWorkbench(Panel sidebar)
     {
         foreach(int i in navigation)
         {
@@ -192,6 +194,7 @@ partial class Tool
         };
         profiles.SelectedIndexChanged+=recall;
         profiles.SelectionRepeated+=recall;
+        return buttons;
     }
     void Reflow()
     {

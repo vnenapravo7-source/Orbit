@@ -66,17 +66,63 @@ sealed class PortraitEngine : IDisposable
     {
         float[][] Evaluate(float[] input);
     }
+    // At 16:9 the camera is already sampled onto a 512x288 image.
+    // A second halving can erase an entire moving hand. Use the full
+    // grid on GPU and a lighter grid on CPU in paired quality mode.
+    // Back off only for sustained lateness, never oscillate on a fringe.
+    internal sealed class VideoDetail
+    {
+        // 272 × 153 on a 512 × 288 image. This retains small hands at
+        // less cost than 307 × 172, where static background objects can
+        // also be classified as part of the subject.
+        const float Balanced=17f/32;
+        int slow;
+        float limit=1;
+        internal float Ratio(bool paired,bool gpu)
+        {
+            return paired?Math.Min(limit,gpu?1f:Balanced):.5f;
+        }
+        internal void Completed(float ratio,double ms)
+        {
+            if(ratio<=.5f)return;
+            if(ms>(ratio==1f?36:58))slow++;
+            else slow=Math.Max(0,slow-2);
+            if(slow>=5)
+            {
+                limit=ratio==1f?Balanced:.5f;
+                slow=0;
+            }
+        }
+        internal void Reset(){limit=1;slow=0;}
+    }
+
     internal sealed class Evaluator : IEvaluator
     {
         readonly WinModel model;
         readonly IntPtr[] states;
+        readonly bool hardware;
+        readonly VideoDetail detail=new VideoDetail();
+        float lastRatio;
         internal Evaluator(string folder,VisionModel spec,bool gpu)
         {
             model=new WinModel(folder,spec,gpu);
+            hardware=gpu;
             if(spec.FileName==videoModel.FileName)states=new IntPtr[4];
         }
-        public float[][] Evaluate(float[] input){return states==null?model.Evaluate(input):model.VideoFrame(input,states);}
-        internal void Reset(){model.ResetVideo(states);}
+        public float[][] Evaluate(float[] input){return states==null?model.Evaluate(input):VideoInput(input,false);}
+        internal float[][] VideoInput(float[] input,bool paired)
+        {
+            float ratio=detail.Ratio(paired,hardware);
+            // Recurrent tensor dimensions depend on both input size and
+            // downsample ratio. Never bind state from the previous grid.
+            if(lastRatio!=0 && lastRatio!=ratio)model.ResetVideo(states);
+            lastRatio=ratio;
+            long start=Stopwatch.GetTimestamp();
+            var result=model.VideoFrame(input,states,ratio);
+            detail.Completed(ratio,1000.0*(Stopwatch.GetTimestamp()-start)/Stopwatch.Frequency);
+            return result;
+        }
+        internal void Reset(){model.ResetVideo(states);detail.Reset();lastRatio=0;}
         public void Dispose(){Reset();model.Dispose();}
     }
 
@@ -127,6 +173,8 @@ sealed class PortraitEngine : IDisposable
             last=image.Time;
             if(Feature==Detect)image.FaceInput(input);
             else image.ColorInput(input,w,h,Feature==Matte);
+            if(Feature==Video && Session is Evaluator)
+                return ((Evaluator)Session).VideoInput(input,image.Paired);
             return Session.Evaluate(input);
         }
     }
@@ -198,7 +246,7 @@ sealed class PortraitEngine : IDisposable
             image=pending??spare??new PortraitImage();
             if(pending==null)spare=null;
             pending=null;
-            image.Time=now;image.Epoch=epoch;
+            image.Time=now;image.Epoch=epoch;image.Paired=paired;
             depth=(mode&Depth)!=0;
             limit=(mode&Detect)!=0?640:matte?512:256;
         }
@@ -305,7 +353,8 @@ sealed class PortraitEngine : IDisposable
             return strength>0?distance:null;
         }
     }
-    public void Apply(ref Bitmap frame,int speed=50,bool allowStandaloneDepth=true,int amount=100)
+    public void Apply(ref Bitmap frame,int speed=50,bool allowStandaloneDepth=true,int amount=100,
+        int facePercent=PortraitFocus.DefaultFace,int freeZone=PortraitFocus.DefaultZone)
     {
         RectangleF current,crop;
         PointF[] points;
@@ -318,7 +367,7 @@ sealed class PortraitEngine : IDisposable
             quality=tier;version=epoch;
             current=now-faceTime<=MaxAge?face:RectangleF.Empty;
             points=current.IsEmpty?NoPoints:landmarks;
-            crop=(mode&Crop)!=0?focus.Step(current,now,speed):PortraitFocus.Full;
+            crop=(mode&Crop)!=0?focus.Step(current,now,speed,facePercent,freeZone):PortraitFocus.Full;
             if(allowStandaloneDepth && distance!=null && (mode&Depth)!=0)
                 amount=depthEnvelope.Strength(now,depthTime,amount);
             else amount=0;

@@ -30,7 +30,6 @@ partial class Tool
         using(var editor=Process.Start(Application.ExecutablePath,"--target "+marker))
         using(var app=new Tool())
         {
-            app.meetingPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".json");
             try
             {
                 app.StartModule();
@@ -62,6 +61,116 @@ partial class Tool
             }
         }
     }
+    static void ReplyRecipient(string marker)
+    {
+        using(var target=new Form { Text="sTools reply fixture",Width=500,Height=175 })
+        using(var edit=new TextBox { Dock=DockStyle.Top,Multiline=true,Height=95,Text="Привет, мир!" })
+        using(var timeout=new Timer { Interval=23000 })
+        {
+            target.Controls.Add(edit);
+            target.Shown+=delegate { target.Activate(); edit.Focus(); edit.SelectionStart=edit.TextLength; };
+            edit.KeyDown+=delegate(object sender,KeyEventArgs e) {
+                if(e.KeyCode!=Keys.Enter || e.Modifiers!=Keys.None) return;
+                e.SuppressKeyPress=true;
+                var kind=edit.Text=="Hello, world!" ? "-translated" : "-original";
+                using(var sent=System.Threading.EventWaitHandle.OpenExisting(marker+kind)) sent.Set();
+            };
+            timeout.Tick+=delegate { target.Close(); };
+            timeout.Start();
+            Application.Run(target);
+        }
+    }
+
+    sealed class ReplyTestContext : System.Threading.SynchronizationContext
+    {
+        readonly System.Collections.Concurrent.ConcurrentQueue<Action> callbacks=
+            new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        public override void Post(System.Threading.SendOrPostCallback callback,object state)
+        {
+            callbacks.Enqueue(()=>callback(state));
+        }
+        internal void Dispatch()
+        {
+            Action call;
+            while(callbacks.TryDequeue(out call)) call();
+        }
+    }
+
+    static void PumpUntil(Func<bool> done,int milliseconds)
+    {
+        var deadline=DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while(!done() && DateTime.UtcNow<deadline)
+        {
+            Application.DoEvents();
+            var context=System.Threading.SynchronizationContext.Current as ReplyTestContext;
+            if(context!=null) context.Dispatch();
+            System.Threading.Thread.Sleep(20);
+        }
+    }
+
+    static void ReplyTest(string endpoint,bool changeDraft)
+    {
+        var marker="sTools-reply-"+Guid.NewGuid().ToString("N");
+        using(var translated=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,marker+"-translated"))
+        using(var original=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,marker+"-original"))
+        using(var editor=Process.Start(Application.ExecutablePath,"--reply-recipient "+marker))
+        using(var app=new Tool())
+        {
+            try
+            {
+                app.StartModule();
+                System.Threading.SynchronizationContext.SetSynchronizationContext(new ReplyTestContext());
+                app.translation=new TranslationOptions{Endpoint=endpoint,Language="auto"};
+                var window=IntPtr.Zero;
+                PumpUntil(delegate {
+                    uint pid;
+                    var candidate=GetForegroundWindow();
+                    if(FocusInfo(candidate,out pid).focus==IntPtr.Zero || pid!=editor.Id) return false;
+                    window=candidate;
+                    return true;
+                },9000);
+                Check(window!=IntPtr.Zero,"recipient focused");
+                app.ToggleReplyMode();
+                PumpUntil(()=>!app.running,5500);
+                Check(app.replyField!=null && app.replyHook!=IntPtr.Zero && app.replyField.text=="Привет, мир!","mode attached to draft");
+                var key=System.Runtime.InteropServices.Marshal.AllocHGlobal(24);
+                try
+                {
+                    for(int i=0;i<24;i++) System.Runtime.InteropServices.Marshal.WriteByte(key,i,0);
+                    System.Runtime.InteropServices.Marshal.WriteInt32(key,13);
+                    Check(app.ReplyKey(0,(IntPtr)0x100,key)==(IntPtr)1,"hold original Enter");
+                    Check(app.ReplyKey(0,(IntPtr)0x101,key)==(IntPtr)1,"consume Enter release");
+                }
+                finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(key); }
+                Check(app.queuedReply!=null,"Enter queued");
+                app.PollReply();
+                if(changeDraft)
+                {
+                    PumpUntil(()=>app.running && app.tip!=null && app.tip.Text.Contains("Перевожу"),3500);
+                    Check(app.running,"request started before editing draft "+(app.tip==null ? "no status" : app.tip.Text));
+                    IntPtr ignored;
+                    Check(PutEditText(app.replyField.handle,0xc,IntPtr.Zero,"Новый черновик",2,250,out ignored)!=IntPtr.Zero,"changed draft during request");
+                }
+                PumpUntil(()=>!app.running && (changeDraft || translated.WaitOne(0)),9500);
+                Check(!original.WaitOne(0),"original text never sent");
+                Check(translated.WaitOne(0)!=changeDraft,(changeDraft ? "changed draft never sent" : "only translated text sent")+" "+(app.tip==null ? "no status" : app.tip.Text));
+                if(changeDraft)
+                {
+                    var current=ReadTarget(window,false,false,false,true);
+                    Check(current!=null && current.text=="Новый черновик","new draft preserved");
+                }
+                app.ToggleReplyMode();
+                Check(app.replyField==null && app.replyHook==IntPtr.Zero,"mode leaves no hook after turning off");
+                Console.WriteLine("Reply mode OK "+checks);
+            }
+            finally
+            {
+                app.StopModule();
+                if(!editor.HasExited){editor.CloseMainWindow();editor.WaitForExit(3000);}
+            }
+        }
+    }
+
     static void Check(bool success, string context)
     {
         checks++;
@@ -69,9 +178,59 @@ partial class Tool
     }
     internal static void TestAssistant(string[] args)
     {
+        if(args.Length==2 && args[0]=="--reply-recipient") { ReplyRecipient(args[1]); return; }
+        if(args.Length>=2 && args[0]=="--reply") { ReplyTest(args[1],args.Contains("--change")); return; }
         if(args.Contains("--target")) {RunTarget(args[1]); return;}
         if(args.Contains("--edits")) {NativeTest(); return;}
-        var before = new DateTime(2028,2,28,21,30,0);
+        if(args.Length==2 && args[0]=="--translate-request")
+        {
+            var result=TranslateRequest(TranslationEndpoint(args[1]),"Привет, мир!","en");
+            Check(result=="Hello, world!","UTF-8 request and response");
+            Console.WriteLine("Translation request OK");
+            return;
+        }
+        if(args.Contains("--settings"))
+        {
+            using(var app=new Tool())
+            {
+                app.StartModule();
+                try
+                {
+                    Check(app.tabs.Select(t=>t.Text).SequenceEqual(new[]{"Раскладка","Перевод","Браузер"}),"settings tabs");
+                    app.Switch(2);
+                    var path=app.page.Body.Controls.OfType<Control>()
+                        .SelectMany(c=>c.Controls.OfType<TextBox>())
+                        .Single(c=>c.AccessibleName=="Папка расширения");
+                    Check(path.ReadOnly && path.Text==app.browserFolder,"visible browser path");
+                    Console.WriteLine("Assistant settings OK "+checks);
+                    if(args.Contains("--show"))
+                    {
+                        using(var close=new Timer{Interval=14000})
+                        {
+                            close.Tick+=delegate { app.Close(); Application.ExitThread(); };
+                            close.Start();
+                            Application.Run(app);
+                        }
+                    }
+                }
+                finally { app.StopModule(); }
+            }
+            return;
+        }
+        Check(ReplyLanguage("auto")=="en" && ReplyLanguage("de")=="de","outgoing target language");
+        Check(AlreadyInReplyLanguage("auto","Hello") && !AlreadyInReplyLanguage("auto","Привет") &&
+              !AlreadyInReplyLanguage("de","Hello"),"outgoing language bypass");
+        Check(TargetLanguage("auto","привет world")=="en","auto RU→EN");
+        Check(TargetLanguage("auto","hello!")=="ru","auto EN→RU");
+        Check(TargetLanguage("de","привет")=="de","explicit language");
+        foreach(var url in new[]{"https://example.org/api/translate","http://127.0.0.1:5000/translate"})
+            Check(TranslationEndpoint(url).AbsoluteUri==url,"translation endpoint "+url);
+        foreach(var url in new[]{"http://example.org/translate","https://u@a.example/translate",
+                                  "https://a.example/translate?k=x","https://a.example/detect"})
+        {
+            try { TranslationEndpoint(url); throw new Exception("allowed unsafe address "+url); }
+            catch(FormatException) { Check(true,"reject translation endpoint "+url); }
+        }
         foreach (var value in new[]{"ghbdtn","ghbdtn ","ghbdtn   "})
         {
             string input="test "+value;
@@ -81,63 +240,13 @@ partial class Tool
         }
         foreach (var value in new[]{"ghbdtn\t","ghbdtn\n","ghbdtn    ","  "})
             Check(WordStart(value,value.Length)==value.Length, "do not cross whitespace");
-        foreach (var phrase in new[]{"завтра в 15:10","29.02 в 15:10", "29 февраля в 15:10", "2028-02-29 15:10", "tomorrow 15:10"})
-            Check(ParseMeeting(phrase, before)==new DateTime(2028,2,29,15,10,0),phrase);
-        Check(ParseMeeting("послезавтра в 09:00",before)==new DateTime(2028,3,1,9,0,0), "day after tomorrow");
-        Check(ParseMeeting("приходи на встречу 23:10",before)==before.Date.AddHours(23).AddMinutes(10),"future today");
-        Check(ParseMeeting("в пятницу в 8:30",before)==new DateTime(2028,3,3,8,30,0),"weekday");
-        Check(ParseMeeting("встреча 2029-01-02T22:15",before)==new DateTime(2029,1,2,22,15,0), "ISO local date and time");
-        Check(!ParseMeeting("2029-02-29T22:15",before).HasValue && !ParseMeeting("2029-01-02T22:15Z",before).HasValue,
-            "do not fall back to today for invalid dates or UTC");
-        Check(ParseMeeting("29 февраля в 9:15",new DateTime(2027,12,31))==new DateTime(2028,2,29,9,15,0), "upcoming leap day");
-        Check(ParseMeeting("1 января в 9:15",new DateTime(2028,12,31))==new DateTime(2029,1,1,9,15,0), "next year");
-        foreach(var text in new[]{"сегодня 10:00","30.02.2028 22:00","2028-02-31 22:00","встреча завтра", "не дата 32:32",
-                                   "в 22:00 UTC", "21:45 GMT+2", "послезавтра 25:00", "01.01.2020 10:00", "22:01 и 22:02"})
-            Check(!ParseMeeting(text,before).HasValue, "ambiguous or invalid input "+text);
-        var now = before.ToUniversalTime();
-        var meeting = new Meeting {Time = now.AddMinutes(25).Ticks, Minutes=10, Title="Стендап"};
-        Check(!meeting.Due(now), "not due yet");
-        Check(meeting.Due(now.AddMinutes(15)), "due at exact reminder time");
-        Check(meeting.Due(now.AddMinutes(27)), "wake from sleep");
-        Check(!meeting.Due(now.AddMinutes(90)), "skip stale reminder");
-        Check(!meeting.Sent, "not sent initially");
-        meeting.Sent=true;
-        Check(!meeting.Due(now.AddMinutes(16)), "fires only once");
-        Check(!new Meeting{Time=long.MaxValue,Minutes=5,Title="a"}.Valid, "reject time overflow");
-        Check(!new Meeting{Time=now.Ticks,Minutes=-1,Title="a"}.Valid, "reject offset");
-        Check(!new Meeting{Time=now.Ticks,Minutes=5,Title="a\r\nb"}.Valid, "reject newline");
-        Check(!new Meeting{Time=now.Ticks,Minutes=5,Title=new string('a',1000)}.Valid, "limit title");
         Console.WriteLine("Assistant tests "+checks);
-        if (!args.Contains("--view") && !args.Contains("--notify")) return;
-        using (var app = new Tool()) {
-            app.meetingPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".json");
-            try {
-                app.StartModule();
-                if (args.Contains("--notify"))
-                {
-                    var a = new Meeting {Time=DateTime.UtcNow.AddMinutes(9).Ticks, Minutes=10,Title="Командная встреча"};
-                    var b = new Meeting {Time=DateTime.UtcNow.AddMinutes(40).Ticks, Minutes=5,Title="Позже"};
-                    app.SaveSchedule(new System.Collections.Generic.List<Meeting>{a,b});
-                    app.Hide();
-                    var deadline=DateTime.UtcNow.AddSeconds(19);
-                    while(DateTime.UtcNow<deadline && !a.Sent) {
-                        Application.DoEvents();
-                        System.Threading.Thread.Sleep(35);
-                    }
-                    Check(a.Sent && !b.Sent && !app.Visible, "timer continues when hidden");
-                    Check(app.tip!=null && app.tip.Visible && app.tip.Text.Contains(a.Title), "notice");
-                    var persisted=app.json.Deserialize<Meeting[]>(File.ReadAllText(app.meetingPath));
-                    Check(persisted.Length==2 && persisted[0].Sent && !persisted[1].Sent,"state on disk");
-                    app.SaveSchedule(new System.Collections.Generic.List<Meeting>());
-                    Check(app.nextMeeting==null, "no timer when empty");
-                    Console.WriteLine("Background reminder OK "+checks);
-                    return;
-                }
-                app.PrepareMeeting(DateTime.Now.AddDays(1));
-                var timer=app.Every(120000, Application.ExitThread);
-                Application.Run();
-                timer.Dispose();
-            } finally {app.StopModule(); if (File.Exists(app.meetingPath)) File.Delete(app.meetingPath);}
+        if (!args.Contains("--view")) return;
+        using(var app=new Tool())
+        {
+            app.StartModule();
+            try { Application.Run(app); }
+            finally { app.StopModule(); }
         }
     }
 }

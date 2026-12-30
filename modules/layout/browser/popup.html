@@ -11,7 +11,7 @@
 <header><strong>sTools</strong><span id="site">Проверяю доступ…</span><button id="off" disabled>Отключить</button></header>
 <fieldset id="actions" disabled>
 <nav aria-label="Разделы"><button data-page="write" aria-pressed="true">Текст</button>
-<button data-page="security">Сайт</button><button data-page="forms">Формы</button><button data-page="notes">Записи</button></nav>
+<button data-page="security">Сайт</button><button data-page="forms">Формы</button><button data-page="notes">Коды</button></nav>
 <section id="write">
 <div><button id="read" class="primary">Взять выделение</button><button id="put">Заменить на странице</button></div>
 <textarea spellcheck="false" autocorrect="off" autocomplete="off" id="text" aria-label="Редактор текста" maxlength="16000" rows="5" placeholder="Выделите фразу на странице или введите текст здесь"></textarea>
@@ -59,11 +59,6 @@
 </div>
 </section>
 <section id="notes" hidden>
-<h2>Ближайшая встреча</h2>
-<p>Выделите приглашение в тексте или добавьте его в разделе «Текст». Проверьте дату и время перед добавлением в календарь.</p>
-<div><button id="detect">Найти время</button><input id="date" aria-label="Дата и время" type="datetime-local"></div>
-<div><input id="meeting" aria-label="Название встречи" placeholder="Название встречи" maxlength="120"><button id="calendar">Скачать .ics</button></div>
-<small>Локальный файл для календаря с напоминанием за 10 минут. Содержит только название и дату.</small>
 <h2>Код подтверждения</h2>
 <p>Введите код вручную, чтобы убрать пробелы и дефисы. Вставьте его сами на проверенном сайте.</p>
 <div><input type="password" id="manual" maxlength="16" inputmode="numeric" placeholder="Разовый код" aria-label="Разовый код" autocomplete="off"><button id="digits">Копировать</button></div>

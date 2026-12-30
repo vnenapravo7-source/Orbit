@@ -35,26 +35,12 @@ class Shortcuts
         {
             var tool=orbit.Assembly.GetType("Tool",true);
             var flags=BindingFlags.NonPublic|BindingFlags.Static;
-            var expand=tool.GetMethod("Expand",flags);
-            var replace=tool.GetMethod("ReplaceLiteral",flags);
-            Check((string)expand.Invoke(null,new object[]{"{текст} {время}","{время}",new DateTime(2026,1,1,13,35,0)})==
-                "{время} "+new DateTime(2026,1,1,13,35,0).ToString("HH:mm"),"template preserves selection");
-            Check((string)replace.Invoke(null,new object[]{"a.*a.*",".*","x"})=="axax","literal replacement");
-            try
-            {
-                replace.Invoke(null,new object[]{new String('a',32000),"a","zz"});
-                throw new Exception("replacement limit");
-            }
-            catch(TargetInvocationException ex){Check(ex.InnerException is FormatException,"replacement limit");}
             var swap=tool.GetMethod("Swap",flags);
             Check((string)swap.Invoke(null,new object[]{"Ghbdtn? rfr ltkf&"})=="Привет, как дела?","punctuation RU");
             Check((string)swap.Invoke(null,new object[]{"Привет, как дела?"})=="Ghbdtn? rfr ltkf&","punctuation EN");
             var hint=tool.GetMethod("Hint",flags);
             Check((string)hint.Invoke(null,new object[]{"ghbdtn"})=="привет" &&
                 hint.Invoke(null,new object[]{"abc123"})==null && hint.Invoke(null,new object[]{"привет"})==null,"optional suggestions");
-            var explain=tool.GetMethod("Explain",flags);
-            Check(((string)explain.Invoke(null,new object[]{"Ошибка 0x80070005."})).Contains("запрещён"),"HRESULT");
-            Check(((string)explain.Invoke(null,new object[]{"112"})).Contains("места"),"Win32");
             var sites=tool.GetMethod("Sites",flags);
             var unique=(string[])sites.Invoke(null,new object[]{"example.org, https://EXAMPLE.ORG; example.org:443"});
             Check(unique.Length==1 && unique[0]=="https://example.org","exact origin");

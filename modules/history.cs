@@ -351,14 +351,59 @@ partial class Tool : MonitorWorkspace
         }
         timeline.AccessibleDescription=caption.Text;
     }
+    readonly SignatureCache signatures=new SignatureCache();
+    readonly Queue<Item> pendingNotices=new Queue<Item>();
+    int noticeVersion;
+    bool verifyingNotices;
+
+    void ResetNotices()
+    {
+        noticeVersion++;
+        pendingNotices.Clear();
+    }
+
     void NotifyProcesses(List<string> records)
     {
-        if(!launchAlerts || !recording)return;
-        var messages=records.Select(Parse).Where(x=>x!=null && noticeRules.Accept(x.kind,x.name))
-            .Select(x=>new ActivityBanner.Notice(x.kind+"   ·   "+x.name+"   ·   PID "+x.pid,x.kind=="Запуск",
-                x.start>0?(Action)(()=>FocusRun(x)):Activity)).ToArray();
-        if(messages.Length!=0)activity.OfferProcesses(messages);
+        if(!launchAlerts || !recording || !ActivityBanner.Allowed())return;
+        foreach(var item in records.Select(Parse).Where(x=>x!=null && noticeRules.Accept(x.kind,x.name)))
+        {
+            if(pendingNotices.Count>=9)pendingNotices.Dequeue();
+            pendingNotices.Enqueue(item);
+        }
+        if(pendingNotices.Count>0 && !verifyingNotices)PublishNotices();
     }
+
+    async void PublishNotices()
+    {
+        verifyingNotices=true;
+        try
+        {
+            while(!closing && recording && launchAlerts && pendingNotices.Count>0)
+            {
+                int versionAtRequest=noticeVersion;
+                var items=new List<Item>(3);
+                while(items.Count<3 && pendingNotices.Count>0)items.Add(pendingNotices.Dequeue());
+                var status=await Task.Run(()=>items.Select(item=>{
+                    if(item.kind!="Запуск")return (SignatureStatus?)null;
+                    if(item.estimated || item.start<=0)return SignatureStatus.Unknown;
+                    var path=ProcessTotals.ExecutablePath(item.pid,item.start);
+                    return path==null?SignatureStatus.Unknown:signatures.Check(path);
+                }).ToArray());
+                if(closing || IsDisposed || versionAtRequest!=noticeVersion || !recording || !launchAlerts)
+                    continue;
+                activity.OfferProcesses(items.Select((item,index)=>new ActivityBanner.Notice(
+                    item.kind+"   ·   "+item.name+"   ·   PID "+item.pid,item.kind=="Запуск",
+                    item.start>0?(Action)(()=>FocusRun(item)):Activity,status[index])));
+            }
+        }
+        catch(Exception e)
+        {
+            pendingNotices.Clear();
+            if(!closing)Console.Error.WriteLine("Оповещения о запуске: "+e.Message);
+        }
+        finally { verifyingNotices=false; }
+    }
+
     void Activity()
     {
         if(closing || IsDisposed)return;
@@ -376,7 +421,11 @@ partial class Tool : MonitorWorkspace
             kind.SelectedIndex=kinds.Length-1;
         }
         finally { navigating=false; }
+#if HISTORY_COMBINED
+        OpenHistoryTab();
+#else
         Open();
+#endif
     }
     void SaveOptions()
     {
@@ -395,6 +444,7 @@ partial class Tool : MonitorWorkspace
     void StopWatching()
     {
         transitions=null;
+        ResetNotices();
         foreach(var watcher in new[]{starts,stops})
         {
             if(watcher==null)continue;
@@ -436,11 +486,49 @@ partial class Tool : MonitorWorkspace
             StopWatching();
         }
     }
+#if HISTORY_COMBINED
+    readonly Panel historyPage=new Panel { Dock=DockStyle.Fill };
+    TasksWorkspace tasksPage;
+    MediaButton historyTab,tasksTab;
+    bool processesSelected;
+
+    internal bool ProcessesSelected { get { return processesSelected; } }
+
+    void SelectWorkspace(bool processes)
+    {
+        processesSelected=processes;
+        historyTab.Highlighted=!processes;
+        tasksTab.Highlighted=processes;
+        historyPage.Visible=!processes;
+        tasksPage.Visible=processes;
+        Open();
+    }
+
+    void OpenHistoryTab() { SelectWorkspace(false); }
+    void OpenTasksTab() { SelectWorkspace(true); }
+#endif
+    bool HistoryVisible
+    {
+        get {
+#if HISTORY_COMBINED
+            return Visible && !processesSelected;
+#else
+            return Visible;
+#endif
+        }
+    }
+
     protected override void StartModule()
     {
         activity=new ActivityBanner(Activity);
+#if HISTORY_COMBINED
+        Hotkey(Keys.I,OpenHistoryTab);
+        Hotkey(Keys.T,OpenTasksTab);
+        Text="sTools · Процессы и история";
+#else
         Hotkey(Keys.I,Open);
         Text="sTools · История приложений    ·    "+HotkeyLabel(Keys.I);
+#endif
         Size=new Size(1110,730);
         MinimumSize=new Size(750,570);
         Padding=new Padding(17);
@@ -491,7 +579,10 @@ partial class Tool : MonitorWorkspace
         toggle=Command("Запись",176,Toggle);
         var resources=Command("Нагрузка",102,Resources);
         notices=Command("Оповещения",135,ConfigureLaunches);
-        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,Connect("history"),
+        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,
+#if !HISTORY_COMBINED
+            Connect("history"),
+#endif
             info,only,Command("CSV",73,delegate { log.Export(this,"history"); }),
             jump,resources,Command("Очистить",99,ClearHistory),notices,alerts});
         explanations.SetToolTip(notices,"Выбрать события для уведомлений и исключить отдельные приложения.");
@@ -552,9 +643,25 @@ partial class Tool : MonitorWorkspace
         };
         body.SizeChanged+=resize;
         body.FontChanged+=resize;
+#if HISTORY_COMBINED
+        historyPage.Controls.AddRange(new Control[]{body,metrics,devices,buttons});
+        tasksPage=new TasksWorkspace(ReceiveProcess) { Visible=false };
+        var tabs=MediaStyle.Row();
+        historyTab=Command("История",148,OpenHistoryTab);
+        tasksTab=Command("Процессы",148,OpenTasksTab);
+        historyTab.Highlighted=true;
+        explanations.SetToolTip(historyTab,HotkeyLabel(Keys.I));
+        explanations.SetToolTip(tasksTab,HotkeyLabel(Keys.T));
+        tabs.Controls.AddRange(new Control[]{historyTab,tasksTab,Connect("history")});
+        Controls.AddRange(new Control[]{historyPage,tasksPage,tabs});
+#else
         Controls.AddRange(new Control[]{body,metrics,devices,buttons});
+#endif
         KeyPreview=true;
         KeyDown+=(s,e)=> {
+#if HISTORY_COMBINED
+            if(processesSelected) { tasksPage.MonitorKey(e); return; }
+#endif
             if(e.Control && e.KeyCode==Keys.F) { search.Edit.Focus(); search.Edit.SelectAll(); e.SuppressKeyPress=true; }
             if(e.Alt && (e.KeyCode==Keys.Left || e.KeyCode==Keys.Right))
             {
@@ -596,15 +703,25 @@ partial class Tool : MonitorWorkspace
         log.ToStart();
         navigating=true;
         try { kind.SelectedIndex=0; } finally { navigating=false; }
+#if HISTORY_COMBINED
+        OpenHistoryTab();
+#else
         Open();
+#endif
     }
     protected override void Open()
     {
         Reveal();
+#if HISTORY_COMBINED
+        if(processesSelected) { tasksPage.ActivateView(); return; }
+#endif
         LoadHistory();
     }
     protected override void StopModule()
     {
+#if HISTORY_COMBINED
+        if(tasksPage!=null)tasksPage.StopEmbedded();
+#endif
         base.StopModule();
         version++; sampleVersion++;
         debounce.Dispose();
@@ -799,7 +916,12 @@ partial class Tool : MonitorWorkspace
             using(var process=Process.GetProcessById(item.pid))
             {
                 if(process.StartTime.ToFileTimeUtc()!=item.start)throw new InvalidOperationException("Исходный процесс уже завершён.");
+#if HISTORY_COMBINED
+                OpenTasksTab();
+                tasksPage.FocusProcess(item.pid,item.start);
+#else
                 if(!bridge.Notify("tasks",item.pid,item.start))Warn("Включите модуль «Процессы» в каталоге.");
+#endif
             }
         }
         catch(ArgumentException) { Warn("Программа уже завершена. Нажмите «Сведения» для просмотра её истории."); }
@@ -1047,7 +1169,7 @@ partial class Tool : MonitorWorkspace
     async Task Measure()
     {
         int epoch=sampleVersion;
-        int detail=Visible?filter:0;
+        int detail=HistoryVisible?filter:0;
         long detailStart=filterStart;
         var events=transitions;
         bool ready=initialized;
@@ -1187,7 +1309,7 @@ partial class Tool : MonitorWorkspace
         initialized = true;
         if (records.Count == 0 && frame==null)
         {
-            if (selectedBin < 0 && Visible && !loading && now >= nextTrim) LoadHistory();
+            if (selectedBin < 0 && HistoryVisible && !loading && now >= nextTrim) LoadHistory();
             return;
         }
         string payload=records.Count==0?"":String.Join(Environment.NewLine,records)+Environment.NewLine;
@@ -1197,7 +1319,7 @@ partial class Tool : MonitorWorkspace
         if(frame!=null)AppendLog(prefix+".perf",frame);
         NotifyProcesses(records);
         if (selectedBin >= 0) return;
-        if (!Visible || loading) return;
+        if (!HistoryVisible || loading) return;
         if (now >= nextTrim)
         {
             LoadHistory();
@@ -1523,15 +1645,34 @@ sealed class ActivityBanner : Form
         internal readonly string Text;
         internal readonly bool? Start;
         internal readonly Action Open;
-        internal Notice(string text,bool? start,Action open) { Text=text; Start=start; Open=open; }
+        internal readonly SignatureStatus? Signature;
+        internal Notice(string text,bool? start,Action open,SignatureStatus? signature=null)
+        {
+            Text=text; Start=start; Open=open; Signature=signature;
+        }
+        internal string Badge
+        {
+            get {
+                switch(Signature)
+                {
+                    case SignatureStatus.Trusted: return "Проверена";
+                    case SignatureStatus.Unsigned: return "Без подписи";
+                    case SignatureStatus.Untrusted: return "Недоверенная";
+                    case SignatureStatus.Unknown: return "Не проверена";
+                    default: return "";
+                }
+            }
+        }
     }
     readonly Timer expiry=new Timer { Interval=5500 };
     readonly Action activate;
     readonly Stopwatch shown=new Stopwatch();
     readonly List<Notice> lines=new List<Notice>();
+    Font noticeFont;
     Notice pressed;
     int hover=-1;
     int total,em;
+    int RowHeight { get { return em*3/2; } }
     Rectangle close;
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     internal static bool Allowed()
@@ -1598,11 +1739,12 @@ sealed class ActivityBanner : Form
         var area=Screen.FromPoint(Cursor.Position).WorkingArea;
         if(em==0)
         {
-            using(var g=CreateGraphics()) Font=new Font("Segoe UI",14f*g.DpiX/96f,GraphicsUnit.Pixel);
+            using(var g=CreateGraphics()) noticeFont=AppTypeface.Create((int)Math.Round(14f*g.DpiX/96f));
+            Font=noticeFont;
             em=Math.Max(13,Font.Height);
         }
-        int width=Math.Min(24*em,area.Width-2*em);
-        int height=em*(4+lines.Count*3/2);
+        int width=Math.Min((lines.Any(item=>item.Signature.HasValue)?28:24)*em,area.Width-2*em);
+        int height=4*em+lines.Count*RowHeight;
         var bounds=new Rectangle(area.Right-width-em,area.Bottom-height-em,width,height);
         if(Bounds!=bounds)
         {
@@ -1610,7 +1752,8 @@ sealed class ActivityBanner : Form
             MediaStyle.ShapeWindow(this,em);
             close=new Rectangle(width-2*em,0,2*em,2*em);
         }
-        AccessibleDescription=String.Join(". ",lines.Select(item=>item.Text));
+        AccessibleDescription=String.Join(". ",lines.Select(item=>item.Text+
+            (item.Signature.HasValue?" · Подпись "+item.Badge:"")));
         if(!Visible) { Show(); shown.Restart(); }
         // A newly arrived message should be readable, but even a sustained
         // burst must not pin the banner to the desktop indefinitely.
@@ -1625,7 +1768,7 @@ sealed class ActivityBanner : Form
     int RowAt(Point p)
     {
         if(em<=0 || p.X<0 || p.X>=Width || p.Y<2*em)return -1;
-        for(int i=0;i<lines.Count;i++)if(p.Y<2*em+(i+1)*em*3/2)return i;
+        for(int i=0;i<lines.Count;i++)if(p.Y<2*em+(i+1)*RowHeight)return i;
         return -1;
     }
     protected override void OnMouseMove(MouseEventArgs e)
@@ -1656,14 +1799,28 @@ sealed class ActivityBanner : Form
         for(int i=0;i<lines.Count;i++)
         {
             var item=lines[i];
-            int top=2*em+i*em*3/2;
+            int top=2*em+i*RowHeight;
             if(i==hover)
                 using(var brush=new SolidBrush(Color.FromArgb(42,MediaStyle.Accent)))
-                    g.FillRectangle(brush,em/2,top,Width-em,em*3/2);
+                    g.FillRectangle(brush,em/2,top,Width-em,RowHeight);
             Color color=!item.Start.HasValue?MediaStyle.Sub:item.Start.Value?
                 (MediaStyle.Dark?Color.Turquoise:Color.Teal):(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick);
             using(var brush=new SolidBrush(color))g.FillEllipse(brush,em,top+em/2,em/2,em/2);
-            MediaStyle.Draw(g,item.Text,Font,new Rectangle(2*em,top,Width-3*em,em*3/2),ForeColor);
+            int end=Width-em;
+            if(item.Signature.HasValue && Width>=16*em)
+            {
+                string text=item.Badge;
+                int badgeWidth=TextRenderer.MeasureText(g,text,Font).Width+em;
+                var badge=new Rectangle(end-badgeWidth,top+em/5,badgeWidth,em*11/10);
+                Color shade=item.Signature==SignatureStatus.Trusted?color:
+                    item.Signature==SignatureStatus.Untrusted?(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick):
+                    item.Signature==SignatureStatus.Unsigned?(MediaStyle.Dark?Color.Khaki:Color.SaddleBrown):
+                    MediaStyle.Sub;
+                MediaStyle.Pill(g,badge,em/3,MediaStyle.Surface,shade);
+                MediaStyle.Draw(g,text,Font,Rectangle.Inflate(badge,-em/3,0),shade,TextFormatFlags.HorizontalCenter);
+                end=badge.Left-em/2;
+            }
+            MediaStyle.Draw(g,item.Text,Font,new Rectangle(2*em,top,Math.Max(0,end-2*em),RowHeight),ForeColor);
         }
         MediaStyle.Draw(g,"Открыть журнал  →",Font,new Rectangle(em,Height-2*em,Width-2*em,2*em),MediaStyle.Accent);
     }
@@ -1688,5 +1845,6 @@ sealed class ActivityBanner : Form
     {
         if(disposing)expiry.Dispose();
         base.Dispose(disposing);
+        if(disposing && noticeFont!=null)noticeFont.Dispose();
     }
 }

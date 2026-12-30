@@ -61,9 +61,7 @@ async function run() {
         assert.equal(await read('text'),'');
         assert.equal(await panel.evaluate(()=>swap('Ghbdtn? rfr ltkf&')),'Привет, как дела?');
         assert.equal(await panel.evaluate(()=>swap('Привет, как дела?')),'Ghbdtn? rfr ltkf&');
-        assert.equal(await panel.evaluate(()=>meetingDate('Завтра в 15:10',new Date(2028,1,28,10))),'2028-02-29T15:10');
-        assert(await panel.evaluate(()=>appointment('2028-02-29T15:10','Title\r\nATTENDEE:a').includes('TRIGGER:-PT10M')));
-        assert(!await panel.evaluate(()=>appointment('2028-02-29T15:10','Title\r\nATTENDEE:a').includes('\nATTENDEE:')));
+        assert.equal(await panel.locator('#calendar, #meeting, #detect').count(),0);
         assert.match(await panel.evaluate(()=>polite('Сделай срочно!!!')), /пожалуйста/);
         assert.match(await panel.evaluate(()=>extract('Привет. Пришлите ответ завтра. Будем ждать.',false)),/ответ/);
         for (const id of ['password','sms','invisible','card','hidden','external']) {
@@ -154,7 +152,7 @@ async function run() {
         await page.evaluate(()=>history.pushState(null,'','/other'));
         assert((await page.evaluate(()=>onPage({origin:location.origin,path:'/create'},'read'))).error);
         assert.deepEqual(errors,[]);
-        console.log('OK · isolated Chromium · 4 panels × 2 themes, opt-in selection, session language, mock Translator, privacy, form recovery, audit, calendar and layout');
+        console.log('OK · isolated Chromium · 4 panels × 2 themes, opt-in selection, session language, mock Translator, privacy, form recovery, audit, and layout');
     } finally {await browser.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

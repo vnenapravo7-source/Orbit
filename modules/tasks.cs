@@ -11,8 +11,31 @@ using System.Text;
 using System.Net;
 using System.Threading.Tasks;
 
+#if HISTORY_COMBINED
+sealed class TasksWorkspace : MonitorWorkspace
+#else
 class Tool : MonitorWorkspace
+#endif
 {
+#if HISTORY_COMBINED
+    readonly Action<int,long> openHistory;
+    bool explainedRestrictions;
+
+    internal TasksWorkspace(Action<int,long> showHistory)
+    {
+        openHistory=showHistory;
+        TopLevel=false;
+        FormBorderStyle=FormBorderStyle.None;
+        Dock=DockStyle.Fill;
+        Padding=Padding.Empty;
+        Font=null;
+        StartModule();
+    }
+
+    internal void FocusProcess(int pid,long started) { ReceiveProcess(pid,started); }
+    internal void StopEmbedded() { StopModule(); }
+#endif
+
     readonly Search search = new Search("Имя, PID, адрес, порт",220);
     readonly MediaChoice layout=new MediaChoice("Вид списка",155,"Список","Дерево","Приложения");
     readonly HashSet<string> expanded=new HashSet<string>(StringComparer.Ordinal);
@@ -260,11 +283,13 @@ class Tool : MonitorWorkspace
     {
         using(var current=Process.GetCurrentProcess()) { ownPid=current.Id; ownSession=current.SessionId; }
         restrictions=new LaunchRules(Root);
+#if !HISTORY_COMBINED
         Hotkey(Keys.T,Open);
         Text="sTools · Процессы    ·    "+HotkeyLabel(Keys.T);
         Padding=new Padding(17);
         Size=new Size(1110,680);
         MinimumSize=new Size(740,500);
+#endif
         view.Sort=column=> { ascending=sort==column?!ascending:column==0; sort=column; Render(); };
         var details=Command("Сведения",117,Details);
         details.Enabled=false;
@@ -277,11 +302,10 @@ class Tool : MonitorWorkspace
             foreach(var b in selectedActions)b.Enabled=Actionable(row,b==closeWindow,ownPid);
         };
         view.DoubleClick+=delegate { try { Details(); } catch(Exception e) { Warn(e.Message); } };
+#if !HISTORY_COMBINED
         KeyPreview=true;
-        KeyDown+=(s,e)=> {
-            if(e.Control && e.KeyCode==Keys.F) { filter.Focus(); filter.SelectAll(); e.SuppressKeyPress=true; }
-            if(e.KeyCode==Keys.F5) { if(selectedFile!=null)FindOwners(selectedFile); else RefreshRows(); e.SuppressKeyPress=true; }
-        };
+        KeyDown+=(s,e)=> MonitorKey(e);
+#endif
         var top=MediaStyle.Row();
         layout.SelectedIndexChanged+=delegate { view.ToStart();Render(); };
         var pause=Command("Пауза",122,delegate {});
@@ -299,7 +323,10 @@ class Tool : MonitorWorkspace
         closeWindow=SelectedAction("Закрыть окно",152,CloseWindow);
         top.Controls.AddRange(new Control[]{search,scope,layout,pause,
             Command("Сброс",87,delegate { SetOwners(null,null,""); scope.SelectedIndex=0; filter.Clear(); view.ToStart(); Render(); }),
-            Command("CSV",70,delegate { view.Export(this,"processes"); }),Connect("tasks"),
+            Command("CSV",70,delegate { view.Export(WorkspaceOwner,"processes"); }),
+#if !HISTORY_COMBINED
+            Connect("tasks"),
+#endif
             details,SelectedAction("Папка",86,ShowFolder),
             SelectedAction("История",98,History),files,
             Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
@@ -329,8 +356,25 @@ class Tool : MonitorWorkspace
         Controls.Add(top);
         filter.TextChanged+=delegate { view.ToStart(); Render(); };
         Every(2000,delegate { if(Visible && !paused && (!ContainsFocus || (ModifierKeys&Keys.Control)==0))RefreshRows(); });
+#if !HISTORY_COMBINED
         Open();
         if(restrictions.Problem!=null)BeginInvoke((Action)delegate { if(!closing)ManageRules(); });
+#endif
+    }
+
+    internal void MonitorKey(KeyEventArgs e)
+    {
+        if(e.Control && e.KeyCode==Keys.F)
+        {
+            filter.Focus();
+            filter.SelectAll();
+            e.SuppressKeyPress=true;
+        }
+        else if(e.KeyCode==Keys.F5)
+        {
+            if(selectedFile!=null)FindOwners(selectedFile); else RefreshRows();
+            e.SuppressKeyPress=true;
+        }
     }
     protected override void ReceiveProcess(int pid,long started)
     {
@@ -357,17 +401,37 @@ class Tool : MonitorWorkspace
         string title=length<=24?name.String:name.SubstringByTextElements(0,14)+"…"+name.SubstringByTextElements(length-9);
         return "Снимок "+sampled.ToString("HH:mm:ss")+"   ·   "+title+"   ·   F5 обновить   ·   «Сброс» для всех";
     }
+#if HISTORY_COMBINED
+    internal void ActivateView()
+    {
+        if(!Visible || closing)return;
+        if(!paused) RefreshRows();
+        if(!explainedRestrictions && restrictions.Problem!=null)
+        {
+            explainedRestrictions=true;
+            BeginInvoke((Action)delegate { if(Visible && !closing)ManageRules(); });
+        }
+    }
+#endif
     protected override void Open()
     {
+#if HISTORY_COMBINED
+        ActivateView();
+#else
         Reveal();
         RefreshRows();
+#endif
     }
     Row Selected() { var row=view.SelectedItem;return row==null || row.Group?null:row; }
     void History() { HistoryFor(Selected()); }
     void HistoryFor(Row row)
     {
         if(row==null || row.start<=0) { Warn("Выберите процесс с доступным временем запуска."); return; }
+#if HISTORY_COMBINED
+        openHistory(row.id,row.start);
+#else
         if(!bridge.Notify("history",row.id,row.start)) Warn("Включите модуль «История» в каталоге.");
+#endif
     }
     sealed class DetailWindow : Orbit
     {
@@ -500,6 +564,7 @@ class Tool : MonitorWorkspace
             base.Dispose(disposing);
         }
     }
+    IWin32Window WorkspaceOwner { get {return TopLevel ? this : TopLevelControl ?? this;} }
     void Details()
     {
         var selection=view.SelectedItem;
@@ -538,7 +603,7 @@ class Tool : MonitorWorkspace
         };
         using(var dialog=new DetailWindow(row,refresh,version,path,parent!=null))
         {
-            var action=dialog.ShowDialog(this);
+            var action=dialog.ShowDialog(WorkspaceOwner);
             if(action==DialogResult.OK)HistoryFor(row);
             else if(action==DialogResult.Yes && parent!=null)ReceiveProcess(parent.id,parent.start);
         }
@@ -554,7 +619,7 @@ class Tool : MonitorWorkspace
         }
         using(var panel=new RulePanel(restrictions,path,file=>Ask("Ограничить запуск","Запретить запуск этого файла для вашей учётной записи?\r\n"+
             file+"\r\n\r\nПрава останутся изменёнными после закрытия окна. Для снятия откройте «Ограничения» и нажмите "+
-            "«Разрешить». До снятия файл нельзя перемещать и обновлять.","Запретить запуск")))panel.ShowDialog(this);
+            "«Разрешить». До снятия файл нельзя перемещать и обновлять.","Запретить запуск")))panel.ShowDialog(WorkspaceOwner);
     }
     protected override void StopModule()
     {
@@ -922,7 +987,7 @@ class Tool : MonitorWorkspace
     void FindFile()
     {
         using(var picker=new OpenFileDialog { Title="Найти открывшие файл приложения",RestoreDirectory=true })
-            if(picker.ShowDialog(this)==DialogResult.OK)FindOwners(picker.FileName);
+            if(picker.ShowDialog(WorkspaceOwner)==DialogResult.OK)FindOwners(picker.FileName);
     }
     async void FindOwners(string path)
     {

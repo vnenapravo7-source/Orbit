@@ -129,9 +129,8 @@ internal static class SphynxTests
 
     static void Routes(Portable p, string root)
     {
-        const string direct = "https://github.com/vnenapravo7-source/KuroCat-Sphynx/releases/download/" +
-            Sphynx.Version + "/" + Sphynx.Archive;
-        const string api = "https://api.github.com/repos/vnenapravo7-source/KuroCat-Sphynx/releases/assets/890784326";
+        const string direct = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/bb36ce8c12adc27c9245509554c780166fa9e9bb/KuroCat-Sphynx-Windows-x64.zip";
+        const string api = "https://github.com/vnenapravo7-source/Orbit/raw/bb36ce8c12adc27c9245509554c780166fa9e9bb/KuroCat-Sphynx-Windows-x64.zip";
         var seen = new List<string>();
         Sphynx.Acquire(p, seen.Add);
         Check(seen.Count == 1 && seen[0] == direct, "direct transfer retried");
@@ -169,10 +168,13 @@ internal static class SphynxTests
         }
         Check(Sphynx.RetryHttp(404) && Sphynx.RetryHttp(429) && Sphynx.RetryHttp(503) &&
             !Sphynx.RetryHttp(200) && !Sphynx.RetryHttp(302), "HTTP status policy");
-        foreach (string suffix in new[] { "0", "/raw", "?token=x" })
+        foreach (string invalid in new[] {
+            "https://api.github.com/repos/vnenapravo7-source/KuroCat-Sphynx/releases/assets/890784326",
+            api+"?token=x", direct+"#archive", "https://example.test/unsafe.zip"
+        })
             Refuses<InvalidDataException>(delegate {
-                p.Fetch(api + suffix, Sphynx.Size, Sphynx.Digest, Path.Combine(root, "bad.zip"));
-            }, "unapproved API address");
+                p.Fetch(invalid, Sphynx.Size, Sphynx.Digest, Path.Combine(root, "bad.zip"));
+            }, "unapproved package address");
     }
 
     static int Peer(string name)

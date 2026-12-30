@@ -6,9 +6,15 @@ use slint::{ComponentHandle, VecModel};
 use std::rc::Rc;
 slint::slint! {export {Hub} from "src/app.slint";export {Device} from "src/controls.slint";}
 fn main() {
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .select()
+        .unwrap();
     let ui = Hub::new().unwrap();
     let flag = |name: &str| std::env::args().any(|a| a == name);
     ui.set_mint(flag("mint"));
+    ui.set_matrix(flag("matrix"));
     ui.set_top_tabs(flag("top"));
     ui.set_dark(flag("dark"));
     ui.set_page("audio".into());
@@ -38,6 +44,31 @@ fn main() {
         ))
         .into(),
     );
+    if flag("battery") {
+        ui.set_page("battery".into());
+        ui.set_heading("Заряд".into());
+        ui.set_widget_pinned(true);
+        ui.set_widget_scale(100);
+        ui.set_devices(
+            Rc::new(VecModel::from(vec![
+                Device {
+                    key: "mouse".into(),
+                    title: "Игровая мышь".into(),
+                    level: 78,
+                    included: true,
+                    symbol: 1,
+                    ..Default::default()
+                },
+                Device {
+                    key: "headset".into(),
+                    title: "Гарнитура".into(),
+                    level: 52,
+                    ..Default::default()
+                },
+            ]))
+            .into(),
+        );
+    }
     if flag("eq") {
         ui.set_page("eq".into());
         ui.set_heading("Эквалайзер".into());
@@ -65,10 +96,18 @@ fn main() {
     }
     ui.set_status("Проверка интерфейса · тестовые данные".into());
     let weak = ui.as_weak();
-    ui.on_action(move |a, _, _| {
+    ui.on_action(move |a, key, _| {
         let w = weak.unwrap();
         match a.as_str() {
             "theme" => w.set_dark(!w.get_dark()),
+            "battery-name" => {
+                w.set_battery_draft("Гарнитура".into());
+                w.set_battery_edit(key);
+            }
+            "battery-name-save" => {
+                println!("edited {key}: {}", w.get_battery_draft());
+                w.set_battery_edit("".into());
+            }
             "frame" | "exit" => slint::quit_event_loop().unwrap(),
             _ => {}
         }

@@ -218,6 +218,7 @@ impl State {
                     title: name.into(),
                     online: item.is_some(),
                     selected: active.as_ref() == Some(id),
+                    excluded: plan.is_excluded(bus, id),
                 }
             })
             .collect();
@@ -234,6 +235,7 @@ impl State {
             ui.set_assigned(Rc::new(VecModel::from(apps)).into());
         }
         ui.set_cycle_key(shortcuts::label(shortcuts::cycle(&self.db, bus)).into());
+        ui.set_cycle_all_key(shortcuts::label(shortcuts::cycle_all(&self.db)).into());
         ui.set_routing_note(self.router.status.message.as_str().into());
     }
     pub fn routing_action(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
@@ -242,7 +244,10 @@ impl State {
         }
         let mut next = self.router.plan.clone();
         let items = self.cache.get("audio").map_or(&[][..], Vec::as_slice);
-        let bus = if action == "route-cycle" {
+        let all_outputs = action == "route-cycle-all";
+        let bus = if all_outputs {
+            0
+        } else if action == "route-cycle" {
             value.clamp(0, 2) as usize
         } else {
             ui.get_bus().clamp(0, 2) as usize
@@ -264,7 +269,14 @@ impl State {
             }
             "route-cycle" => {
                 if !next.cycle(bus, items) {
-                    return Err("Для переключения нужны два подключённых устройства".into());
+                    return Err(
+                        "Для переключения нужны два доступных устройства вне исключений".into(),
+                    );
+                }
+            }
+            "route-cycle-all" => {
+                if !next.cycle_outputs(items) {
+                    return Err("Нет другого выхода, разрешённого для обоих каналов".into());
                 }
             }
             "route-move" => {
@@ -277,8 +289,19 @@ impl State {
                 order.swap(i, dest);
                 next.priority[bus] = order;
             }
+            "route-exclude" => {
+                if !next.list(bus, items).iter().any(|device| device == key) {
+                    return Err("Неизвестное устройство".into());
+                }
+                if next.is_excluded(bus, key) {
+                    next.excluded[bus].retain(|k| k != key);
+                } else {
+                    next.excluded[bus].push(key.to_owned());
+                }
+            }
             "route-forget" => {
                 next.priority[bus].retain(|k| k != key);
+                next.excluded[bus].retain(|k| k != key);
             }
             "route-virtual" => {
                 next.virtual_devices = value != 0;
@@ -294,13 +317,29 @@ impl State {
             .target(bus, items)
             .and_then(|id| items.iter().find(|r| r.0 == id))
             .map(|d| endpoint_name(&d.1))
-            .unwrap_or("Нет устройств");
-        ui.set_status(if action=="route-app"{"Назначение сохранено. Если приложение оставило старый выход, перезапустите воспроизведение.".into()}else{format!("{} · {label}",CHANNELS[bus]).into()});
+            .unwrap_or("Нет устройств")
+            .to_owned();
+        let channel = if all_outputs {
+            "Gaming и Chat"
+        } else {
+            CHANNELS[bus]
+        };
+        ui.set_status(if action == "route-app" {
+            "Назначение сохранено. Если приложение оставило старый выход, перезапустите воспроизведение.".into()
+        } else {
+            format!("{channel} · {label}").into()
+        });
         if ui.get_page() == "audio" {
             rows(ui, items, &self.db, &self.manual);
         }
         self.sync_routing(ui)?;
         self.route_view(ui);
+        if matches!(action, "route-cycle" | "route-cycle-all") {
+            if let Err(e) = crate::route_notice::show(channel, &label, ui.get_dark(), ui.get_mint())
+            {
+                eprintln!("Уведомление аудиохаба: {e}");
+            }
+        }
         Ok(())
     }
 }

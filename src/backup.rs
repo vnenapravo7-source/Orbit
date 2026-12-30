@@ -51,8 +51,10 @@ const ACTIONS: &[&str] = &[
     "audio.G",
     "audio.J",
     "audio.K",
+    "audio.B",
     "tasks.T",
     "history.I",
+    "history.T",
     "desktop.Space",
     "pets.P",
     "preview.Space",
@@ -60,7 +62,11 @@ const ACTIONS: &[&str] = &[
     "voice.D",
     "voice.X",
     "layout.L",
+    "layout.P",
+    "layout.Y",
     "layout.R",
+    "layout.O",
+    "layout.U",
     "convert.C",
     "capture.S",
     "capture.W",
@@ -75,6 +81,7 @@ const ACTIONS: &[&str] = &[
     "camera.F15",
     "camera.F16",
     "camera.F17",
+    "timer.T",
     "studio.F10",
     "studio.F8",
     "studio.Z",
@@ -239,8 +246,17 @@ fn profile_key(id: &str) -> bool {
 }
 fn setting(key: &str) -> Option<std::ops::RangeInclusive<i32>> {
     Some(match key {
-        "dark" | "auto" | "sync" | "battery.widget" | "top-tabs" | "smooth-full" | "mint"
-        | "mint-tabs" | "overview" => 0..=1,
+        "dark"
+        | "auto"
+        | "sync"
+        | "battery.widget"
+        | "battery.widget.topmost"
+        | "top-tabs"
+        | "smooth-full"
+        | "mint"
+        | "mint-tabs"
+        | "overview"
+        | "matrix" => 0..=1,
         "limit" => 5..=100,
         "step" => 1..=20,
         "columns" | "mint-columns" => 2..=4,
@@ -860,7 +876,14 @@ fn apply(root: &Path, db: &mut Connection, s: &Snapshot) -> Res<()> {
 mod tests {
     #[test]
     fn both_styles_keep_separate_layout_preferences() {
-        for name in ["mint", "dark", "overview", "mint-tabs", "top-tabs"] {
+        for name in [
+            "mint",
+            "dark",
+            "overview",
+            "mint-tabs",
+            "top-tabs",
+            "matrix",
+        ] {
             assert_eq!(super::setting(name), Some(0..=1));
         }
         for name in ["columns", "mint-columns"] {

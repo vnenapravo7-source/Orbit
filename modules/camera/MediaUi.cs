@@ -13,17 +13,15 @@ using Microsoft.Win32.SafeHandles;
 // Shared by the preview, recorder and editor. Keep the same palette as the hub.
 static class MediaStyle
 {
-    internal static readonly bool Dark = Environment.GetCommandLineArgs().Contains("dark");
-    internal static readonly Color Surface = MintTheme.Enabled ? MintTheme.Base : Dark ? Color.FromArgb(27,29,33) : Color.FromArgb(233,230,226);
-    internal static readonly Color Field = MintTheme.Enabled ? MintTheme.Card : Dark ? Color.FromArgb(41,44,49) : Color.FromArgb(249,248,247);
-    internal static readonly Color Edge = MintTheme.Enabled ? MintTheme.Edge : Dark ? Color.FromArgb(71,75,82) : Color.FromArgb(195,190,186);
-    internal static readonly Color Text = MintTheme.Enabled ? MintTheme.Text : Dark ? Color.FromArgb(245,244,243) : Color.FromArgb(38,37,40);
-    internal static readonly Color Sub = MintTheme.Enabled ? MintTheme.Sub : Dark ? Color.FromArgb(187,188,194) : Color.FromArgb(98,95,96);
-    internal static readonly Color Accent = MintTheme.Enabled ? MintTheme.Accent : Dark ? Color.FromArgb(255,123,78) : Color.FromArgb(193,62,20);
-    internal static readonly Color Primary = MintTheme.Enabled ? MintTheme.Primary : Color.FromArgb(224,68,22);
-
-    internal static readonly Color OnPrimary = MintTheme.Enabled ? MintTheme.OnPrimary : Color.White;
-
+    internal static bool Dark { get { return MintTheme.Dark; } }
+    internal static Color Surface { get { return MintTheme.Base; } }
+    internal static Color Field { get { return MintTheme.Card; } }
+    internal static Color Edge { get { return MintTheme.Edge; } }
+    internal static Color Text { get { return MintTheme.Text; } }
+    internal static Color Sub { get { return MintTheme.Sub; } }
+    internal static Color Accent { get { return MintTheme.Accent; } }
+    internal static Color Primary { get { return MintTheme.Primary; } }
+    internal static Color OnPrimary { get { return MintTheme.OnPrimary; } }
     internal static GraphicsPath Round(Rectangle r, int radius)
     {
         int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));

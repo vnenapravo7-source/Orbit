@@ -357,6 +357,39 @@ sealed partial class BackgroundMotion
         subjectChanges=Math.Max(moving,subjectChanges);
     }
 
+    readonly byte[] detailDistance=new byte[Count];
+    const int DetailLimit=7;
+
+    // Find local support for a short inference dropout. Only connect
+    // previously opaque cells to a part which is still in the new matte.
+    // Motion elsewhere in the image does not affect a stationary contour.
+    void SupportDetail(int n)
+    {
+        for(int p=0;p<Count;p++)
+        {
+            int k=((2*(p/W)+1)*n/(2*H))*n+(2*(p%W)+1)*n/(2*W);
+            bool stable=motionDelta[p]<=8 && active[p]!=2;
+            detailDistance[p]=!stable || priorInput[k]<176 || priorMask[k]<152 ? (byte)255 :
+                full[k]>=220 ? (byte)0 : (byte)(DetailLimit+1);
+        }
+        for(int p=0;p<Count;p++)
+        {
+            int d=detailDistance[p];
+            if(d==255 || d==0)continue;
+            if(p>=W)d=Math.Min(d,detailDistance[p-W]+1);
+            if(p%W!=0)d=Math.Min(d,detailDistance[p-1]+1);
+            detailDistance[p]=(byte)d;
+        }
+        for(int p=Count-1;p>=0;p--)
+        {
+            int d=detailDistance[p];
+            if(d==255 || d==0)continue;
+            if(p<Count-W)d=Math.Min(d,detailDistance[p+W]+1);
+            if(p%W!=W-1)d=Math.Min(d,detailDistance[p+1]+1);
+            detailDistance[p]=(byte)d;
+        }
+    }
+
     void FilterMatte(PersonMask source,bool unmix,PersonMask guide,PersonMask compact,int separation,int stability)
     {
         int n=source.Side;
@@ -390,11 +423,13 @@ sealed partial class BackgroundMotion
         bool witnessed=StaticObjects(source,compact,separation,unmix);
         RemoveSpecks(n,witnessed?compact:null);
         bool repeated=!switchGrid && reference==priorReference;
+        bool freshDetail=unchecked((uint)(now-reference.Tick))<=140;
         if(reuse && stability>0)
         {
             // Gate the alpha history on raw motion in this exposure and
             // adjacent cells. Never feed processed colours into tracking.
             for(int i=0;i<Count;i++)motionDelta[i]=(byte)Distance(priorColor[i],stable[i]);
+            if(!repeated && !switchGrid)SupportDetail(n);
             for(int y=0,p=0;y<H;y++)
             {
                 int first=Boundary(y,n,H),end=Boundary(y+1,n,H);
@@ -419,13 +454,31 @@ sealed partial class BackgroundMotion
                         bool duplicate=repeated && value==before;
                         priorInput[k]=(byte)value;
                         if(d>=23 || delta==0)continue;
-                        if(duplicate){full[k]=priorMask[k];continue;}
+                        if(duplicate)
+                        {
+                            if(freshDetail || value>=12)full[k]=priorMask[k];
+                            continue;
+                        }
                         int amount=Math.Abs(delta);
                         // A large change between models is not necessarily
                         // motion. In a static neighbourhood admit it gradually.
-                        bool quiet=!repeated && d<=10 && subjectChanges<=30;
+                        // With global movement and locally similar colours,
+                        // even a small real colour change can reveal an edge.
+                        bool quiet=!repeated && d<=10 && active[p]!=2 &&
+                            (subjectChanges<=30 || d<=2);
+                        // One low estimate can erase an earcup or the tip of
+                        // an elbow. Keep it briefly only if a nearby part of
+                        // the same still silhouette remains in both estimates.
+                        bool dropout=freshDetail && quiet && !switchGrid && d<=8 && value<12 && before>=176 &&
+                            priorMask[k]>=152 && detailDistance[p]<=DetailLimit;
+                        if(dropout)
+                        {
+                            int hold=Math.Min(246,keep+36);
+                            full[k]=(byte)(value+((delta*hold+128)>>8));
+                            continue;
+                        }
                         if(amount>=126 && !quiet)continue;
-                        // Never reintroduce a revealed patch of background.
+                        // Release a second miss or an actually revealed edge.
                         if(value<12 && delta>0 || value>243 && delta<0 && !quiet)continue;
                         // A moving outline may cross two regions of the same
                         // colour. Smooth small jitter, release larger changes.

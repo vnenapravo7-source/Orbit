@@ -43,6 +43,15 @@ fn stream_info(attrs: &IMFAttributes) -> Result<()> {
     }
 }
 
+// The compatibility registration offers a single CPU-readable camera
+// format. It needs no device manager or GPU surface negotiation.
+fn system_memory(attrs: &IMFAttributes) -> Result<()> {
+    unsafe {
+        attrs.SetUINT32(&MF_SA_D3D_AWARE, 0)?;
+        attrs.SetUINT32(&MF_SA_D3D11_AWARE, 0)
+    }
+}
+
 // Frame Server configures IMFActivate before ActivateObject. A separate
 // source store must retain platform attributes, including newer SDK keys.
 // Strip private transport data and network credentials before publication.
@@ -102,17 +111,20 @@ pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
     // A second registration used to change the publisher but build
     // exactly the same source. On retry isolate the activation store:
     // leave the optional sensor profiles and activation-only COM objects
-    // out of the proxy. The single stream still lists all NV12 modes.
+    // out of the proxy. Keep the selected NV12 resolution and frame rate.
     // Only the complete scalar nonce selects the independent path.
     let standard = config.valid() && unsafe { settings.GetItemType(&WORDS[0]).is_ok() };
     let source = if standard {
         config.mark(7);
-        attributes(1)?
+        let attrs = attributes(2)?;
+        system_memory(&attrs)?;
+        attrs
     } else {
         source_info(settings, config)?
     };
     let formats = config
         .modes()
+        .filter(|mode| !standard || mode.format == config.format)
         .map(|cfg| media(cfg).map(Some))
         .collect::<Result<Vec<_>>>()?;
     let profiles = if standard {
@@ -130,6 +142,7 @@ pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
         // The minimal source publishes a single canonical attribute store.
         // Changes made by the proxy are visible through both interfaces.
         let stream = if standard {
+            system_memory(&descriptor)?;
             descriptor.cast::<IMFAttributes>()?
         } else {
             let attrs = attributes(5)?;
@@ -140,6 +153,7 @@ pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
         pd.SelectStream(0)?;
         config.mark(2);
         let shared = Arc::new(Shared {
+            single_format: standard,
             config,
             descriptor,
             observations: AtomicUsize::new(0),
@@ -168,6 +182,7 @@ struct Playback {
     format: u32,
 }
 struct Shared {
+    single_format: bool,
     config: wire::Session,
     observations: AtomicUsize,
     descriptor: IMFStreamDescriptor,
@@ -214,6 +229,7 @@ impl Shared {
             let config = self
                 .config
                 .modes()
+                .filter(|cfg| !self.single_format || cfg.format == self.config.format)
                 .find(|cfg| {
                     let (w, h) = cfg.dimensions();
                     frame_size == ratio(w, h) && rate == ratio(cfg.fps(), 1)

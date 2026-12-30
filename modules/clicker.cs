@@ -85,6 +85,20 @@ class Tool : Orbit
     [DllImport("user32.dll")]
     static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window,ref Point point);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point point);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
+    [DllImport("user32.dll",EntryPoint="GetDpiForWindow")] static extern uint TargetDpi(IntPtr window);
+
+    internal static Point ScalePoint(Point point,uint from,uint to)
+    {
+        double factor=(double)(to==0 ? 96 : to)/(from==0 ? 96 : from);
+        return new Point((int)Math.Round(factor*point.X),(int)Math.Round(factor*point.Y));
+    }
+
     static IntPtr RootOwner(IntPtr window)
     {
         if(window==IntPtr.Zero) return IntPtr.Zero;
@@ -96,10 +110,9 @@ class Tool : Orbit
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
-    static readonly bool dark=Surface.GetBrightness()<.5f;
-    static readonly Color field=MintTheme.Enabled ? MintTheme.Card : dark ? Color.FromArgb(21,23,26) : Color.FromArgb(249,248,247);
-    static readonly Color border=MintTheme.Enabled ? MintTheme.Edge : dark ? Color.FromArgb(54,57,62) : Color.FromArgb(209,205,202);
-    static readonly Color muted=MintTheme.Enabled ? MintTheme.Sub : dark ? Color.FromArgb(188,190,195) : Color.FromArgb(91,89,90);
+    static Color field { get { return MintTheme.Field; } }
+    static Color border { get { return MintTheme.Edge; } }
+    static Color muted { get { return MintTheme.Sub; } }
     static GraphicsPath Round(Rectangle r,int d)
     {
         var path=new GraphicsPath();
@@ -297,7 +310,7 @@ class Tool : Orbit
     readonly Amount rate=new Amount("Кликов в секунду",1,40,8),
                     limit=new Amount("Лимит кликов",0,1000000,0),
                     seconds=new Amount("Лимит в секундах",0,3600,0);
-    readonly Toggle hold=new Toggle("Удержание",false), doubleClick=new Toggle("Двойной клик",false),
+    readonly Toggle doubleClick=new Toggle("Двойной клик",false),
         lockFocus=new Toggle("Стоп при смене окна",true),
         fixedPoint=new Toggle("Фиксированная точка",false);
     readonly Timer timer = new Timer { Interval=10 };
@@ -305,10 +318,13 @@ class Tool : Orbit
     readonly Label state = new Label { TextAlign = ContentAlignment.MiddleLeft, UseMnemonic=false };
     readonly Panel config=new Panel { Dock=DockStyle.Fill };
     readonly Button pick;
-    Point target;
+    Point target, targetClient;
+    IntPtr targetWindow;
+    uint targetThread, targetProcess, targetDpi;
     bool chosen,picking,waiting,precise,disabled;
     ClickPlan plan;
-    IntPtr focus;
+    IntPtr focus, activationFrom;
+    bool activationAfterRestore;
     Keys key;
     uint release;
     int shown;
@@ -324,9 +340,8 @@ class Tool : Orbit
         seconds.Bounds=new Rectangle(384,78,180,66);
         var note=new Label { Text="Скорость 1–40. Ноль в лимитах снимает ограничение.", ForeColor=muted,
             TextAlign=ContentAlignment.MiddleLeft, Bounds=new Rectangle(0,147,564,25) };
-        hold.Bounds=new Rectangle(0,183,159,31);
-        doubleClick.Bounds=new Rectangle(159,183,181,31);
-        lockFocus.Bounds=new Rectangle(340,183,224,31);
+        doubleClick.Bounds=new Rectangle(0,183,240,31);
+        lockFocus.Bounds=new Rectangle(270,183,294,31);
         fixedPoint.Bounds=new Rectangle(0,224,276,31);
         pick=ButtonFor("Выбрать точку за 3 с",Pick);
         pick.AutoSize=false;
@@ -338,7 +353,7 @@ class Tool : Orbit
         state.Bounds=new Rectangle(0,0,403,52);
         state.ForeColor=muted;
         status.Controls.AddRange(new Control[]{state,stop});
-        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,hold,doubleClick,lockFocus,fixedPoint,pick});
+        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,doubleClick,lockFocus,fixedPoint,pick});
         Controls.Add(config);
         Controls.Add(status);
         timer.Tick+=delegate {
@@ -349,7 +364,6 @@ class Tool : Orbit
         rate.Changed+=SaveSettings;
         limit.Changed+=SaveSettings;
         seconds.Changed+=SaveSettings;
-        hold.CheckedChanged+=delegate { SaveSettings(); Hint(); };
         doubleClick.CheckedChanged+=delegate { SaveSettings(); Hint(); };
         lockFocus.CheckedChanged+=delegate { SaveSettings(); };
         fixedPoint.CheckedChanged+=delegate {
@@ -360,17 +374,13 @@ class Tool : Orbit
     void Hint()
     {
         state.Text=doubleClick.Checked ? "Клики идут парами. Скорость и лимит считают каждое нажатие." :
-            hold.Checked ?
-            (EffectiveModifiers(Keys.F6)!=0 || EffectiveModifiers(Keys.F7)!=0 ?
-                "Удерживайте сочетание. Зажатые клавиши тоже передаются в окно." :
-                "Удерживайте клавишу в нужном окне.") :
             "Нажмите сочетание в нужном окне. Повторите для остановки.";
     }
     readonly string settings=Path.Combine(Root,"clicker-settings.json");
     public sealed class Preferences
     {
         public int Rate=8,Limit,Seconds;
-        public bool Hold,DoubleClick,LockFocus=true;
+        public bool DoubleClick,LockFocus=true;
     }
     void LoadSettings()
     {
@@ -385,7 +395,6 @@ class Tool : Orbit
                     rate.Set(prefs.Rate);
                     limit.Set(prefs.Limit);
                     seconds.Set(prefs.Seconds);
-                    hold.Checked=prefs.Hold;
                     doubleClick.Checked=prefs.DoubleClick;
                     lockFocus.Checked=prefs.LockFocus;
                 }
@@ -399,7 +408,7 @@ class Tool : Orbit
         try
         {
             var prefs=new Preferences { Rate=rate.Value,Limit=limit.Value,Seconds=seconds.Value,
-                Hold=hold.Checked,DoubleClick=doubleClick.Checked,LockFocus=lockFocus.Checked };
+                DoubleClick=doubleClick.Checked,LockFocus=lockFocus.Checked };
             string temp=settings+"."+Guid.NewGuid().ToString("N")+".part";
             try
             {
@@ -452,14 +461,26 @@ class Tool : Orbit
         if(picking) { Stop("Выбор отменён"); return; }
         if(plan!=null)
         {
-            if(hold.Checked && key==button) return;
             bool same=button==key;
             Stop("Остановлено");
             if(same) return;
         }
         if(!ReleaseButton()) { state.Text="Windows отклонила отпускание кнопки."; return; }
         if(fixedPoint.Checked && !chosen) { Open(); state.Text="Сначала выберите точку."; return; }
-        focus=RootOwner(GetForegroundWindow());
+        if(fixedPoint.Checked && !ValidPointWindow())
+        {
+            chosen=false;
+            state.Text="Окно точки закрыто или недоступно. Выберите точку снова.";
+            return;
+        }
+        activationAfterRestore=false;
+        activationFrom=GetForegroundWindow();
+        focus=RootOwner(fixedPoint.Checked ? targetWindow : activationFrom);
+        if(fixedPoint.Checked && RootOwner(GetForegroundWindow())!=focus)
+        {
+            if(IsIconic(targetWindow)) activationAfterRestore=ShowWindowAsync(targetWindow,9);
+            SetForegroundWindow(targetWindow);
+        }
         if(focus==IntPtr.Zero || focus==Handle)
         {
             Open();
@@ -473,8 +494,8 @@ class Tool : Orbit
         key=button;
         shown=0;
         config.Enabled=false;
-        waiting=!hold.Checked;
-        if(waiting) state.Text="Отпустите сочетание для запуска.";
+        waiting=true;
+        state.Text="Отпустите сочетание для запуска.";
         if(plan.Rate>=16 && Environment.OSVersion.Platform==PlatformID.Win32NT)
             precise=timeBeginPeriod(1)==0;
         timer.Interval=plan.Rate>=16 ? 5 : 10;
@@ -511,6 +532,14 @@ class Tool : Orbit
         state.Text=reason+(plan==null ? "" : "   ·   Кликов "+plan.Sent);
         plan=null;
     }
+    bool ValidPointWindow()
+    {
+        uint process;
+        uint thread=GetWindowThreadProcessId(targetWindow,out process);
+        return thread!=0 && thread==targetThread && process==targetProcess && IsWindowVisible(targetWindow) &&
+            IsWindowEnabled(targetWindow) && RootOwner(targetWindow)!=Handle;
+    }
+
     void TickClicks()
     {
         long ms=clock.ElapsedMilliseconds;
@@ -529,13 +558,26 @@ class Tool : Orbit
             var point=Cursor.Position;
             var hit=GetAncestor(WindowFromPoint(point),2);
             if(hit==IntPtr.Zero || hit==Handle) { Stop("Выберите точку за пределами автокликера."); return; }
+            var local=point;
+            uint process;
+            uint thread=GetWindowThreadProcessId(hit,out process);
+            if(thread==0 || RootOwner(hit)==Handle || !ScreenToClient(hit,ref local))
+            {
+                Stop("Не удалось привязать точку к окну.");
+                return;
+            }
             target=point;
+            targetClient=local;
+            targetWindow=hit;
+            targetProcess=process;
+            targetThread=thread;
+            targetDpi=TargetDpi(hit);
             chosen=true;
             fixedPoint.Checked=true;
             Stop("Точка сохранена до выключения модуля.");
             return;
         }
-        if(plan==null || (hold.Checked && !HotkeyDown(key)))
+        if(plan==null)
         {
             Stop("Завершено");
             return;
@@ -549,6 +591,16 @@ class Tool : Orbit
                 if(ms>5000) Stop("Клавиши не отпущены.");
                 return;
             }
+            if(fixedPoint.Checked && RootOwner(GetForegroundWindow())!=focus)
+            {
+                if(activationAfterRestore && !IsIconic(targetWindow) && GetForegroundWindow()==activationFrom)
+                {
+                    activationAfterRestore=false;
+                    SetForegroundWindow(targetWindow);
+                }
+                if(ms>1700) Stop("Windows не активировала выбранное окно.");
+                return;
+            }
             waiting=false;
             clock.Restart();
             ms=0;
@@ -560,8 +612,23 @@ class Tool : Orbit
             plan.Released(ms);
         }
         if(plan.Done(ms)) { Stop("Достигнут лимит"); return; }
-        if(!plan.Due(ms) || (!hold.Checked && CurrentModifiers()!=0)) return;
-        var destination=fixedPoint.Checked ? target : Cursor.Position;
+        if(!plan.Due(ms) || CurrentModifiers()!=0) return;
+        var destination=Cursor.Position;
+        if(fixedPoint.Checked)
+        {
+            if(!ValidPointWindow() || IsIconic(targetWindow) || RootOwner(GetForegroundWindow())!=focus)
+            {
+                Stop("Выбранное окно больше не активно.");
+                return;
+            }
+            destination=ScalePoint(targetClient,targetDpi,TargetDpi(targetWindow));
+            if(!ClientToScreen(targetWindow,ref destination) ||
+               GetAncestor(WindowFromPoint(destination),2)!=targetWindow)
+            {
+                Stop("Выбранная точка перекрыта или вышла за пределы окна.");
+                return;
+            }
+        }
         IntPtr active=GetForegroundWindow(),window=GetAncestor(WindowFromPoint(destination),2);
         if(!ClickPlan.AcceptTarget(lockFocus.Checked,Handle,focus,active,window,
             RootOwner(active),RootOwner(window)))
