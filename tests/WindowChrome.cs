@@ -57,10 +57,77 @@ internal static class WindowChromeTests
     static extern int SetWindowLong(IntPtr h, int index, int bits);
     [DllImport("user32.dll")]
     static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr h, uint which);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr h, int command);
+
+    static bool Above(Form top, Form bottom)
+    {
+        IntPtr candidate=bottom.Handle;
+        for(int i=0;i<512;i++)
+        {
+            candidate=GetWindow(candidate,3); // GW_HWNDPREV
+            if(candidate==IntPtr.Zero)return false;
+            if(candidate==top.Handle)return true;
+        }
+        return false;
+    }
+
+    static void ReturnFromCatalog(Tool form)
+    {
+        using(var catalog=new Form { Text="Module launcher test", Bounds=form.Bounds,
+            StartPosition=FormStartPosition.Manual, ShowInTaskbar=false })
+        {
+            catalog.Show();
+            var size=form.Size;
+            for(int i=0;i<5;i++)
+            {
+                if(i==1)form.WindowState=FormWindowState.Minimized;
+                if(i==2)form.Hide();
+                if(i>=3)ShowWindow(form.Handle,6); // SW_MINIMIZE, as from the taskbar
+                catalog.BringToFront();
+                catalog.Activate();
+                Application.DoEvents();
+                if(i==0)Check(Above(catalog,form),"catalog must cover the existing window");
+                form.RevealAgain();
+                Application.DoEvents();
+                Check(form.Visible && !form.TopMost && form.WindowState==FormWindowState.Normal &&
+                    Above(form,catalog),"show an obscured, minimized or hidden window above the catalog");
+                Check(form.Size==size,"window grew after restore "+i+" "+size+" -> "+form.Size);
+            }
+        }
+    }
 
     static void Check(bool ok, string detail)
     {
         if (!ok) throw new Exception("Window chrome: " + detail);
+    }
+
+    static void ModuleLifetime()
+    {
+        using(var user=new Tool())
+        {
+            user.TrackModuleLifetime();
+            user.RevealAgain();
+            SendMessage(user.Handle,0x112,new IntPtr(0xf060),IntPtr.Zero); // SC_CLOSE
+            Check(!user.Visible && !user.IsDisposed && user.IsHandleCreated,"user close keeps the module available");
+            user.RevealAgain();
+            Check(user.Visible,"reopen after a user close");
+        }
+        using(var form=new Tool())
+        using(var timeout=new Timer{Interval=3000})
+        {
+            bool expired=false;
+            form.TrackModuleLifetime();
+            form.RevealAgain();
+            timeout.Tick+=delegate{expired=true;Application.ExitThread();};
+            timeout.Start();
+            // A direct WM_CLOSE is a task manager exit on a fresh root.
+            form.BeginInvoke((Action)delegate{SendMessage(form.Handle,0x10,IntPtr.Zero,IntPtr.Zero);});
+            Application.Run();
+            Check(form.IsDisposed && !expired,"final close releases the message loop");
+        }
     }
     static void Geometry()
     {
@@ -158,6 +225,7 @@ internal static class WindowChromeTests
             form.RevealAgain();
             Application.DoEvents();
             Styles(form, true);
+            ReturnFromCatalog(form);
             Check(Header(form) != null && Header(form).Controls.Count == 3, "missing window controls");
             Check(!form.CaptionSample.UseCompatibleTextRendering && !form.SampleAction.UseCompatibleTextRendering,
                 "different text engines");
@@ -256,6 +324,7 @@ internal static class WindowChromeTests
                     Check(app.TakeAction(1500)==0,"expired screenshot request");
                 }
                 Session();
+                ModuleLifetime();
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
             Console.WriteLine("Window creation, activation, recreation, DPI and restore OK");

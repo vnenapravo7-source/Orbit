@@ -41,7 +41,7 @@ partial class Tool
             strength});
         CreateInspector();
         page.Controls.AddRange(new Control[]{qualitySize=Help(""),qualityInfo=Help("")});
-        hint.SetToolTip(qualityMode,"«Качество» обрабатывает все эффекты.\n«Кадры» сокращает нагрузку для плавности.");
+        hint.SetToolTip(qualityMode,"«Качество» совмещает фон с движением. Задержка до одного кадра.\n«Кадры» показывает свежий кадр сразу и снижает нагрузку.");
         hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.");
         qualityMode.SelectedIndexChanged+=delegate{SyncOutput();};
         targetMode.SelectedIndexChanged+=delegate{SyncOutput(true);};
@@ -287,7 +287,7 @@ partial class Tool
     {
         if(qualityInfo==null || qualityClosed || syncQuality || qualityInfo.IsDisposed)return;
         bool quality=qualityMode.SelectedIndex==1;
-        string note=quality?"Приоритет качества сохраняет эффекты и размер кадра. Частота может снизиться.":
+        string note=quality?"Приоритет качества сохраняет эффекты и размер кадра. Для точного контура фон добавляет до одного кадра задержки.":
             "Приоритет кадров временно снижает нагрузку для плавности видео.";
         MediaStyle.Status(qualityNote,note);
         barrel.Visible=Selected(Effect.Lens);

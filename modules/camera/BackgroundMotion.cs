@@ -378,11 +378,25 @@ sealed partial class BackgroundMotion
                 if(warped)Warp(source,!unmix);
                 if(!warped || hasLocal)Align(bits,source,recent,warped);
             }
+            if(guide!=null)ConfirmMotion(source,guide);
             ReadStable(bits);
+            // Correct for residual misalignment only. When the exposure
+            // matches, motion itself doesn't justify sharpening the edges.
             RefineContour(bits,source.Side);
+            // A correctly paired mask and camera frame have no residual
+            // motion against each other, even during a fast head turn.
+            // Measure actual movement between displayed exposures as well
+            // before classifying a changing outline as a stationary object.
+            if(priorReference!=null && priorReference.Width==bits.Width && priorReference.Height==bits.Height &&
+                unchecked((uint)(Environment.TickCount-priorTick))<300 && subjectChanges<=30)
+                ObserveMotion(source.Side);
             separation=Math.Max(0,Math.Min(100,separation));
             edgeStability=Math.Max(0,Math.Min(100,edgeStability));
-            if(source==compact)CleanCompact(bits,source,unmix?50:separation,edgeStability);
+            if(source==compact)
+            {
+                CleanCompact(bits,source,unmix?50:separation,edgeStability);
+                if(unmix || separation>0)ConfirmMotion(source,compact);
+            }
             else lastTrim=null;
             FilterMatte(source,unmix,guide,compact,separation,edgeStability);
             // Defocus uses the same scene. Unmixing the camera RGB there

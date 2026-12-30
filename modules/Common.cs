@@ -30,6 +30,18 @@ abstract class Orbit : Form
     protected static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
     protected static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll",SetLastError=true)]
+    static extern bool AllowSetForegroundWindow(uint processId);
+    [DllImport("user32.dll",EntryPoint="GetWindow")]
+    static extern IntPtr EnabledPopup(IntPtr window, uint command);
+    // Portable launchers own a second process. Forward activation only
+    // while delivering an explicit show request to that running child.
+    protected static void PassActivation(Process child)
+    {
+        if (!Windows || child == null || child.HasExited || child.Id <= 0) return;
+        if (!AllowSetForegroundWindow((uint)child.Id))
+            Console.Error.WriteLine("Windows не передала фокус окну · " + Marshal.GetLastWin32Error());
+    }
     [DllImport("user32.dll")]
     protected static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")]
@@ -501,6 +513,8 @@ abstract class Orbit : Form
     }
 
     bool framed, fixedSize, preparing, changingDpi, restoreMaximized;
+    Size normalSize;
+    int normalDpi;
     CaptionBar title;
     TitleAction maximize;
     int windowDpi = 96;
@@ -577,6 +591,11 @@ abstract class Orbit : Form
         if (WindowState != FormWindowState.Minimized)
         {
             restoreMaximized = WindowState == FormWindowState.Maximized;
+            if (!restoreMaximized && !changingDpi && Width > 0 && Height > 0)
+            {
+                normalSize = Size;
+                normalDpi = windowDpi;
+            }
             if (maximize != null) maximize.Restoring(restoreMaximized);
         }
         UpdateCorners();
@@ -817,16 +836,56 @@ abstract class Orbit : Form
     {
         PrepareWindow();
         if (WindowState == FormWindowState.Minimized)
+        {
+            // Some window managers restore a client size with an extra
+            // native resize border every time. Keep the actual last size
+            // on this DPI while respecting a changed work area.
+            Size previous = normalSize;
+            int dpi = normalDpi;
             WindowState = restoreMaximized && !fixedSize && MaximizeBox
                 ? FormWindowState.Maximized : FormWindowState.Normal;
+            if (WindowState == FormWindowState.Normal && dpi == windowDpi &&
+                !previous.IsEmpty && previous != Size)
+            {
+                var area = Screen.FromControl(this).WorkingArea;
+                if (previous.Width <= area.Width && previous.Height <= area.Height)
+                    Size = previous;
+            }
+        }
         if (!Visible) Show();
+        if (Windows)
+        {
+            // A modal picker/editor owns input until it closes. Trying to
+            // activate the disabled owner leaves both windows behind the hub.
+            IntPtr dialog = EnabledPopup(Handle, 6); // GW_ENABLEDPOPUP
+            if (dialog != IntPtr.Zero && dialog != Handle)
+            {
+                SetForegroundWindow(dialog);
+                return;
+            }
+        }
+        BringToFront();
         Activate();
-        if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+        if (Windows)
             SetForegroundWindow(Handle);
     }
     protected virtual void Open()
     {
         Reveal();
+    }
+
+    internal void TrackModuleLifetime()
+    {
+        FormClosing += delegate(object sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            Hide();
+        };
+        // The root may start hidden, so it isn't Application.Run's main
+        // form. If Windows actually closes it, its IPC timer dies with it.
+        // Don't leave a process accepting open requests with no window.
+        FormClosed += delegate { if (Application.MessageLoop) Application.ExitThread(); };
     }
     // A single, expiring slot on a private inherited pipe. Only the reader
     // thread touches the pipe. Commands cannot queue up behind a modal dialog.
@@ -1112,12 +1171,7 @@ abstract class Orbit : Form
 #if CAMERA
                     CameraIdentity.Attach(app, Root, pid, HostPath);
 #endif
-                    app.FormClosing += delegate(object s, FormClosingEventArgs e)
-                    {
-                        if (e.CloseReason != CloseReason.UserClosing) return;
-                        e.Cancel = true;
-                        app.Hide();
-                    };
+                    app.TrackModuleLifetime();
                     IntPtr initialHandle = app.Handle;
                     bool started = false;
                     using (var timer = app.Every(100, delegate {

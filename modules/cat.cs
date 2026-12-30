@@ -432,7 +432,10 @@ class Tool : Orbit
         try
         {
             using (var wake = System.Threading.EventWaitHandle.OpenExisting(name, EventWaitHandleRights.Modify))
+            {
+                PassActivation(process);
                 return wake.Set();
+            }
         }
         catch (System.Threading.WaitHandleCannotBeOpenedException) { return false; } // Native listener starting.
     }

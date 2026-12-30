@@ -173,7 +173,7 @@ sealed class PortraitEngine : IDisposable
             if(worker!=null)changed.Set();
         }
     }
-    public void Submit(Bitmap frame)
+    public void Submit(Bitmap frame,bool paired=false)
     {
         int limit;
         bool matte,depth;
@@ -190,7 +190,8 @@ sealed class PortraitEngine : IDisposable
             if(now<next)return;
             // Gate matting once, here. A second 60/150 ms timer on the
             // worker used to reject every other already throttled image.
-            next=now+((mode&Video)!=0?28+tier*15:(mode&Matte)!=0?30+tier*20:
+            matte=(mode&(Matte|Video))!=0;
+            next=now+(matte?cadence.Interval(paired,(mode&Video)!=0,tier):
                 ((mode&Depth)!=0?42:75)+tier*28);
             // Keep at most one waiting image. Refill that slot rather than
             // queuing older frames behind an inference or GPU warm-up.
@@ -198,7 +199,6 @@ sealed class PortraitEngine : IDisposable
             if(pending==null)spare=null;
             pending=null;
             image.Time=now;image.Epoch=epoch;
-            matte=(mode&(Matte|Video))!=0;
             depth=(mode&Depth)!=0;
             limit=(mode&Detect)!=0?640:matte?512:256;
         }
@@ -228,8 +228,21 @@ sealed class PortraitEngine : IDisposable
     internal sealed class MatteCadence
     {
         long last;
-        int recovering;
-        internal void Reset(){last=0;recovering=0;}
+        int recovering,headroom;
+        internal void Reset(){last=0;recovering=headroom=0;}
+        // A fixed 28-30 ms gate rejects every other 60 Hz exposure.
+        // Admit the faster rate only after sustained headroom, measured
+        // from submission through publication (including any queue time).
+        internal void Completed(long elapsed)
+        {
+            if(elapsed>=0 && elapsed<=14)headroom=Math.Min(6,headroom+1);
+            else if(elapsed<0 || elapsed>18)headroom=Math.Max(0,headroom-2);
+        }
+        internal int Interval(bool paired,bool video,int tier)
+        {
+            if(paired && headroom>=4)return 12;
+            return video?28+tier*15:30+tier*20;
+        }
         internal PersonMask Select(PersonMask precise,PersonMask fallback,long now)
         {
             if(precise==null)return fallback;
@@ -357,7 +370,11 @@ sealed class PortraitEngine : IDisposable
                 // the immutable result before returning it to the capture thread.
                 matte.Reference=image.Reference;
                 image.Reference=null;
-                lock(gate)if(!stopped && epoch==image.Epoch){mask=matte;maskSource=slot.Feature;}
+                lock(gate)if(!stopped && epoch==image.Epoch)
+                {
+                    mask=matte;maskSource=slot.Feature;
+                    cadence.Completed(clock.ElapsedMilliseconds-image.Time);
+                }
                 break;
             case Depth:
                 var map=PortraitInference.Defocus(output[0],oldFace,oldDepth,depthAge);

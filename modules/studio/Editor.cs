@@ -178,8 +178,7 @@ sealed partial class StudioEditor : Orbit
     }
     public void ActivateEditor()
     {
-        if (!Visible || WindowState==FormWindowState.Minimized) Reveal();
-        else Activate();
+        Reveal();
     }
     void Status(string value)
     {

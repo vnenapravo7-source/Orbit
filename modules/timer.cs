@@ -60,7 +60,11 @@ class Tool:Orbit
         if(OwnWindow()==IntPtr.Zero)return false;
         EventWaitHandle handle;
         if(!EventWaitHandle.TryOpenExisting(ShowEvent,out handle))return false;
-        using(handle)return !child.HasExited && handle.Set();
+        using(handle)
+        {
+            PassActivation(child);
+            return !child.HasExited && handle.Set();
+        }
     }
     protected override async void StartModule()
     {

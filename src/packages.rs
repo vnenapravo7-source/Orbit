@@ -319,14 +319,41 @@ pub fn update_camera_keys(pid: u32, keys: &str) -> Result<(), String> {
 pub fn show(pid: u32) -> Result<(), String> {
     signal(pid, "open")
 }
+// A card click belongs to the hub. Its worker receives a kernel event,
+// which by itself conveys no permission to activate a window on Windows.
+// Never pass ASFW_ANY or grant focus on a background notification.
+fn interactive_target(pid: u32, kind: &str) -> bool {
+    pid != 0 && pid != u32::MAX && matches!(kind, "open" | "folder")
+}
+#[test]
+fn only_user_window_requests_can_pass_activation() {
+    for kind in ["open", "folder"] {
+        assert!(interactive_target(42, kind));
+        assert!(!interactive_target(0, kind));
+        assert!(!interactive_target(u32::MAX, kind));
+    }
+    for kind in ["keys", "stop", "preview", "install", "", "Open"] {
+        assert!(!interactive_target(42, kind));
+    }
+}
 pub fn signal(pid: u32, kind: &str) -> Result<(), String> {
     use windows::{
         core::HSTRING,
-        Win32::{Foundation::CloseHandle, System::Threading::*},
+        Win32::{
+            Foundation::CloseHandle, System::Threading::*,
+            UI::WindowsAndMessaging::AllowSetForegroundWindow,
+        },
     };
     let name = HSTRING::from(format!(r"Local\Orbit03-{kind}-{pid}"));
     unsafe {
         let event = OpenEventW(EVENT_MODIFY_STATE, false, &name).map_err(|e| e.to_string())?;
+        if interactive_target(pid, kind) {
+            // Grant before waking the worker. If the user already switched
+            // apps, Windows may deny focus. Still deliver the open request.
+            if let Err(e) = AllowSetForegroundWindow(pid) {
+                eprintln!("Windows не передала фокус окну модуля · {e}");
+            }
+        }
         let result = SetEvent(event).map_err(|e| e.to_string());
         let _ = CloseHandle(event);
         result

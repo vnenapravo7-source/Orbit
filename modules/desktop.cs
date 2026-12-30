@@ -68,7 +68,9 @@ class Tool : Orbit
     {
         IntPtr host=OwnHost();
         uint msg=RegisterWindowMessage("SmoothShellCall");
-        return host!=IntPtr.Zero && msg!=0 && PostMessage(host,msg,new IntPtr(command),IntPtr.Zero);
+        if(host==IntPtr.Zero || msg==0)return false;
+        if(command==1)PassActivation(child);
+        return PostMessage(host,msg,new IntPtr(command),IntPtr.Zero);
     }
     protected override void Open()
     {

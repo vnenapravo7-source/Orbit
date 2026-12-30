@@ -338,6 +338,25 @@ sealed partial class BackgroundMotion
         }
     }
 
+    void ObserveMotion(int n)
+    {
+        int moving=0,enter=0,leave=0;
+        for(int p=0;p<Count;p++)
+        {
+            int d=Distance(priorColor[p],stable[p]);
+            if(d>=18 && alpha[p]>=96 && ++moving>30)break;
+            // Similar colours can still hide a coherent translation.
+            // Require opposing changes in both the prediction and the
+            // exposure. A static flickering pixel is not such evidence.
+            if(d<3 || n!=priorSide)continue;
+            int k=((2*(p/W)+1)*n/(2*H))*n+(2*(p%W)+1)*n/(2*W);
+            if(full[k]>225 && priorInput[k]<30)enter++;
+            if(full[k]<30 && priorInput[k]>225)leave++;
+            if(enter>=20 && leave>=20){moving=31;break;}
+        }
+        subjectChanges=Math.Max(moving,subjectChanges);
+    }
+
     void FilterMatte(PersonMask source,bool unmix,PersonMask guide,PersonMask compact,int separation,int stability)
     {
         int n=source.Side;

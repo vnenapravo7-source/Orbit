@@ -976,6 +976,10 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
     (
+        "v0.5.9",
+        include_str!("../../assets/manifests/v0.5.9.sha256"),
+    ),
+    (
         "v0.5.8",
         include_str!("../../assets/manifests/v0.5.8.sha256"),
     ),
@@ -1492,7 +1496,7 @@ mod tests {
             previous("v0.5.7", "camera"),
             Some("24a29eec8505dc4e21dc9c31e94e07ecd5ea2a14f181f2bfb43c6268bad4aa53")
         );
-        for patch in 4..=8 {
+        for patch in 4..=9 {
             let version = format!("v0.5.{patch}");
             assert_eq!(choose("camera", "", &version, &version), Folder);
             let hash = previous(&version, "camera").unwrap();

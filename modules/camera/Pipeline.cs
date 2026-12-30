@@ -18,6 +18,7 @@ sealed partial class CameraOptions
     // Accessed only by the processing worker for the current frame.
     public int QualityTier;
     public double FrameBudgetMs;
+    internal bool PairMatte { get { return PrioritizeQuality && !Hidden && Background!=Backdrop.Off; } }
 
     // Revision is a video boundary, not a settings counter. A warm, filtered
     // stream can continue while another matte model starts on the same input.
@@ -44,8 +45,56 @@ sealed partial class CameraOptions
     }
 }
 
-// COM graph lives on its creating STA. Worker owns filter state and consumes
-// at most one frame at a time. Vision workers have separate MTAs.
+// In quality mode, a matte normally arrives between two camera exposures.
+// Let inference use the new frame while the compositor uses its predecessor.
+// Transfer ownership, never clone a 4K bitmap or wait on the inference thread.
+sealed class MatteFrame : IDisposable
+{
+    Bitmap pending;
+    long last=-1;
+
+    internal void Reconfigure(CameraOptions previous,CameraOptions next)
+    {
+        if (previous==null || !next.PairMatte || !previous.CanFinish(next) ||
+            previous.VisionGpu!=next.VisionGpu) Clear();
+    }
+
+    internal bool Take(ref Bitmap frame,long now)
+    {
+        // Never replay a pre-stall image. At a very low capture rate
+        // use the ordinary live path instead of adding a long delay.
+        bool late=last>=0 && (now<last || now-last>110);
+        last=now;
+        if (late)
+        {
+            if (pending!=null) pending.Dispose();
+            pending=null;
+            return true;
+        }
+        var previous=pending;
+        pending=frame;
+        frame=null;
+        if (previous==null) return false;
+        if (previous.Width!=pending.Width || previous.Height!=pending.Height)
+        {
+            previous.Dispose();
+            return false;
+        }
+        frame=previous;
+        return true;
+    }
+
+    internal void Clear()
+    {
+        if (pending!=null) pending.Dispose();
+        pending=null;
+        last=-1;
+    }
+    public void Dispose(){Clear();}
+}
+
+// COM graph lives on its creating STA. Worker owns filter state.
+// Vision workers have separate MTAs.
 sealed partial class CameraPipeline : IDisposable
 {
     readonly AutoResetEvent ready=new AutoResetEvent(false);
@@ -127,6 +176,7 @@ sealed partial class CameraPipeline : IDisposable
         CpuEnhance cpu=null;
         BackdropMixer mixer=null;
         var photo=new BackdropPhoto();
+        var pairing=new MatteFrame();
         BackgroundMotion tracking=null;
         CameraOptions previous=null;
         var light=new AutoExposure();
@@ -145,6 +195,7 @@ sealed partial class CameraPipeline : IDisposable
                 if (current==null) continue;
                 if (previous!=current)
                 {
+                    pairing.Reconfigure(previous,current);
                     if(current.Hidden || current.Background!=Backdrop.Picture)photo.Clear();
                     if(current.Hidden || current.CompareOriginal)resolution.Reset();
                     gestures.Configure(current.Gestures,current.Hidden,current.Cover,clock.ElapsedMilliseconds,current.Delays);
@@ -198,6 +249,7 @@ sealed partial class CameraPipeline : IDisposable
                 // A black output only needs the enabled local gesture inputs.
                 // Discard unused samples without allocating a full-size bitmap.
                 bool idle=current.Hidden || !current.Preview && !output;
+                if(idle)pairing.Clear();
                 if(idle && (!current.Cover && hands==null || clock.ElapsedMilliseconds<nextIdle) &&
                    Input.DiscardFrame())
                 {
@@ -221,13 +273,15 @@ sealed partial class CameraPipeline : IDisposable
                         double progress,confidence;
                         bool fired=cover.Covered(frame,now,out progress,out confidence);
                         gestures.Lens(fired,progress,confidence,now);
-                        if(fired)continue;
+                        if(fired){pairing.Clear();continue;}
                     }
                     if(hands!=null)hands.Submit(frame,now);
                     // Never pass a private source frame to a regular output.
-                    if(current.Hidden)continue;
+                    if(current.Hidden || !current.Preview && !output)continue;
+                    // Snapshot the completed result before submitting the
+                    // next sample. A fast GPU must not skip into the future.
+                    PersonMask basic=current.PairMatte && vision!=null ? vision.Mask(now) : null;
                     if (vision!=null) vision.Submit(frame,now,current.PrioritizeQuality);
-                    if(!current.Preview && !output)continue;
                     var backdrop=current.Background;
                     int[] picture=null;
                     if(backdrop==Backdrop.Picture)
@@ -239,8 +293,9 @@ sealed partial class CameraPipeline : IDisposable
                     }
                     current.QualityTier=level=current.PrioritizeQuality?0:budget.Tier;
                     current.FrameBudgetMs=budget.Remaining(1000.0*(clock.ElapsedTicks-started)/Stopwatch.Frequency);
-                    PersonMask basic=vision==null?null:vision.Mask(now);
+                    if(!current.PairMatte && vision!=null)basic=vision.Mask(now);
                     PersonMask mask=resolution.RefineMask(frame,current,basic);
+                    if(current.PairMatte && !pairing.Take(ref frame,now))continue;
                     // Realign once on the current raw sample. Both output paths
                     // and the comparison preview receive the exact same edge.
                     if(tracking!=null)mask=tracking.Follow(frame,mask,basic,current.Background!=Backdrop.Blur,
@@ -339,6 +394,7 @@ sealed partial class CameraPipeline : IDisposable
         }
         finally
         {
+            pairing.Dispose();
             if(hands!=null)hands.Dispose();
             if (vision!=null) vision.Dispose();
             if (gpu!=null) gpu.Dispose();

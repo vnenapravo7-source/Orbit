@@ -115,7 +115,9 @@ sealed partial class SuperResolution:IDisposable
         if(portrait==null)portrait=new PortraitEngine(options.ModelFolder,message);
         portrait.Update(face,hair,depth,options.Hardware,options.PrioritizeQuality?0:options.QualityTier,false,
             videoMatte,options.VisionGpu);
-        portrait.Submit(frame);
+        bool paired=options.PairMatte && (hair || videoMatte);
+        var previous=paired?portrait.Refine(fallback):null;
+        portrait.Submit(frame,paired);
         int failures,cpu;
         portrait.GetState(out failures,out cpu);
         if(PortraitEngine.DetectorFlag(failures))sample.Failed|=mask&Effect.Framing;
@@ -137,7 +139,7 @@ sealed partial class SuperResolution:IDisposable
             else sample.Applied|=Effect.Depth;
         }
         if(!hair && !videoMatte)return fallback;
-        var better=portrait.Refine(fallback);
+        var better=paired?previous:portrait.Refine(fallback);
         Effect refine=videoMatte?Effect.VideoMatte:Effect.Hair;
         if(better==null || better==fallback)sample.Waiting|=refine;
         else sample.Applied|=portrait.VideoMask?Effect.VideoMatte:Effect.Hair;

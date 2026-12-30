@@ -81,7 +81,7 @@ partial class Tool : Orbit
         if(package.Cancelled)return;
         // The upstream ShowGallery event restores a minimised gallery or
         // recreates a closed one. Queue an early click during extraction.
-        pending=!started || !Signal(SingleInstance,ShowEvent,()=>true);
+        pending=!started || !Signal(SingleInstance,ShowEvent,()=>{PassActivation(child);return true;});
     }
 
     void Failed(Exception error)

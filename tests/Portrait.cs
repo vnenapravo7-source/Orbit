@@ -192,6 +192,26 @@ static class PortraitTests
     }
     static void Lifecycle()
     {
+        foreach(bool video in new[]{false,true})
+        {
+            var cadence=new PortraitEngine.MatteCadence();
+            int baseline=video?28:30;
+            Check(cadence.Interval(true,video,0)==baseline,"bounded rate during warm-up");
+            for(int i=0;i<6;i++)cadence.Completed(13);
+            int interval=cadence.Interval(true,video,0);
+            Check(interval>0 && interval<=15,"paired mask accepts 60 Hz with jitter");
+            Check(cadence.Interval(false,video,0)==baseline,
+                "low latency sampling retains its working budget");
+            Check(cadence.Interval(false,video,2)>baseline,
+                "adaptive sampling still reduces load");
+            cadence.Completed(29);
+            Check(cadence.Interval(true,video,0)==interval,"one late result cannot alternate rates");
+            cadence.Completed(28);
+            Check(cadence.Interval(true,video,0)==baseline,"sustained overload restores budget");
+            for(int i=0;i<6;i++)cadence.Completed(10);
+            cadence.Reset();
+            Check(cadence.Interval(true,video,0)==baseline,"new device warms up independently");
+        }
         int calls=0,gpu=0,notices=0,closed=0,wrongThread=0;
         var entered=new ManualResetEvent(false);var release=new ManualResetEvent(false);
         var finished=new ManualResetEvent(false);

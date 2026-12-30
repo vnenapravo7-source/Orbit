@@ -506,6 +506,70 @@ static class BackgroundMotionTests
         }
     }
 
+    static void PairedExposures()
+    {
+        var blur=new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true};
+        var slider=new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Blur=77};
+        Check(blur.PairMatte && !new CameraOptions{PrioritizeQuality=true}.PairMatte &&
+            !new CameraOptions{Background=Backdrop.Remove}.PairMatte &&
+            !new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Hidden=true}.PairMatte,
+            "only live quality backgrounds keep an exposure");
+        foreach(var mode in new[]{Backdrop.Blur,Backdrop.Remove,Backdrop.Picture})
+        using(var queue=new MatteFrame())
+        {
+            Check(new CameraOptions{Background=mode,PrioritizeQuality=true}.PairMatte,"pair all background modes");
+            var tracking=new BackgroundMotion();
+            PersonMask last=null;
+            for(int t=0;t<27;t++)
+            {
+                int left=28+(int)(19*Math.Sin(t*.9));
+                Bitmap sample=Image(384,216,(x,y)=>x/2>=left && x/2<left+80?0x797979:0x747474);
+                var next=Mask(sample,192,(x,y)=>x>=left && x<left+80?255:0);
+                if(t==12)queue.Reconfigure(blur,slider);
+                bool ready=queue.Take(ref sample,t*33);
+                Check(ready==(t!=0) && ready==(sample!=null),"one exposure of warmup, no slider stalls");
+                if(ready)using(sample)
+                {
+                    var exact=tracking.Follow(sample,last,last,mode!=Backdrop.Blur);
+                    Check(exact!=null,"previous capture and inference available");
+                    int error=0;
+                    for(int x=0;x<192;x++)
+                        if((sample.GetPixel(2*x,109).R>118)!=(exact.Alpha[96*192+x]>=128))error++;
+                    Check(error<2,"low-contrast fast movement aligned with its own inference "+mode+" t="+t+" loss="+error);
+                }
+                last=next;
+            }
+        }
+        foreach(var change in new[]{
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Hidden=true},
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Revision=8},
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Zoom=125},
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Flip=true},
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,VisionGpu=true},
+            new CameraOptions{Background=Backdrop.Blur,PrioritizeQuality=true,Preview=true},
+            new CameraOptions{Background=Backdrop.Picture,PrioritizeQuality=true},
+            new CameraOptions{Background=Backdrop.Blur},new CameraOptions()})
+        using(var queue=new MatteFrame())
+        {
+            var sample=new Bitmap(72,40);
+            Check(!queue.Take(ref sample,1),"arm pairing");
+            queue.Reconfigure(blur,change);
+            sample=new Bitmap(72,40);
+            Check(!queue.Take(ref sample,2),"old raw exposure cannot cross a privacy, output or geometry change");
+            sample=new Bitmap(40,72);
+            Check(!queue.Take(ref sample,3),"size mismatch is dropped");
+            for(int t=1;t<=3;t++)
+            {
+                var slow=sample=new Bitmap(40,72);
+                Check(queue.Take(ref sample,3+150*t) && sample==slow,"stalls do not replay old frames or halve slow streams");
+                slow.Dispose();
+            }
+            sample=new Bitmap(40,72);
+            Check(!queue.Take(ref sample,485),"fast input recovers after a stall");
+            queue.Clear();
+        }
+    }
+
     static void DelayedMatting()
     {
         var cadence=new PortraitEngine.MatteCadence();
@@ -834,6 +898,75 @@ static class BackgroundMotionTests
         }
     }
 
+    // A narrow sleeve and the wall have nearly the same colour. A moving
+    // seam passes beside the sample. It cannot safely seed a path to the
+    // wall using the older network prediction.
+    static void MovingSleeve()
+    {
+        const int n=384;
+        using(var reference=Image(2*n,2*n,(x,y)=>x>=300 && x<496?0xe09b74:
+            x>=170 && x<300 && y>=180 && y<460?0x283241:0x9caab2))
+        using(var now=Image(2*n,2*n,(x,y)=>x>=300 && x<496?0xe09b74:
+            x>=259 && x<268 && y>=236 && y<292?0x75889d:
+            x>=170 && x<300 && y>=180 && y<460?0x283241:0x9caab2))
+        foreach(bool cut in new[]{false,true})
+        {
+            var tracking=new BackgroundMotion();
+            Func<int,int,int> shape=(x,y)=>x>=150 && x<248 ||
+                x>=128 && x<150 && y>=120 && y<144?255:0;
+            var network=Mask(reference,n,shape);
+            int sleeve=135*n+136;
+            var result=tracking.Follow(now,network,network,cut);
+            Check(result.Matte[sleeve]>220,"protect the moving sleeve beside the seam");
+            Check(result.Matte[135*n+109]<10,"keep the distant wall clear during motion");
+            var next=Mask(now,n,shape);
+            result=tracking.Follow(now,next,next,cut);
+            Check(result.Matte[sleeve]>220,"keep motion protection across a new prediction");
+            Check(network.Matte[sleeve]==255,"motion correction must not alter the prediction");
+        }
+    }
+
+    // At 60 Hz one fresh compact result may arrive just 16 ms after a
+    // portrait result. A new sleeve can cross the edge in that time.
+    static void CurrentGuide()
+    {
+        const int n=384;
+        using(var room=Image(n,n,(x,y)=>x>=96 && x<182?0x393246:0x848582))
+        using(var moving=Image(n,n,(x,y)=>x>=96 && x<182?0x393246:
+            x>=182 && x<242 && y>=150 && y<258?0xb28465:0x848582))
+        foreach(bool cut in new[]{false,true})
+        {
+            Func<int,int,int> shape=(x,y)=>x>=96 && x<182 ||
+                x>=182 && x<242 && y>=150 && y<258?255:0;
+            var source=Mask(room,n,(x,y)=>x>=96 && x<182?255:0);
+            var target=Mask(moving,n,shape);
+            int arm=205*n+216;
+            var precise=Mask(room,n,(x,y)=>x>=96 && x<210?255:0);
+            target.Reference.Tick=Environment.TickCount;
+            precise.Reference.Tick=unchecked(target.Reference.Tick-16);
+            var result=new BackgroundMotion().Follow(moving,precise,target,cut);
+            Check(result.Matte[arm]>188,"a confirmed new sleeve survives a one-frame portrait lag");
+            Check(precise.Matte[arm]==0 && target.Matte[arm]==255,"the sources stay immutable");
+            var stale=Mask(room,n,shape);
+            stale.Reference.Tick=target.Reference.Tick;
+            var rejected=new BackgroundMotion().Follow(moving,precise,stale,cut);
+            Check(rejected.Matte[arm]<48,"a recent timestamp cannot prove the guide belongs to this image");
+            target.Reference.Tick=unchecked(precise.Reference.Tick-1);
+            rejected=new BackgroundMotion().Follow(moving,precise,target,cut);
+            Check(rejected.Matte[arm]<48,"do not trust a guide older than the portrait");
+            target.Reference.Tick=Environment.TickCount;
+            // A colour-based correction carves out an opaque part of a
+            // moving arm. The original prediction still supports it.
+            var tracker=new BackgroundMotion();
+            tracker.Follow(room,source,source,cut);
+            for(int j=199;j<=212;j++)
+            for(int i=214;i<219;i++)target.Matte[j*n+i]=0;
+            result=tracker.Follow(moving,target,target,cut);
+            Check(result.Matte[arm]>188,"reject a colour-only hole inside a moving forearm");
+            Check(target.Matte[arm]==0,"never edit the high-resolution prediction in place");
+        }
+    }
+
     static void CompactContour()
     {
         const int n=384;
@@ -927,9 +1060,9 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
-        CutoutTimeline();CompactContour();SwitchMaskResolution();
+        CutoutTimeline();CompactContour();SwitchMaskResolution();PairedExposures();
         Controls();StaticEdge();OpaqueDisagreement();DetachedFragments();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
-        FalseForeground(384);FalseForeground(512);StillContours();
+        FalseForeground(384);FalseForeground(512);StillContours();MovingSleeve();CurrentGuide();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
         WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();
         if(Array.IndexOf(args,"--gpu")>=0)using(var gpu=new GpuEnhance()){CutoutObjects(gpu);Compositing(gpu);WeakSupport(gpu);Slit(gpu);SeparateHand(gpu,true);}

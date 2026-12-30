@@ -113,7 +113,88 @@ sealed partial class BackgroundMotion
     }
 
     readonly byte[] confirmed=new byte[Count];
+    readonly byte[] movingEdge=new byte[Count];
     Reference lastTrim;
+    // The matte comes from an earlier exposure. Once a sleeve or face
+    // crosses its boundary, colour connectivity to a former background
+    // cell is no longer evidence that we can erase the new foreground.
+    // Protect the neighbourhood for 180 ms, regardless of render rate.
+    void ProtectMovement(bool reset)
+    {
+        uint elapsed=unchecked((uint)(Environment.TickCount-priorTick));
+        if(reset || elapsed>=300)Array.Clear(movingEdge,0,Count);
+        else if(elapsed!=0)
+            for(int i=0;i<Count;i++)movingEdge[i]=(byte)Math.Max(0,movingEdge[i]-(int)elapsed);
+        for(int y=0,p=0;y<H;y++)
+        for(int x=0;x<W;x++,p++)
+        {
+            if(active[p]!=2 && (reset || Distance(priorColor[p],stable[p])<16))continue;
+            int left=Math.Max(x-2,0),right=Math.Min(x+2,W-1);
+            for(int j=Math.Max(y-2,0);j<=Math.Min(y+2,H-1);j++)
+            for(int i=j*W+left;i<=j*W+right;i++)movingEdge[i]=180;
+        }
+    }
+
+    // The compact network keeps the original prediction as well as a
+    // finer, colour-corrected version. Where the subject is moving, only
+    // let the original repair an edge if it describes this exact exposure.
+    // A one-frame-old "fresh" mask can otherwise cut the same arm twice.
+    void ConfirmMotion(PersonMask source,PersonMask guide)
+    {
+        if(guide==null)return;
+        bool compact=guide==source;
+        if(compact)
+        {
+            if(changed!=0 || subjectChanges<=30)return;
+        }
+        else if(changed<28 || subjectChanges<12 ||
+                unchecked(guide.Reference.Tick-source.Reference.Tick)<0)return;
+        var rgb=guide.Reference.Rgb;
+        for(int p=0;p<Count;p++)if(rgb[p]!=current[p])return;
+        int n=source.Side;
+        var coarse=guide.Alpha;
+        // Exclude the outer tracking cells. Both bilinear neighbours are
+        // inside the 192x192 prediction for all supported output grids.
+        for(int y=1;y<H-1;y++)
+        for(int x=1,p=y*W+1;x<W-1;x++,p++)
+        {
+            int amount;
+            if(compact)
+            {
+                if(movingEdge[p]==0 && active[p]==0)continue;
+                // Preserve fine hair against a high-contrast background.
+                int contrast=0;
+                for(int j=p-W;j<=p+W;j+=W)
+                for(int i=j-1;i<=j+1;i++)
+                    contrast=Math.Max(contrast,Distance(stable[p],stable[i]));
+                amount=Math.Min(224,(133-contrast)*4);
+            }
+            else
+            {
+                // A late portrait result still owns the stationary parts.
+                amount=Math.Min(224,(Distance(old[p],current[p])-6)*11);
+            }
+            if(amount<=0)continue;
+            int top=Boundary(y,n,H),bottom=Boundary(y+1,n,H);
+            int left=Boundary(x,n,W),right=Boundary(x+1,n,W);
+            for(int j=top;j<bottom;j++)
+            {
+                int q=(2*j+1)*192*128/n-128;
+                int t=(q>>8)*192,v=q&255;
+                for(int i=left,k=j*n+left;i<right;i++,k++)
+                {
+                    int z=(2*i+1)*192*128/n-128;
+                    int l=t+(z>>8),u=z&255;
+                    int a=coarse[l]*(256-u)+coarse[l+1]*u;
+                    int b=coarse[l+192]*(256-u)+coarse[l+193]*u;
+                    int target=(a*(256-v)+b*v+32768)>>16;
+                    int w=Math.Min(amount,(Math.Abs(target-128)-(compact?60:66))*4);
+                    if(w>0)full[k]=(byte)(full[k]+(((target-full[k])*w+128)>>8));
+                }
+            }
+        }
+    }
+
     unsafe void CleanCompact(BitmapData bits,PersonMask source,int strength,int stability)
     {
         if(strength==0){lastTrim=null;return;}
@@ -122,6 +203,7 @@ sealed partial class BackgroundMotion
             unchecked((uint)(source.Reference.Tick-lastTrim.Tick))>250;
         bool changed=source.Reference!=lastTrim;
         lastTrim=source.Reference;
+        ProtectMovement(reset);
         int known=0;
         for(int y=0,p=0;y<H;y++)
         for(int x=0;x<W;x++,p++)
@@ -149,6 +231,10 @@ sealed partial class BackgroundMotion
             int estimate=exterior[p]>=48 || interior[p]<36 || interior[p]-2*nearBody[p]<24 ? 0 :
                 Math.Max(0,Math.Min(255,(margin-16)*12));
             if(active[p]==2)estimate=0;
+            // Near motion only keep previously established, unchanged
+            // background. Never retain a rejected pixel over a new object.
+            else if(movingEdge[p]!=0)
+                estimate=reset || Distance(priorColor[p],stable[p])>=10?0:Math.Min(confirmed[p],estimate);
             else if(!reset && stability>0 && Distance(priorColor[p],stable[p])<10)
             {
                 int h=changed?Math.Min(218,stability*4):256;
@@ -164,6 +250,7 @@ sealed partial class BackgroundMotion
         for(int x=0;x<W;x++,p++)
         {
             if(active[p]==2 || interior[p]<12 || nearBody[p]>20)continue;
+            if(movingEdge[p]!=0 && confirmed[p]<128 && alpha[p]>225)continue;
             if(alpha[p]==0 && x>0 && x+1<W && y>0 && y+1<H &&
                (alpha[p-1]|alpha[p+1]|alpha[p-W]|alpha[p+W])==0)continue;
             int count=0;
