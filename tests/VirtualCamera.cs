@@ -493,7 +493,7 @@ static class VirtualCameraTests
         using(var p=CameraPublication.Listen(channel))
         {
             Check(p.Read()==0,"start with no observations");
-            for(int i=1;i<=5;i++)
+            for(int i=1;i<=CameraPublication.Phases;i++)
             {
                 using(var signal=EventWaitHandle.OpenExisting(CameraPublication.Name(channel,i),
                     System.Security.AccessControl.EventWaitHandleRights.Modify))
@@ -509,6 +509,9 @@ static class VirtualCameraTests
         Check(closed,"local probe cannot signal a closed attempt");
         Check(VirtualMedia.PublicationStep(-1,-1).StartsWith("MF –/–."),"restricted permissions are distinct from no calls");
         Check(VirtualMedia.PublicationStep(3,31).StartsWith("MF 03/1F."),"both phase codes are visible first");
+        Check(VirtualMedia.PublicationStep(0x801f,0x805f).Contains("NV12"),"live service verified a usable clone");
+        Check(VirtualMedia.PublicationStep(0x1f,0x405f).StartsWith("MF 1F/405F.") &&
+            VirtualMedia.PublicationStep(0x1f,0x405f).Contains("пустым"),"native pointer and retry stages");
         Check(new VirtualMedia().DeviceName==VirtualCameraSession.Name,"primary device name before startup");
     }
 

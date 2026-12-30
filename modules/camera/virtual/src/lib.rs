@@ -118,9 +118,10 @@ impl IClassFactory_Impl for Factory_Impl {
         // No physical camera is associated or opened by this source.
         let store = attributes(7)?;
         unsafe {
-            // This source has no AddDeviceSourceInfo association. We do
-            // not want the service to provide an array of hardware sources.
-            store.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 0)?;
+            // Same activation contract as Microsoft's SimpleMediaSource.
+            // The publisher never calls AddDeviceSourceInfo. A supplied
+            // collection is metadata only. Never activate hardware here.
+            store.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1)?;
             store.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLASS)?;
         }
         let camera: IMFActivate = Activation {

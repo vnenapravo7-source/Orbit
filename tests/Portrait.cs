@@ -335,6 +335,107 @@ static class PortraitTests
         }
     }
 
+    // Strided, unaligned columns at the packed-lane limit, just over it
+    // and at the 4K low-cost tier. Alpha-zero colour must never enter RGB.
+    static unsafe void DepthTiles()
+    {
+        using(var image=new Bitmap(41,32,PixelFormat.Format32bppArgb))
+        {
+            var bits=Pixels.Lock(image,ImageLockMode.ReadWrite);
+            try
+            {
+                var noise=new Random(515);
+                foreach(int w in new[]{1,16,17,21,22,23,31,32,33,39})
+                foreach(int h in new[]{1,16,22,23,28})
+                for(int test=0;test<4;test++)
+                {
+                    long a=0,r=0,g=0,b=0;
+                    for(int y=0;y<h;y++)
+                    {
+                        uint* row=(uint*)((byte*)bits.Scan0+bits.Stride*y)+1;
+                        for(int x=0;x<w;x++)
+                        {
+                            int opacity=test==2?noise.Next(256):test==3?0:255;
+                            int rgb=test==0?0xffffff:noise.Next(1<<24);
+                            row[x]=(uint)((opacity<<24)|rgb);
+                            a+=opacity;r+=(rgb>>16)*opacity;g+=((rgb>>8)&255)*opacity;b+=(rgb&255)*opacity;
+                        }
+                    }
+                    long mean=(a+w*h/2)/(w*h);
+                    uint want=mean==0?0u:(uint)((mean<<24)|(((r+a/2)/a)<<16)|(((g+a/2)/a)<<8)|((b+a/2)/a));
+                    Check(PortraitEffects.Average(bits,1,0,w+1,h)==want,"depth tile area and channel sums");
+                }
+            }
+            finally{image.UnlockBits(bits);}
+        }
+    }
+
+    static void DepthHistory()
+    {
+        var scene=new float[65536];
+        for(int i=0;i<scene.Length;i++)scene[i]=i%256<32?0:i%256<64?.695f:1;
+        var fresh=PortraitInference.Defocus(scene,RectangleF.Empty,null);
+        var prior=(byte[])fresh.Clone();
+        prior[32]-=47;prior[33]-=48;prior[34]-=100;prior[35]+=100;
+        prior[0]=220;prior[128]=35;
+        var mixed=PortraitInference.Defocus(scene,RectangleF.Empty,prior);
+        Check(Math.Abs(mixed[32]-mixed[33])<=2 && mixed[32]<fresh[32],"smooth depth response at 47/48");
+        Check(mixed[34]==fresh[34] && mixed[35]==fresh[35],"fast movement releases history");
+        Check(mixed[128]==0 && mixed[0]==255,"no trail on entering or leaving focus");
+        byte last=mixed[32];
+        for(int age=160;age<=320;age+=8)
+        {
+            var next=PortraitInference.Defocus(scene,RectangleF.Empty,prior,age);
+            Check(next[32]>=last && next[32]-last<=2,"continuous depth history fade");
+            last=next[32];
+        }
+        Check(last==fresh[32],"stale map has no influence");
+    }
+
+    static unsafe void DepthBands(int width,int height,int period,int tier,bool cutout)
+    {
+        var map=new byte[65536];
+        for(int i=0;i<map.Length;i++)map[i]=255;
+        var input=new PortraitImage();var tensor=new float[3*65536];
+        var effects=new PortraitEffects();
+        Bitmap frame=new Bitmap(width,height,PixelFormat.Format32bppArgb);
+        try
+        {
+            for(int phase=0;phase<period;phase+=period/2)
+            {
+                var bits=Pixels.Lock(frame,ImageLockMode.WriteOnly);
+                try
+                {
+                    for(int y=0;y<height;y++)
+                    {
+                        uint* row=(uint*)((byte*)bits.Scan0+bits.Stride*y);
+                        for(int x=0;x<width;x++)
+                        {
+                            bool on=(x+phase)%period<period/2;
+                            row[x]=cutout?(on?0x80ff0000u:0x0000ff00u):(on?0xffffffffu:0xff000000u);
+                        }
+                    }
+                }
+                finally{frame.UnlockBits(bits);}
+                input.Capture(frame,256,false,true);
+                input.ColorInput(tensor,256,256,false);
+                double deviation=0;
+                for(int i=0;i<65536;i++)
+                    deviation+=cutout?1-tensor[i]+tensor[i+65536]:Math.Abs(tensor[i]-.5);
+                Check(deviation/65536<(cutout?.001:.15),"prefilter depth input and exclude hidden green");
+                effects.Apply(ref frame,PortraitFocus.Full,map,tier);
+                for(int x=width/4;x<width*3/4;x+=37)
+                {
+                    var p=frame.GetPixel(x,height/2);
+                    if(cutout)
+                        Check((x+phase)%period<period/2?p.A==128 && p.R==255 && p.G==0:p.A==0,"cutout coverage");
+                    else Check(p.A==255 && Math.Abs(p.R-128)<=10,"moving stripes keep constant exposure");
+                }
+            }
+        }
+        finally{frame.Dispose();}
+    }
+
     static void LargeFrame()
     {
         Bitmap frame=new Bitmap(2048,1024,PixelFormat.Format32bppArgb);
@@ -431,6 +532,10 @@ static class PortraitTests
     static int Main(string[] args)
     {
         InputsAndBoxes();Masks();Rendering();Lifecycle();IsolatedModels();Files();LargeFrame();
+        DepthBands(1920,1080,6,0,false);DepthBands(2560,1440,8,0,false);
+        DepthBands(1279,719,2,1,false);DepthBands(1024,576,2,2,true);
+        DepthBands(640,180,2,0,false);DepthBands(1024,180,2,1,true);
+        DepthHistory();DepthTiles();
         if(args.Length==2 && args[0]=="--inputs")Fixture(args[1],true,null);
         else if(args.Length==2 && (args[0]=="--winml" || args[0]=="--winml-gpu"))
             Fixture(args[1],false,args[0]=="--winml-gpu");

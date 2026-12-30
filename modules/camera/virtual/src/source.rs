@@ -46,10 +46,29 @@ fn stream_info(attrs: &IMFAttributes) -> Result<()> {
 // Frame Server configures IMFActivate before ActivateObject. A separate
 // source store must retain platform attributes, including newer SDK keys.
 // Strip private transport data and network credentials before publication.
-fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
+fn source_info(settings: &IMFAttributes, config: wire::Session) -> Result<IMFAttributes> {
     let attrs = attributes(9)?;
     unsafe {
         settings.CopyAllItems(&attrs)?;
+        // SetUnknown accepts NULL. The activation-only association is then
+        // unreadable (MF_E_INVALIDTYPE) and has no object to marshal. Keep
+        // valid collections, even empty ones, and all other platform keys.
+        let association = MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES;
+        let mut item = PROPVARIANT::default();
+        match attrs.GetItem(&association, Some(&mut item)) {
+            Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => {}
+            Err(e) => return Err(e),
+            Ok(()) => {
+                let value = &item.Anonymous.Anonymous;
+                let empty = value.vt == windows::Win32::System::Variant::VT_UNKNOWN
+                    && value.Anonymous.punkVal.is_none();
+                windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut item)?;
+                if empty {
+                    config.mark(6);
+                    attrs.DeleteItem(&association)?;
+                }
+            }
+        }
         for key in [
             PIPE,
             PROCESS,
@@ -80,25 +99,50 @@ fn source_info(settings: &IMFAttributes) -> Result<IMFAttributes> {
 pub fn create(settings: &IMFAttributes) -> Result<IMFMediaSourceEx> {
     let config = wire::Session::from(settings);
     config.mark(1);
-    let source = source_info(settings)?;
-    let stream = attributes(5)?;
-    stream_info(&stream)?;
-    let mt = media(config)?;
+    // A second registration used to change the publisher but build
+    // exactly the same source. On retry isolate the activation store:
+    // leave the optional sensor profiles and activation-only COM objects
+    // out of the proxy. The single stream still lists all NV12 modes.
+    // Only the complete scalar nonce selects the independent path.
+    let standard = config.valid() && unsafe { settings.GetItemType(&WORDS[0]).is_ok() };
+    let source = if standard {
+        config.mark(7);
+        attributes(1)?
+    } else {
+        source_info(settings, config)?
+    };
     let formats = config
         .modes()
         .map(|cfg| media(cfg).map(Some))
         .collect::<Result<Vec<_>>>()?;
-    let profiles = profiles::attach(&source, config.fps() == 60)?;
+    let profiles = if standard {
+        None
+    } else {
+        profiles::attach(&source, config.fps() == 60)?
+    };
     unsafe {
         let descriptor = MFCreateStreamDescriptor(0, &formats)?;
+        // Match the Windows Camera sample: select the first advertised
+        // object itself, including any attributes added during discovery.
+        let handler = descriptor.GetMediaTypeHandler()?;
+        handler.SetCurrentMediaType(&handler.GetMediaTypeByIndex(0)?)?;
         stream_info(&descriptor)?;
-        descriptor.GetMediaTypeHandler()?.SetCurrentMediaType(&mt)?;
+        // The minimal source publishes a single canonical attribute store.
+        // Changes made by the proxy are visible through both interfaces.
+        let stream = if standard {
+            descriptor.cast::<IMFAttributes>()?
+        } else {
+            let attrs = attributes(5)?;
+            stream_info(&attrs)?;
+            attrs
+        };
         let pd = MFCreatePresentationDescriptor(Some(&[Some(descriptor.clone())]))?;
         pd.SelectStream(0)?;
         config.mark(2);
         let shared = Arc::new(Shared {
             config,
             descriptor,
+            observations: AtomicUsize::new(0),
             events: MFCreateEventQueue()?,
             ended: AtomicBool::new(false),
             playback: Mutex::new(Playback::default()),
@@ -125,6 +169,7 @@ struct Playback {
 }
 struct Shared {
     config: wire::Session,
+    observations: AtomicUsize,
     descriptor: IMFStreamDescriptor,
     events: IMFMediaEventQueue,
     ended: AtomicBool,
@@ -138,6 +183,16 @@ struct Shared {
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 impl Shared {
+    // Advisory progress events are opened at most once per stage. Never
+    // access a named object for each sample or asynchronous callback.
+    fn observed(&self, phase: u8) {
+        let bit = 1usize << phase;
+        if self.observations.load(Ordering::Relaxed) & bit == 0
+            && self.observations.fetch_or(bit, Ordering::Relaxed) & bit == 0
+        {
+            self.config.mark(phase);
+        }
+    }
     fn check(&self) -> Result<()> {
         if self.ended.load(Ordering::Acquire) {
             Err(MF_E_SHUTDOWN.into())
@@ -278,6 +333,10 @@ macro_rules! event_generator {
             }
             fn BeginGetEvent(&self, cb: Ref<IMFAsyncCallback>, state: Ref<IUnknown>) -> Result<()> {
                 self.shared.check()?;
+                self.shared.observed(13);
+                if cb.is_null() {
+                    self.shared.observed(15);
+                }
                 unsafe { self.events.BeginGetEvent(cb.ok()?, state.as_ref()) }
             }
             fn EndGetEvent(&self, res: Ref<IMFAsyncResult>) -> Result<IMFMediaEvent> {
@@ -309,12 +368,35 @@ fn emit(
 impl IMFMediaSource_Impl for Source_Impl {
     fn GetCharacteristics(&self) -> Result<u32> {
         self.shared.check()?;
+        self.shared.observed(8);
         Ok(MFMEDIASOURCE_IS_LIVE.0 as u32)
     }
     fn CreatePresentationDescriptor(&self) -> Result<IMFPresentationDescriptor> {
         self.shared.check()?;
         let descriptor = unsafe { self.presentation.Clone()? };
-        self.shared.config.mark(5);
+        self.shared.observed(5);
+        // Check the actual clone seen by the service. This also distinguishes
+        // a current DLL from an older class factory still cached in the host.
+        unsafe {
+            if descriptor.GetStreamDescriptorCount()? != 1 {
+                return Err(MF_E_INVALIDSTREAMNUMBER.into());
+            }
+            let mut selected = BOOL::default();
+            let mut pin = None;
+            descriptor.GetStreamDescriptorByIndex(0, &mut selected, &mut pin)?;
+            let pin = pin.ok_or(MF_E_INVALIDSTREAMNUMBER)?;
+            stream_id(pin.GetStreamIdentifier()?)?;
+            if !selected.as_bool() {
+                return Err(MF_E_INVALIDSTREAMNUMBER.into());
+            }
+            let mt = pin.GetMediaTypeHandler()?.GetCurrentMediaType()?;
+            if mt.GetGUID(&MF_MT_MAJOR_TYPE)? != MFMediaType_Video
+                || mt.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_NV12
+            {
+                return Err(MF_E_INVALIDMEDIATYPE.into());
+            }
+        }
+        self.shared.observed(16);
         Ok(descriptor)
     }
     fn Start(
@@ -325,6 +407,10 @@ impl IMFMediaSource_Impl for Source_Impl {
     ) -> Result<()> {
         let mut stream = guard(&self.active)?;
         self.shared.check()?;
+        self.shared.observed(14);
+        if pd.is_null() {
+            self.shared.observed(15);
+        }
         let pd = pd.ok()?;
         if start.is_null() {
             return Err(E_INVALIDARG.into());
@@ -422,13 +508,13 @@ fn stream_id(id: u32) -> Result<()> {
 impl IMFMediaSourceEx_Impl for Source_Impl {
     fn GetSourceAttributes(&self) -> Result<IMFAttributes> {
         self.shared.check()?;
-        self.shared.config.mark(3);
+        self.shared.observed(3);
         Ok(self.attrs.clone())
     }
     fn GetStreamAttributes(&self, id: u32) -> Result<IMFAttributes> {
         self.shared.check()?;
         stream_id(id)?;
-        self.shared.config.mark(4);
+        self.shared.observed(4);
         Ok(self.stream.clone())
     }
     fn SetD3DManager(&self, _manager: Ref<IUnknown>) -> Result<()> {
@@ -442,6 +528,7 @@ impl IMFGetService_Impl for Source_Impl {
         _iid: *const GUID,
         out: *mut *mut c_void,
     ) -> Result<()> {
+        self.shared.observed(9);
         if !out.is_null() {
             unsafe {
                 *out = null_mut();
@@ -453,6 +540,7 @@ impl IMFGetService_Impl for Source_Impl {
 }
 impl IMFSampleAllocatorControl_Impl for Source_Impl {
     fn SetDefaultAllocator(&self, id: u32, object: Ref<IUnknown>) -> Result<()> {
+        self.shared.observed(12);
         stream_id(id)?;
         let mut state = guard(&self.shared.playback)?;
         self.shared.check()?;
@@ -469,8 +557,10 @@ impl IMFSampleAllocatorControl_Impl for Source_Impl {
         usage: *mut MFSampleAllocatorUsage,
     ) -> Result<()> {
         self.shared.check()?;
+        self.shared.observed(11);
         stream_id(id)?;
         if usage.is_null() {
+            self.shared.observed(15);
             return Err(E_POINTER.into());
         }
         unsafe {
@@ -501,6 +591,7 @@ impl IKsControl_Impl for Source_Impl {
         _: u32,
         out: *mut u32,
     ) -> Result<()> {
+        self.shared.observed(10);
         unsupported(out)
     }
     fn KsMethod(

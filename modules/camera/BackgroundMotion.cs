@@ -337,7 +337,7 @@ sealed partial class BackgroundMotion
         if(!Matches(source.Reference,frame)){ForgetMask();return null;}
         // Stable background votes can accumulate while the portrait model
         // is warming up. Require agreement with the current exposure.
-        var compact=(!unmix || recent!=source) && recent!=null && Matches(recent.Reference,frame) &&
+        var compact=recent!=null && Matches(recent.Reference,frame) &&
             unchecked((uint)(Environment.TickCount-recent.Reference.Tick))<=350?recent:null;
         // Edge refinement still requires near-synchronous observations.
         var guide=compact!=null && recent!=source &&
@@ -370,9 +370,13 @@ sealed partial class BackgroundMotion
                 if(warped)Warp(source,!unmix);
                 if(!warped || hasLocal)Align(bits,source,recent,warped);
             }
-            if(!unmix || compact!=null)ReadStable(bits);
-            FilterMatte(source,unmix,guide,compact,Math.Max(0,Math.Min(100,separation)),
-                Math.Max(0,Math.Min(100,edgeStability)));
+            ReadStable(bits);
+            RefineContour(bits,source.Side);
+            separation=Math.Max(0,Math.Min(100,separation));
+            edgeStability=Math.Max(0,Math.Min(100,edgeStability));
+            if(source==compact)CleanCompact(bits,source,unmix?50:separation,edgeStability);
+            else lastTrim=null;
+            FilterMatte(source,unmix,guide,compact,separation,edgeStability);
             // Defocus uses the same scene. Unmixing the camera RGB there
             // paints the guessed shirt or wall colour onto real hair.
             if(unmix)Unmix(bits,source.Side);

@@ -435,17 +435,21 @@ partial class Tool : Orbit
         mode.Enabled=person || mode.SelectedIndex!=0;
         transparencyHint.Visible=mode.SelectedIndex==(int)Backdrop.Remove;
         bool blurring=mode.SelectedIndex==(int)Backdrop.Blur;
-        blur.Visible=boostBlur.Visible=blurHint.Visible=separation.Visible=edgeStability.Visible=blurring;
+        blur.Visible=boostBlur.Visible=blurHint.Visible=separation.Visible=blurring;
+        edgeStability.Visible=mode.SelectedIndex>(int)Backdrop.Off;
         diffusion.Visible=blurring && boostBlur.Checked;
         RefreshDepthControl();
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
         remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
         engine.Enabled=true;
     }
+    bool DepthApplies
+    {
+        get{return mode.SelectedIndex==(int)Backdrop.Blur || mode.SelectedIndex==(int)Backdrop.Off;}
+    }
     void RefreshDepthControl()
     {
-        depthAmount.Visible=(mode.SelectedIndex==(int)Backdrop.Blur || mode.SelectedIndex==(int)Backdrop.Off)
-            && Selected(Effect.Depth) && Missing(Effect.Depth)==0;
+        depthAmount.Visible=DepthApplies && Selected(Effect.Depth) && Missing(Effect.Depth)==0;
     }
     async void Fetch(bool hands)
     {

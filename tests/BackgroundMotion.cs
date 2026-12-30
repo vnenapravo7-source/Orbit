@@ -711,6 +711,110 @@ static class BackgroundMotionTests
         }
     }
 
+    static void CutoutTimeline()
+    {
+        const int n=384;
+        using(var reference=Image(n,n,(x,y)=>0x747474))
+        using(var arrived=Image(n,n,(x,y)=>x>=128 && x<210?0xdead90:0x747474))
+        foreach(bool cutout in new[]{false,true})
+        {
+            var tracker=new BackgroundMotion();
+            int p=155*n+151,prior=0,rough=0,actual=0,peak=0;
+            // Each inference carries a different estimate at the same
+            // silhouette and an occasional short branch at its outer edge.
+            for(int i=0;i<18;i++)
+            {
+                int value=(i&1)==0?86:173;
+                var m=Mask(reference,n,(x,y)=>x>=152?255:x==151?value:
+                    i%4==1 && x>=143 && y>=160 && y<170?255:0);
+                var next=tracker.Follow(reference,m,null,cutout,0,50);
+                int seen=next.Matte[p];
+                if(i>0){actual+=Math.Abs(seen-prior);rough+=87;}
+                peak=Math.Max(peak,(int)next.Matte[164*n+145]);
+                prior=seen;
+                var repeat=tracker.Follow(reference,m,null,cutout,0,50);
+                Check(repeat.Matte[p]==seen && m.Matte[p]==value,"keep one vote and never touch input");
+            }
+            Console.WriteLine("Static {0} jitter {1}/{2}, flash {3}",cutout?"cutout":"blur",actual,rough,peak);
+            Check(actual<rough/3 && peak<25,"stabilize cutouts and reject one-frame flash");
+            var moved=Mask(arrived,n,(x,y)=>x>=128?255:0);
+            Check(tracker.Follow(arrived,moved,null,cutout,0,50).Matte[164*n+145]==255,
+                "fresh movement must not wait for a second estimate");
+            var clear=Mask(reference,n,(x,y)=>0);
+            Check(Array.TrueForAll(tracker.Follow(reference,clear,null,cutout,0,50).Matte,a=>a==0),
+                "no previous silhouette after exit");
+            var still=Mask(reference,n,(x,y)=>x>=150?255:0);
+            Check(tracker.Follow(reference,still,null,!cutout,0,50).Matte[p]==255,
+                "reset history when switching from blur to cutout or back");
+        }
+    }
+
+    static void DetachedFragments()
+    {
+        const int n=384;
+        using(var room=Image(n,n,(x,y)=>0x858585))
+        using(var moved=Image(n,n,(x,y)=>x>=34 && x<64 && y<50?0xecba98:0x858585))
+        foreach(bool cut in new[]{true,false})
+        {
+            Func<int,int,int> body=(x,y)=>x>=130 && x<232 && y>=70?255:0;
+            Func<int,int,int> detailed=(x,y)=>x>=34 && x<64 && y<50?149:
+                x>=274 && x<300 && y>=86 && y<116?255:body(x,y);
+            int patch=n*30+50,hand=n*100+287;
+            var tracking=new BackgroundMotion();
+            var mask=Mask(room,n,detailed);
+            var guide=Mask(room,n,body);
+            int first=tracking.Follow(room,mask,guide,cut,50,0).Matte[patch];
+            Check(cut?first==149:first>0,"blur may attenuate the region on the first frame");
+            for(int i=0;i<3;i++)
+                Check(tracking.Follow(room,mask,guide,cut,50,0).Matte[patch]==first,
+                    "repeating a single compact estimate cannot erase detail");
+            for(int i=0;i<5;i++)
+            {
+                var now=Mask(room,n,body);
+                mask.Reference.Tick=now.Reference.Tick;
+                var result=tracking.Follow(room,mask,now,cut,50,0);
+                Check(result.Matte[hand]==255,"protect a detached dense hand without a compact vote");
+                if(i==4)Check(result.Matte[patch]==0 && mask.Matte[patch]==149,
+                    "clear a persistent discarded fragment without changing the model");
+            }
+            var entered=Mask(moved,n,detailed);
+            Check(tracking.Follow(moved,entered,Mask(room,n,body),cut,50,0).Matte[patch]>128,
+                "release veto immediately when a new hand enters");
+            var noBody=Mask(room,n,(x,y)=>0);
+            Check(tracking.Follow(room,mask,noBody,cut,50,0).Matte[patch]>0,
+                "never erase a subject on an empty second model");
+        }
+    }
+
+    static void CompactContour()
+    {
+        const int n=384;
+        using(var frame=Image(2*n,2*n,(x,y)=>x>=300 && x<496?0xe09b74:
+            x>=170 && x<300 && y>=180 && y<460?0x283241:0x9caab2))
+        foreach(bool cutout in new[]{false,true})
+        {
+            var tracker=new BackgroundMotion();
+            // The compact network alone marked a strip of the chair as
+            // completely opaque. Its colour continues into the room below.
+            var mask=Mask(frame,n,(x,y)=>x>=150 && x<248 ||
+                x>=128 && x<150 && y>=120 && y<144?255:0);
+            var matte=tracker.Follow(frame,mask,mask,cutout);
+            int k=135*n+137;
+            Check(mask.Matte[k]==255 && matte.Matte[k]<60,"trim a continuous chair without a second network");
+            Check(matte.Matte[135*n+152]==255,"no chair-shaped step on the face");
+            if(!cutout)Check(tracker.Follow(frame,mask,mask,false,0).Matte[k]==255,
+                "zero separation restores the original compact prediction");
+        }
+        // The contour normal crosses a real colour edge. Sampling the
+        // camera should move an uncertain prediction towards the correct side.
+        using(var frame=Image(2*n,2*n,(x,y)=>x>=360?0xa64c22:0x162c7c))
+        {
+            var mask=Mask(frame,n,(x,y)=>x<179?0:x<181?128:255);
+            var edge=new BackgroundMotion().Follow(frame,mask,null,false,0,0);
+            Check(edge.Matte[190*n+179]<110 && edge.Matte[190*n+180]>146,"match a raw subpixel edge");
+        }
+    }
+
     static void SensorTexture()
     {
         var signal=new float[3*192*192];
@@ -775,7 +879,8 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
-        Controls();StaticEdge();OpaqueDisagreement();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
+        CutoutTimeline();CompactContour();
+        Controls();StaticEdge();OpaqueDisagreement();DetachedFragments();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
         FalseForeground(384);FalseForeground(512);StillContours();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
         WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();

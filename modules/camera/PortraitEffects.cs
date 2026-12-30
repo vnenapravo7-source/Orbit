@@ -134,6 +134,61 @@ sealed class PortraitEffects
         for(int y=0;y<sh;y++)BoxLine(source,temp,y*sw,1,sw,radius);
         for(int x=0;x<sw;x++)BoxLine(temp,output,x,sw,sh,radius);
     }
+    // Decimating one point per cell aliases moving blinds into a change
+    // of exposure. Cover the whole source once, both here and for MiDaS.
+    internal static unsafe uint Average(BitmapData input,int left,int top,int right,int bottom)
+    {
+        int area=(right-left)*(bottom-top);
+        if(area==1)
+        {
+            uint pixel=*((uint*)((byte*)input.Scan0+top*input.Stride)+left);
+            return pixel>>24==0?0:pixel;
+        }
+        // Even and odd BGRA pixels accumulate in separate 16-bit lanes.
+        // A 22x22 cell at UHD still has only 242 samples in each lane.
+        // In an odd-width tile the last column goes to the low lanes.
+        if(area<=256 || ((right-left+1)/2)*(bottom-top)<=256)
+        {
+            const ulong pairs=0x00ff00ff00ff00ffUL;
+            ulong rb=0,ga=0;
+            for(int y=top;y<bottom;y++)
+            {
+                uint* row=(uint*)((byte*)input.Scan0+y*input.Stride);
+                int x=left;
+                for(;x+1<right;x+=2)
+                {
+                    ulong c=*(ulong*)(row+x);
+                    rb+=c&pairs;ga+=(c>>8)&pairs;
+                }
+                if(x<right){uint c=row[x];rb+=c&0xff00ff;ga+=(c>>8)&0xff00ff;}
+            }
+            uint n=(uint)area,half=n/2;
+            // Fold into 32-bit totals before adding. A 16-bit carry would
+            // corrupt the next channel when the area exceeds 257 pixels.
+            if(((uint)ga>>16)+(uint)(ga>>48)==255*n)
+            {
+                uint red=((uint)rb>>16)+(uint)(rb>>48);
+                uint green=(uint)(ga&65535)+(uint)((ga>>32)&65535);
+                uint blue=(uint)(rb&65535)+(uint)((rb>>32)&65535);
+                return 0xff000000|(((red+half)/n)<<16)|(((green+half)/n)<<8)|((blue+half)/n);
+            }
+        }
+        // Straight-alpha input: invisible colours must never enter a blur.
+        long r=0,g=0,b=0,a=0;
+        for(int y=top;y<bottom;y++)
+        {
+            uint* row=(uint*)((byte*)input.Scan0+y*input.Stride);
+            for(int x=left;x<right;x++)
+            {
+                uint p=row[x],w=p>>24;
+                a+=w;r+=((p>>16)&255)*w;g+=((p>>8)&255)*w;b+=(p&255)*w;
+            }
+        }
+        long alpha=(a+area/2)/area;
+        if(alpha==0)return 0;
+        return (uint)((alpha<<24)|(((r+a/2)/a)<<16)|(((g+a/2)/a)<<8)|((b+a/2)/a));
+    }
+
     unsafe void Depth(BitmapData input,RectangleF crop,byte[] map,int tier,int amount)
     {
         int w=input.Width,h=input.Height;
@@ -147,20 +202,18 @@ sealed class PortraitEffects
             field=new uint[size];
         }
         if(rows==null || rows.Length<w*sh)rows=new uint[w*sh];
-        for(int y=0,i=0;y<sh;y++)
-        {
-            int sy=(2*y+1)*h/(2*sh),row=((2*y+1)*128/sh)*256;
-            uint* line=(uint*)((byte*)input.Scan0+sy*input.Stride);
-            for(int x=0;x<sw;x++,i++)
+        Parallel.For(0,sh,Pixels.Options,delegate(int y){
+            int top=y*h/sh,bottom=(y+1)*h/sh,row=((2*y+1)*128/sh)*256;
+            for(int x=0,i=y*sw;x<sw;x++,i++)
             {
-                uint p=line[(2*x+1)*w/(2*sw)];
+                uint p=Average(input,x*w/sw,top,(x+1)*w/sw,bottom);
                 int v=map[row+(2*x+1)*128/sw];
                 int weight=(int)((p>>24)*v/255);
                 source[i]=new Sum{R=(int)((p>>16)&255)*weight,G=(int)((p>>8)&255)*weight,
                     B=(int)(p&255)*weight,W=weight};
                 field[i]=(p&0x00ffffff)|((uint)v<<24);
             }
-        }
+        });
         Box(small,1);
         Box(large,Math.Max(2,limit/60));
         for(int i=0;i<size;i++)

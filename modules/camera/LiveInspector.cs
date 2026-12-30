@@ -146,6 +146,17 @@ partial class Tool
             {
                 var id=entry.Item.Flag;
                 bool fetch=fetching.ContainsKey(id);
+                // A custom backdrop replaces the entire room. Preserve the
+                // depth preference and keep any download cancellable.
+                if(id==Effect.Depth)
+                {
+                    entry.Switch.Visible=entry.Description.Visible=DepthApplies || fetch;
+                    if(!DepthApplies && !fetch)
+                    {
+                        entry.Install.Visible=entry.Status.Visible=false;
+                        continue;
+                    }
+                }
                 long missing=Missing(id);
                 bool selected=entry.Switch.Checked=Selected(id);
                 bool button=fetch || missing>0;

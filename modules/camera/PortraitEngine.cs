@@ -334,12 +334,12 @@ sealed class PortraitEngine : IDisposable
         PersonMask oldMask;
         RectangleF oldFace;
         PointF[] oldPoints;
-        byte[] oldDepth;
+        byte[] oldDepth;long depthAge;
         lock(gate)
         {
             oldFace=image.Time-faceTime<=MaxAge?face:RectangleF.Empty;
             oldPoints=oldFace.IsEmpty?NoPoints:landmarks;
-            oldDepth=image.Time-depthTime<240?distance:null;
+            oldDepth=distance;depthAge=image.Time-depthTime;
             oldMask=mask;
         }
         switch(slot.Feature)
@@ -360,7 +360,7 @@ sealed class PortraitEngine : IDisposable
                 lock(gate)if(!stopped && epoch==image.Epoch){mask=matte;maskSource=slot.Feature;}
                 break;
             case Depth:
-                var map=PortraitInference.Defocus(output[0],oldFace,oldDepth);
+                var map=PortraitInference.Defocus(output[0],oldFace,oldDepth,depthAge);
                 lock(gate)if(!stopped && epoch==image.Epoch){distance=map;depthTime=image.Time;}
                 break;
         }

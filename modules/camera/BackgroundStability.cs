@@ -31,7 +31,7 @@ sealed partial class BackgroundMotion
     // Label horizontal runs; the ordinary case needs a few hundred entries.
     struct Run
     {
-        internal int X,End,Offset,Parent,Mass;
+        internal int X,End,Offset,Parent,Mass,Area,Support;
         internal bool HasArea;
     }
     Run[] runs=new Run[1536];
@@ -44,7 +44,7 @@ sealed partial class BackgroundMotion
         }
         return r;
     }
-    void RemoveSpecks(int n)
+    void RemoveSpecks(int n,PersonMask witness)
     {
         int count=0,start=0;
         for(int y=0;y<n;y++)
@@ -73,11 +73,13 @@ sealed partial class BackgroundMotion
                         {int swap=parent;parent=other;other=swap;}
                         runs[other].Parent=parent;
                         runs[parent].Mass+=runs[other].Mass;
+                        runs[parent].Area+=runs[other].Area;
                         runs[parent].HasArea|=runs[other].HasArea;
                     }
                 }
                 runs[count++]=new Run{X=left,End=x,Parent=parent,Offset=offset+left};
                 runs[parent].Mass+=mass;
+                runs[parent].Area+=x-left;
                 // A long, one-pixel scan line can exceed the mass threshold.
                 // Preserve both diagonal strands and single-pixel hairs
                 // attached to the main component, even by a corner.
@@ -86,10 +88,43 @@ sealed partial class BackgroundMotion
             }
         }
         int threshold=Math.Max(4,n*n/6200)*255;
+        // A recurrent mask may show detached objects for several frames
+        // while it warms up. Only reject a small, unsupported component.
+        // Keep a dense hand, anything touching the body and anything with
+        // evidence of actual movement, even if the second model missed it.
+        // Do not veto a fragment if even a tenth of its opacity is in
+        // dispute. A few aliased pixels along the boundary are common.
+        const int supportScale=10;
+        int limit=n*n*255/90;
+        if(witness!=null)
+        for(int i=0;i<count;i++)
+        {
+            int root=Root(i),mass=runs[root].Mass;
+            if(mass>=limit || mass<threshold || runs[root].Support*supportScale>=mass)continue;
+            if(mass>=limit/4 && mass>=runs[root].Area*236)
+            {
+                runs[root].Support=mass;
+                continue;
+            }
+            int y=runs[i].Offset/n;
+            int cell=(2*y+1)*H/(2*n)*W,row=(2*y+1)*192/(2*n)*192;
+            for(int x=runs[i].X;x<runs[i].End;x++)
+            {
+                int p=cell+(2*x+1)*W/(2*n);
+                if(active[p]==2)
+                {
+                    runs[root].Support=mass;
+                    break;
+                }
+                if(votes[p]<2 || witness.Alpha[row+(2*x+1)*192/(2*n)]>=32)
+                    runs[root].Support+=full[y*n+x];
+            }
+        }
         for(int i=0;i<count;i++)
         {
             int root=Root(i);
-            if(!runs[root].HasArea || runs[root].Mass<threshold)
+            if(!runs[root].HasArea || runs[root].Mass<threshold ||
+               witness!=null && runs[root].Mass<limit && runs[root].Support*supportScale<runs[root].Mass)
                 Array.Clear(full,runs[i].Offset,runs[i].End-runs[i].X);
         }
     }
@@ -112,15 +147,6 @@ sealed partial class BackgroundMotion
     // Approximate geodesic distance from exposed background in two sweeps.
     // A chair can touch the face in the matte while its fabric continues
     // into the visible background. Do not cross a strong colour edge.
-    readonly byte[] path=new byte[Count];
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    int Step(int from,int to)
-    {
-        if(path[from]>=64)return 64;
-        int d=Distance(stable[from],stable[to]);
-        return d>26?64:path[from]+2+Math.Max(0,d-8);
-    }
-
     void Separate(PersonMask source,PersonMask guide,int separation,bool sameScene)
     {
         // Retreat to the motion estimate while a subject is moving. Even a
@@ -131,20 +157,8 @@ sealed partial class BackgroundMotion
         separation=separation*Math.Max(0,Math.Min(24,30-subjectChanges))/24;
         if(separation==0)return;
         int n=source.Side;
-        for(int p=0;p<Count;p++)
-        {
-            int cost=alpha[p]<10?0:64;
-            if(cost>0 && p>=W)cost=Math.Min(cost,Step(p-W,p));
-            if(cost>0 && p%W!=0)cost=Math.Min(cost,Step(p-1,p));
-            path[p]=(byte)cost;
-        }
-        for(int p=Count-1;p>=0;p--)
-        {
-            int cost=path[p];
-            if(cost>0 && p<Count-W)cost=Math.Min(cost,Step(p+W,p));
-            if(cost>0 && p%W!=W-1)cost=Math.Min(cost,Step(p+1,p));
-            path[p]=(byte)cost;
-        }
+        for(int p=0;p<Count;p++)exterior[p]=alpha[p]<10?(byte)0:(byte)64;
+        Propagate(exterior);
         for(int y=0,p=0;y<H;y++)
         {
             int top=Boundary(y,n,H),bottom=Boundary(y+1,n,H);
@@ -152,7 +166,7 @@ sealed partial class BackgroundMotion
             {
                 if(active[p]==2 || (x>0 && active[p-1]==2) || (x<W-1 && active[p+1]==2) ||
                     (y>0 && active[p-W]==2) || (y<H-1 && active[p+W]==2))continue;
-                int score=64-path[p];
+                int score=64-exterior[p];
                 if(sameScene && Distance(priorColor[p],stable[p])>12)continue;
                 if(alpha[p]>=248 && guide==null)continue;
                 // A second mask can reject an isolated object even where
@@ -196,9 +210,9 @@ sealed partial class BackgroundMotion
         queue[count++]=p;
     }
 
-    void StaticObjects(PersonMask source,PersonMask guide,int separation,bool cutout=false)
+    bool StaticObjects(PersonMask source,PersonMask guide,int separation,bool cutout=false)
     {
-        if(guide==null || separation==0){lastVote=null;return;}
+        if(guide==null || separation==0){lastVote=null;return false;}
         var vote=guide.Reference;
         bool fresh=vote!=lastVote;
         if(lastVote==null || vote.Width!=lastVote.Width || vote.Height!=lastVote.Height ||
@@ -225,7 +239,7 @@ sealed partial class BackgroundMotion
         }
         // Reuse the flow queue only after projection. A compact-only
         // frame can contribute votes but must not overrule itself.
-        if(body<Count/50 || guide==source)return;
+        if(body<Count/50 || guide==source)return false;
         int n=source.Side;
         for(int start=0;start<Count;start++)
         {
@@ -258,6 +272,7 @@ sealed partial class BackgroundMotion
                     full[k]=(byte)((full[k]*(256-weight)+128)>>8);
             }
         }
+        return true;
     }
 
     // A hard 144x96 cut leaves square steps on clothing. Bound the
@@ -297,28 +312,22 @@ sealed partial class BackgroundMotion
     readonly byte[] motionDelta=new byte[Count];
     byte[] priorMask,priorInput;
     Reference priorReference;
+    bool priorCutout;
     int priorTick,priorSeparation,priorStability;
-    void ForgetMask(){priorReference=lastVote=null;}
+    void ForgetMask(){priorReference=lastVote=lastTrim=null;}
 
     void FilterMatte(PersonMask source,bool unmix,PersonMask guide,PersonMask compact,int separation,int stability)
     {
         int n=source.Side;
-        if(unmix)
-        {
-            // Remove and replace use the same cutout. Leave fine alpha
-            // untouched except for persistent false objects. The blur
-            // controls and temporal alpha filter are deliberately bypassed.
-            priorReference=null;
-            RemoveSpecks(n);
-            StaticObjects(source,compact,100,true);
-            if(compact!=null)Buffer.BlockCopy(stable,0,priorColor,0,Count*4);
-            return;
-        }
+        // A cutout needs the same temporal stability as a defocused
+        // background. Never import the blur-only chair trim into a cutout.
+        if(unmix)separation=100;
         // Slider changes invalidate filtered alpha, not observations of
         // the scene. Discarding both briefly restores the rejected object.
-        if(priorSeparation!=separation || priorStability!=stability)priorReference=null;
+        if(priorCutout!=unmix || priorSeparation!=separation || priorStability!=stability)priorReference=null;
+        priorCutout=unmix;
         priorSeparation=separation;priorStability=stability;
-        int ceiling=stability<=50?193*stability/50:193+(stability-50)*32/50;
+        int ceiling=stability<=50?215*stability/50:215+(stability-50)*18/50;
         int now=Environment.TickCount;
         // The portrait and compact models have different Stopwatch origins.
         // Compare the capture ticks shared by both, including across wrap.
@@ -327,9 +336,9 @@ sealed partial class BackgroundMotion
                    priorReference.Height==reference.Height && priorMask.Length==full.Length &&
                    unchecked((uint)(reference.Tick-priorReference.Tick))<230 &&
                    unchecked((uint)(now-priorTick))<300;
-        Separate(source,guide,separation,reuse);
-        StaticObjects(source,compact,separation);
-        RemoveSpecks(n);
+        if(!unmix)Separate(source,guide,separation,reuse);
+        bool witnessed=StaticObjects(source,compact,separation,unmix);
+        RemoveSpecks(n,witnessed?compact:null);
         bool repeated=reference==priorReference;
         if(reuse && stability>0)
         {
@@ -346,7 +355,7 @@ sealed partial class BackgroundMotion
                     if(x+1<W)d=Math.Max(d,motionDelta[p+1]);
                     if(y>0)d=Math.Max(d,motionDelta[p-W]);
                     if(y+1<H)d=Math.Max(d,motionDelta[p+W]);
-                    int keep=Math.Min(ceiling,(23-d)*14);
+                    int keep=Math.Min(ceiling,(23-d)*16);
                     int left=Boundary(x,n,W),right=Boundary(x+1,n,W);
                     for(int j=first;j<end;j++)
                     for(int k=j*n+left,limit=j*n+right;k<limit;k++)
@@ -356,20 +365,26 @@ sealed partial class BackgroundMotion
                         // it again on each repaint makes the contour pulse at
                         // the inference rate. Reuse only the identical sample
                         // of the projected matte, never a moving/revealed edge.
-                        bool duplicate=repeated && value==priorInput[k];
+                        int before=priorInput[k];
+                        bool duplicate=repeated && value==before;
                         priorInput[k]=(byte)value;
                         if(d>=23 || delta==0)continue;
                         if(duplicate){full[k]=priorMask[k];continue;}
                         int amount=Math.Abs(delta);
                         // A large change between models is not necessarily
                         // motion. In a static neighbourhood admit it gradually.
-                        bool quiet=!repeated && d<=9 && subjectChanges<=30;
+                        bool quiet=!repeated && d<=10 && subjectChanges<=30;
                         if(amount>=126 && !quiet)continue;
                         // Never reintroduce a revealed patch of background.
                         if(value<12 && delta>0 || value>243 && delta<0 && !quiet)continue;
                         // A moving outline may cross two regions of the same
                         // colour. Smooth small jitter, release larger changes.
                         int history=quiet || d<=5 || amount<=32?keep:keep*(126-amount)/94;
+                        // A single positive outlier at the edge of a static
+                        // room is often an isolated, full-opacity flash. Ask
+                        // for a second observation before restoring detail.
+                        if(quiet && delta<0 && before<12 && priorMask[k]<12)
+                            history=Math.Min(248,history+stability);
                         // Let a fading foreground recede faster, before
                         // the hard release at a fully exposed background.
                         if(quiet && delta>0 && value<120)history=Math.Min(history,128+value*2/3);

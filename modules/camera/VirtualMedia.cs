@@ -81,7 +81,10 @@ public sealed class VirtualVideoEvents : IVirtualVideoEvents
 // No image, identifier or account name is sent back to the desktop.
 sealed class CameraPublication : IDisposable
 {
-    readonly EventWaitHandle[] marks=new EventWaitHandle[5];
+    // Bits 0..4 describe activation and descriptors. Bits 5..14 cover
+    // the association, minimal source and the proxy's discovery requests.
+    internal const int Phases=16;
+    readonly EventWaitHandle[] marks=new EventWaitHandle[Phases];
     internal static string Name(Guid id,int phase)
     {return @"Global\sTools.Camera."+id.ToString("N")+".m"+phase;}
     internal static EventWaitHandleSecurity Permissions()
@@ -155,7 +158,12 @@ class VirtualMedia
     {
         // Distinguish "nothing observed" from an assertion about Windows.
         int flags=Math.Max(0,primary)|Math.Max(0,alternate);
-        string info=(flags&16)!=0?"Windows запросила дескриптор видео.":
+        string info=(flags&0x4000)!=0?"Вызов службы камеры с пустым параметром.":
+            (flags&0x2000)!=0?"Windows запросила запуск потока.":
+            (flags&0x800)!=0?"Windows вызвала настройку буферов.":
+            (flags&0x400)!=0?"Windows запросила параметры буферов.":
+            (flags&0x8000)!=0?"Дескриптор потока NV12 проверен в службе.":
+            (flags&16)!=0?"Windows запросила дескриптор видео.":
             (flags&8)!=0?"Windows запросила параметры потока.":
             (flags&4)!=0?"Windows запросила параметры источника.":
             (flags&2)!=0?"Источник создал поток для Windows.":

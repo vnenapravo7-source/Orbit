@@ -80,7 +80,7 @@ unsafe fn exercise(format: u32) -> Result<()> {
     // The platform can query this flag before supplying activation data.
     assert_eq!(
         activation.GetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES)?,
-        0
+        1
     );
     assert_eq!(activation.GetGUID(&MFT_TRANSFORM_CLSID_Attribute)?, CLASS);
     // No physical device is registered with the synthetic source. Both
@@ -102,7 +102,7 @@ unsafe fn exercise(format: u32) -> Result<()> {
     if format == 4 {
         let empty = MFCreateCollection()?;
         activation.SetUnknown(&key, &empty)?;
-    } else {
+    } else if format != 2 {
         activation.DeleteItem(&key)?;
     }
     activation.cast::<IMFAttributes>()?;
@@ -147,6 +147,22 @@ unsafe fn exercise(format: u32) -> Result<()> {
         MF_E_INVALIDSTREAMNUMBER
     );
     let public = base.GetSourceAttributes()?;
+    if format == 4 {
+        assert_eq!(
+            public
+                .GetUnknown::<IMFCollection>(&key)?
+                .GetElementCount()?,
+            0
+        );
+    } else {
+        assert_eq!(
+            public.GetItemType(&key).unwrap_err().code(),
+            MF_E_ATTRIBUTENOTFOUND
+        );
+        if format == 2 {
+            assert_eq!(activation.GetItemType(&key)?, MF_ATTRIBUTE_IUNKNOWN);
+        }
+    }
     assert_eq!(
         public.GetUINT32(&MF_DEVSOURCE_ATTRIBUTE_ENABLE_MS_CAMERA_EFFECTS)?,
         1
@@ -185,6 +201,10 @@ unsafe fn exercise(format: u32) -> Result<()> {
     // Check the initial descriptor before Start or SetCurrentMediaType.
     assert!(selected.as_bool());
     let preferred = modes.GetCurrentMediaType()?;
+    // The sample's first advertised media type is also its initial current
+    // type. No second, unlisted COM instance during Frame Server discovery.
+    let first = modes.GetMediaTypeByIndex(0)?;
+    assert_eq!(preferred.cast::<IUnknown>()?, first.cast::<IUnknown>()?);
     if format == 4 {
         assert_eq!(preferred.GetGUID(&MF_MT_SUBTYPE)?, MFVideoFormat_NV12);
         assert_eq!(
@@ -302,8 +322,34 @@ unsafe fn integer_transport() -> Result<()> {
     assert_eq!(session.id, expected);
     assert_eq!(session.dimensions(), (2560, 1440));
     assert!(!session.accepts(123, 4));
+    attrs.SetUnknown(&MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES, None)?;
+    attrs.SetUnknown(
+        &MF_DEVICEMFT_SENSORPROFILE_COLLECTION,
+        &MFCreateCollection()?,
+    )?;
     let source = source::create(&attrs)?;
+    assert_eq!(
+        attrs.GetItemType(&MF_DEVICEMFT_SENSORPROFILE_COLLECTION)?,
+        MF_ATTRIBUTE_IUNKNOWN
+    );
     let public = source.GetSourceAttributes()?;
+    assert_eq!(public.GetCount()?, 0);
+    let pd = source.CreatePresentationDescriptor()?;
+    let mut selected = BOOL::default();
+    let mut descriptor = None;
+    pd.GetStreamDescriptorByIndex(0, &mut selected, &mut descriptor)?;
+    let descriptor = descriptor.unwrap();
+    assert!(selected.as_bool());
+    assert_eq!(
+        source.GetStreamAttributes(0)?.cast::<IUnknown>()?,
+        descriptor.cast::<IUnknown>()?
+    );
+    let modes = descriptor.GetMediaTypeHandler()?;
+    assert_eq!(modes.GetMediaTypeCount()?, 3);
+    assert_eq!(
+        modes.GetCurrentMediaType()?.GetUINT64(&MF_MT_FRAME_SIZE)?,
+        (2560u64 << 32) | 1440
+    );
     for key in WORDS {
         assert_eq!(
             public.GetItemType(&key).unwrap_err().code(),
@@ -324,8 +370,7 @@ fn source_session_no_registration() {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
-        let result = integer_transport()
-            .and_then(|_| [4, 2, 6, 5].into_iter().try_for_each(|id| exercise(id)));
+        let result = integer_transport().and_then(|_| (0..=6).try_for_each(|id| exercise(id)));
         MFShutdown().unwrap();
         CoUninitialize();
         result.unwrap();

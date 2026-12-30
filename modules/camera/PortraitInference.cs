@@ -68,7 +68,20 @@ sealed class PortraitImage
                 Copy(bits,matteSize.Width,matteSize.Height,ref mattePixels,true);
             }
             else {mattePixels=null;Reference=null;}
-            if(depth)Copy(bits,256,256,ref depthPixels);
+            if(depth)
+            {
+                if(depthPixels==null)depthPixels=new int[256*256];
+                System.Threading.Tasks.Parallel.For(0,256,Pixels.Options,delegate(int y){
+                    int top=h<256?(2*y+1)*h/512:y*h/256;
+                    int bottom=h<256?top+1:(y+1)*h/256;
+                    for(int x=0;x<256;x++)
+                    {
+                        int left=w<256?(2*x+1)*w/512:x*w/256;
+                        int right=w<256?left+1:(x+1)*w/256;
+                        depthPixels[y*256+x]=(int)PortraitEffects.Average(bits,left,top,right,bottom);
+                    }
+                });
+            }
             else depthPixels=null;
         }
         finally {frame.UnlockBits(bits);}
@@ -290,7 +303,7 @@ static class PortraitInference
     // MiDaS predicts relative inverse depth, not metres. Choose the focus
     // plane from the face (or the upper centre), then map only more distant
     // surfaces onto a smoothly increasing circle of confusion.
-    internal static byte[] Defocus(float[] map,RectangleF face,byte[] previous)
+    internal static byte[] Defocus(float[] map,RectangleF face,byte[] previous,long age=0)
     {
         if(map.Length!=256*256)throw new InvalidDataException("Неверный размер карты MiDaS.");
         float lo=Single.PositiveInfinity,hi=Single.NegativeInfinity;
@@ -323,13 +336,23 @@ static class PortraitInference
         int spread=Quantile(scene,map.Length,96)-Quantile(scene,map.Length,4);
         if(spread<3)return result;
         double interval=1.0/spread;
+        // Taper history before the engine starts fading stale maps at 320 ms.
+        int history=previous!=null && previous.Length==result.Length && age>=0 && age<320
+            ?(int)Math.Min(256,(320-age)*256/160):0;
         for(int i=0;i<map.Length;i++)
         {
             double gap=(centre-((double)map[i]-lo)*scale)*interval;
             double v=Bound((gap-.085)/.44,0,1);
             int amount=(int)(255*v*v*(3-2*v)+.5);
-            if(previous!=null && previous.Length==result.Length && Math.Abs(amount-previous[i])<48)
-                amount=(3*amount+2*previous[i]+2)/5;
+            if(history!=0)
+            {
+                // A hard difference threshold amplifies a one-step change.
+                // Dampen small fluctuations, but release moving edges and new focus immediately.
+                int delta=previous[i]-amount;
+                int keep=Math.Min(160,Math.Max(0,2*(96-Math.Abs(delta))));
+                keep=Math.Min(keep,8*Math.Min(amount,255-amount));
+                amount+=delta*keep*history/65536;
+            }
             result[i]=(byte)amount;
         }
         return result;
