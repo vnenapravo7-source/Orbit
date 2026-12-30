@@ -22,6 +22,8 @@ partial class Tool : Orbit
     {
         public string Device,DeviceId;
         public int Rate,Resolution,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
+        public bool AdjustBlurMix;
+        public int BlurMix=75;
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
         public int Temporal=42,QualityVersion;
         public bool AutoWhite=true,Protect=true,ProtectSkin=true;
@@ -59,7 +61,10 @@ partial class Tool : Orbit
         temporal=new MediaSlider("Шум между кадрами",0,100,0,FieldWidth),
         shadows=new MediaSlider("Тени",-80,80,0,FieldWidth),
         highlights=new MediaSlider("Светлые области",-80,80,0,FieldWidth),
-        blur=new MediaSlider("Степень размытия",5,100,48,FieldWidth);
+        blur=new MediaSlider("Радиус размытия",5,100,48,FieldWidth),
+        blurMix=new MediaSlider("Интенсивность",0,100,75,FieldWidth,"%");
+    readonly MediaCheck adjustBlurMix=new MediaCheck("Настроить интенсивность",FieldWidth);
+    int BlurIntensity {get{return adjustBlurMix.Checked?blurMix.Value:100;}}
     readonly CameraPreview preview=new CameraPreview{Placeholder="Камера выключена",AccessibleName="Предпросмотр камеры"};
     readonly MediaChoice inspect=new MediaChoice("Лупа",82,"×1","×2","×4");
     bool splitPreview;
@@ -135,7 +140,9 @@ partial class Tool : Orbit
             Help("Дважды нажмите на шкалу, чтобы сбросить значение.")});
         pages[BackgroundSection].Body.Controls.AddRange(new Control[]{
             personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
-            mode,blur,photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
+            mode,blur,adjustBlurMix,blurMix,
+            blurHint=Help("Радиус задаёт размер размытых деталей. При 100% виден только размытый фон. При 0% фон полностью резкий."),
+            photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
             transparencyHint=Help("После удаления фона PNG сохраняет прозрачность. В звонке и на экране фон чёрный.")});
         pages[GestureSection].Body.Controls.AddRange(new Control[]{
             Help("Время удержания настраивается отдельно для каждого жеста. Для повтора сначала уберите руку."),
@@ -269,6 +276,7 @@ partial class Tool : Orbit
         balance.Checked=c.AutoWhite;protect.Checked=c.Protect;
         temporal.Value=c.Temporal;protectSkin.Checked=c.ProtectSkin;
         mode.SelectedIndex=c.Mode;blur.Value=c.Blur;
+        adjustBlurMix.Checked=c.AdjustBlurMix;blurMix.Value=c.BlurMix;
         shareStudio.Checked=c.ShareStudio;keepTray.Checked=c.KeepTray;cover.Checked=c.Cover;shush.Checked=c.Shush;horns.Checked=c.Horns;palm.Checked=c.Palm;
         victory.Checked=c.Victory;fist.Checked=c.Fist;LoadDelays(c);
         PhotoList(c.Photo);
@@ -295,6 +303,7 @@ partial class Tool : Orbit
         c.ProtectSkin=protectSkin.Checked;c.QualityVersion=1;
         SaveResolution();
         c.Mode=mode.SelectedIndex;c.Blur=blur.Value;c.Photo=photos.SelectedIndex;
+        c.AdjustBlurMix=adjustBlurMix.Checked;c.BlurMix=blurMix.Value;
         c.ShareStudio=shareStudio.Checked;c.KeepTray=keepTray.Checked;c.Cover=cover.Checked;c.Shush=shush.Checked;c.Horns=horns.Checked;c.Palm=palm.Checked;
         c.Victory=victory.Checked;c.Fist=fist.Checked;SaveDelays(c);
         string tmp=SettingsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -332,6 +341,8 @@ partial class Tool : Orbit
         foreach(var delay in new[]{waitCover,waitPalm,waitShush,waitVictory,waitHorns,waitFist})
             delay.ValueChanged+=delegate{Changed(false);};
         blur.ValueChanged+=delegate{ Changed(false); };
+        adjustBlurMix.CheckedChanged+=delegate{ Changed(false); };
+        blurMix.ValueChanged+=delegate{ Changed(false); };
         preset.SelectedIndexChanged+=delegate
         {
             if (initial || applying || preset.SelectedIndex==6) return;
@@ -374,7 +385,7 @@ partial class Tool : Orbit
         if(faceInstalled)readyModels.Add(PortraitEngine.FaceModel.FileName);
         else readyModels.Remove(PortraitEngine.FaceModel.FileName);
     }
-    readonly Label transparencyHint;
+    readonly Label transparencyHint,blurHint;
     void Availability()
     {
         bool person=personInstalled;
@@ -390,7 +401,9 @@ partial class Tool : Orbit
         DelayVisibility();
         mode.Enabled=person || mode.SelectedIndex!=0;
         transparencyHint.Visible=mode.SelectedIndex==(int)Backdrop.Remove;
-        blur.Visible=mode.SelectedIndex==(int)Backdrop.Blur;
+        bool blurring=mode.SelectedIndex==(int)Backdrop.Blur;
+        blur.Visible=adjustBlurMix.Visible=blurring;
+        blurHint.Visible=blurMix.Visible=blurring && adjustBlurMix.Checked;
         photos.Visible=remove.Visible=add.Visible=mode.SelectedIndex==(int)Backdrop.Picture;
         remove.Enabled=photos.Enabled=photos.SelectedIndex>=0;
         engine.Enabled=true;
@@ -612,13 +625,19 @@ partial class Tool : Orbit
         string path=photos.SelectedIndex<0?null:config.Photos[photos.SelectedIndex];
         bool missing=background==Backdrop.Picture && (path==null || !File.Exists(path));
         bool unavailable=background!=Backdrop.Off && !personInstalled;
-        if(hidden || unavailable || missing)CancelPendingSnapshot();
-        if(mailbox==null)reset=true;
+        var previous=session.Current;
+        var options=new CameraOptions{
+            Background=background,Image=path,Blur=blur.Value,BlurMix=BlurIntensity,
+            Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,Flip=mirror.Checked,
+            Hidden=hidden || missing || unavailable};
+        if(options.Hidden)CancelPendingSnapshot();
+        bool cut=mailbox==null || options.RequiresCut(previous);
+        bool newInput=cut || options.GeometryChanged(previous);
+        if(newInput){revision++;reset=true;}
         if(quickOriginal!=original)freshDisplay=true;
         quickOriginal=original;
         if(reset)
         {
-            revision++;
             report=new QualityReport();
             telemetryRate="";
         }
@@ -636,7 +655,9 @@ partial class Tool : Orbit
                 if(awaitingShot)CompletePendingSnapshot(frame);
             });
         }
-        if(reset)
+        // Keep the last processed preview while a refinement model loads.
+        // The basic mask, studio and call stay live on a settings-only change.
+        if(cut || options.Hidden)
         {
             shot.Enabled=false;
             preview.Black=hidden;
@@ -645,27 +666,28 @@ partial class Tool : Orbit
                 background==Backdrop.Off?"Подключение…":"Подготовка фона…";
         }
         var output=broadcast==null ? null : broadcast.Frames;
-        if(output!=null)output.Update(revision,hidden || missing || unavailable);
-        if(studio!=null)studio.Update(revision,hidden || missing || unavailable);
+        if(output!=null)output.Update(revision,options.Hidden);
+        if(studio!=null)studio.Update(revision,options.Hidden);
         bool compareOnly=original && output==null && !SharingVideo;
-        var options=new CameraOptions{
-            Studio=studio,Output=output,Preview=quickPreview || Visible && WindowState!=FormWindowState.Minimized || awaitingShot,
-            Revision=revision,Turns=orientation.SelectedIndex,Zoom=100+25*zoom.SelectedIndex,
-            Hidden=hidden || missing || unavailable,Cover=cover.Checked,Flip=mirror.Checked,
-            Hardware=engine.SelectedIndex!=1,VisionGpu=ai.SelectedIndex==0,
-            AutoBackend=engine.SelectedIndex==2,CompareOriginal=compareOnly,CompareSplit=splitPreview && Visible,
-            Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked && fist.Enabled || horns.Checked || shush.Checked && shush.Enabled),
-            Background=background,Image=path,Blur=blur.Value,Display=mailbox,
-            Correction=compareOnly || !improve.Checked?null:new Adjustment{
-                Auto=auto.Checked,Exposure=exposure.Value,Temperature=warmth.Value,Contrast=contrast.Value,
-                Saturation=saturation.Value,Shadows=shadows.Value,Highlights=highlights.Value,
-                Noise=noise.Value,Detail=detail.Value,Temporal=temporal.Value,
-                AutoWhite=balance.Checked,Protect=protect.Checked,ProtectSkin=protectSkin.Checked}};
+        options.Studio=studio;options.Output=output;options.Display=mailbox;
+        options.Preview=quickPreview || Visible && WindowState!=FormWindowState.Minimized || awaitingShot;
+        options.Revision=revision;options.Cover=cover.Checked;
+        options.Hardware=engine.SelectedIndex!=1;options.VisionGpu=ai.SelectedIndex==0;
+        options.AutoBackend=engine.SelectedIndex==2;options.CompareOriginal=compareOnly;
+        options.CompareSplit=splitPreview && Visible;
+        options.Hands=palm.Enabled && (palm.Checked || victory.Checked || fist.Checked && fist.Enabled ||
+            horns.Checked || shush.Checked && shush.Enabled);
+        options.Correction=compareOnly || !improve.Checked?null:new Adjustment{
+            Auto=auto.Checked,Exposure=exposure.Value,Temperature=warmth.Value,Contrast=contrast.Value,
+            Saturation=saturation.Value,Shadows=shadows.Value,Highlights=highlights.Value,
+            Noise=noise.Value,Detail=detail.Value,Temporal=temporal.Value,
+            AutoWhite=balance.Checked,Protect=protect.Checked,ProtectSkin=protectSkin.Checked};
         SetResolutionOptions(options);
         if(QuickOnly)options.Hands=false;
         ConfigureGestures(options);
         session.Configure(options);
-        if(reset || freshDisplay)QuickReset();
+        if(newInput || freshDisplay)QuickReset();
+        else if(reset && quick!=null)quick.Send(QuickPacket(QuickStatus()),false);
         RefreshTelemetry();
     }
     void RefreshTelemetry()

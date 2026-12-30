@@ -7,7 +7,11 @@ use windows::Win32::{
     Foundation::*,
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
-    System::{Com::CoTaskMemFree, Registry::*},
+    System::{
+        Com::CoTaskMemFree,
+        Registry::*,
+        Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+    },
     UI::Shell::{FOLDERID_ProgramFilesX64, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
 };
 
@@ -17,13 +21,21 @@ const MARKER: &str = "sTools Camera Source 1";
 const SUB: &str = "InprocServer32";
 const PRODUCT: &str = "sTools Camera";
 const SOURCE: &str = "sTools.CameraSource.dll";
-const ALTERNATE: &str = "sTools.CameraSource.B.dll";
-
-// Only the two embedded paths are valid COM targets. A running Windows
-// Frame Server can retain a mapped DLL after the last client disconnects.
-// Publishing the other slot never replaces a mapped executable in place.
-fn slots(dir: &str) -> [String; 2] {
-    [format!(r"{dir}\{SOURCE}"), format!(r"{dir}\{ALTERNATE}")]
+// Frame Server may retain several mapped generations even with no call.
+// COM must only point at one of these fixed, installer-owned names. Never
+// accept an arbitrary path, filename, glob or payload from the caller.
+const NAMES: [&str; 8] = [
+    SOURCE,
+    "sTools.CameraSource.B.dll",
+    "sTools.CameraSource.C.dll",
+    "sTools.CameraSource.D.dll",
+    "sTools.CameraSource.E.dll",
+    "sTools.CameraSource.F.dll",
+    "sTools.CameraSource.G.dll",
+    "sTools.CameraSource.H.dll",
+];
+fn slots(dir: &str) -> [String; NAMES.len()] {
+    NAMES.map(|name| format!(r"{dir}\{name}"))
 }
 
 static STAGE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -271,19 +283,19 @@ impl Key {
         let expected: Vec<_> = text.encode_utf16().chain([0]).collect();
         let mut bytes = vec![0u16; expected.len()];
         let mut size = (bytes.len() * 2) as u32;
+        let mut kind = REG_VALUE_TYPE::default();
         unsafe {
-            RegGetValueW(
+            RegQueryValueExW(
                 self.0,
-                PCWSTR::null(),
                 &HSTRING::from(name),
-                RRF_RT_REG_SZ,
                 None,
+                Some(&mut kind),
                 Some(bytes.as_mut_ptr().cast()),
                 Some(&mut size),
             )
             .ok()?;
         }
-        require(bytes == expected && size as usize == expected.len() * 2)
+        require(kind == REG_SZ && bytes == expected && size as usize == expected.len() * 2)
     }
     fn shape(&self, children: u32, values: u32) -> Result<()> {
         let (mut c, mut v) = (0, 0);
@@ -428,7 +440,7 @@ struct Registration {
     selected: usize,
 }
 
-fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registration> {
+fn registered(dir: &str, files: &[String], write: bool) -> Result<Registration> {
     stage(1);
     let key = Key::open(HKEY_LOCAL_MACHINE, CLASS, false)?;
     key.matches("", MARKER)?;
@@ -436,21 +448,19 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
     let server = Key::open(key.0, SUB, write)?;
     server.matches("ThreadingModel", "Both")?;
     server.shape(0, 2)?;
-    // The alternate name is longer, so try it first. Accept exact REG_SZ
-    // values only, including the terminator. Never use a registry path for IO.
-    let selected = if server.matches("", &files[1]).is_ok() {
-        1
-    } else {
-        server.matches("", &files[0])?;
-        0
-    };
+    // Compare exact REG_SZ values including the terminator. File operations
+    // use only the trusted paths constructed from Program Files.
+    let selected = files
+        .iter()
+        .position(|file| server.matches("", file).is_ok())
+        .ok_or_else(|| Error::from(E_ACCESSDENIED))?;
     stage(2);
     path_check(dir, true)?;
     protected(dir, true)?;
     stage(3);
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
-        require(name == SOURCE || name == ALTERNATE)?;
+        require(NAMES.iter().any(|allowed| name == *allowed))?;
     }
     for file in files {
         if Path::new(file).try_exists()? {
@@ -465,43 +475,92 @@ fn registered(dir: &str, files: &[String; 2], write: bool) -> Result<Registratio
     })
 }
 
-fn matches_payload(file: &str) -> Result<bool> {
-    if !Path::new(file).try_exists()? {
-        return Ok(false);
+fn held(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))
+}
+
+// DeleteFile may succeed while a FILE_SHARE_DELETE handle still keeps
+// the name in the directory. Do not reuse it or unregister prematurely.
+fn released(file: &str) -> Result<bool> {
+    match Path::new(file).try_exists() {
+        Ok(exists) => Ok(!exists),
+        Err(e) if held(&e) => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    path_check(file, false)?;
-    Ok(fs::metadata(file)?.len() == DLL.len() as u64 && fs::read(file)? == DLL)
+}
+
+// Check every vacant name before attempting to retire an older image.
+// A loaded DLL may deny DELETE even when no consumer has a live stream.
+fn vacant(files: &[String], selected: usize) -> Result<usize> {
+    for (i, file) in files.iter().enumerate() {
+        if i != selected && released(file)? {
+            return Ok(i);
+        }
+    }
+    for (i, file) in files.iter().enumerate() {
+        if i == selected {
+            continue;
+        }
+        match fs::remove_file(file) {
+            Ok(()) if released(file)? => return Ok(i),
+            Ok(()) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(i),
+            Err(e) if held(&e) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::from_hresult(HRESULT::from_win32(
+        ERROR_SHARING_VIOLATION.0,
+    )))
+}
+
+fn retire(files: &[String], live: usize, previous: usize) -> Result<()> {
+    for (i, file) in files.iter().enumerate() {
+        if i == live || i == previous {
+            continue;
+        }
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            // Revisit mapped generations at the next update or removal.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || held(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 fn update(dir: &str) -> Result<()> {
     let files = slots(dir);
     let reg = registered(dir, &files, true)?;
-    let file = &files[1 - reg.selected];
-    // Never delete or rewrite the live DLL. An interrupted previous attempt
-    // may already have written the other, ACL-verified copy before publication.
-    stage(4);
-    if matches_payload(&files[reg.selected])? {
-        stage(6);
-        return reg.server.matches("", &files[reg.selected]);
-    }
-    if !matches_payload(file)? {
-        if Path::new(file).try_exists()? {
-            fs::remove_file(file)?;
-        }
-        stage(5);
-        write_dll(file)?;
-    }
+    // Do not open the registered file for reading or deletion. Only switch
+    // the COM entry after writing and verifying a new protected file.
+    stage(7);
+    let slot = vacant(&files, reg.selected)?;
+    let file = &files[slot];
+    stage(5);
+    write_dll(file)?;
     stage(6);
     reg.server.matches("", &files[reg.selected])?;
-    reg.server.set("", file)
+    reg.server.set("", file)?;
+    reg.server.matches("", file)?;
+    stage(8);
+    retire(&files, slot, reg.selected)
 }
 fn remove(dir: &str) -> Result<()> {
     let files = slots(dir);
     let reg = registered(dir, &files, false)?;
     stage(4);
-    for slot in [1 - reg.selected, reg.selected] {
+    for slot in (0..files.len())
+        .filter(|&i| i != reg.selected)
+        .chain([reg.selected])
+    {
         let file = &files[slot];
         if Path::new(file).try_exists()? {
             fs::remove_file(file)?;
+            if !released(file)? {
+                return Err(Error::from_hresult(HRESULT::from_win32(
+                    ERROR_SHARING_VIOLATION.0,
+                )));
+            }
         }
     }
     stage(6);
@@ -531,6 +590,25 @@ fn verb(args: &[String]) -> Result<Operation> {
 }
 fn run() -> Result<()> {
     let command = verb(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    // Two simultaneous elevated helpers must never reclaim each other's
+    // newly verified but not yet published image.
+    let gate = unsafe { CreateMutexW(None, false, w!(r"Global\sTools.Camera.Setup.8073F0CF"))? };
+    let lock = unsafe { WaitForSingleObject(gate, 5000) };
+    if lock != WAIT_OBJECT_0 && lock != WAIT_ABANDONED {
+        unsafe {
+            CloseHandle(gate)?;
+        }
+        return Err(Error::from_hresult(HRESULT::from_win32(ERROR_BUSY.0)));
+    }
+    let result = run_locked(command);
+    unsafe {
+        let release = ReleaseMutex(gate);
+        CloseHandle(gate)?;
+        release?;
+    }
+    result
+}
+fn run_locked(command: Operation) -> Result<()> {
     stage(2);
     let (dir, file) = paths()?;
     match command {
@@ -559,10 +637,56 @@ mod tests {
     #[test]
     fn access_denied_reports_stage_only() {
         assert_eq!(diagnostic(0, E_ACCESSDENIED), E_ACCESSDENIED.0);
-        for step in 1..=6 {
+        for step in 1..=8 {
             assert_eq!(diagnostic(step, E_ACCESSDENIED), 0x5300 + step);
             assert_eq!(diagnostic(step, E_INVALIDARG), E_INVALIDARG.0);
         }
+    }
+
+    #[test]
+    fn no_replacement_of_busy_images() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = std::env::temp_dir().join(format!(
+            "stools-cam-files-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&tmp).unwrap();
+        let files = slots(tmp.to_str().unwrap());
+        let hold = |i: usize| {
+            fs::write(&files[i], format!("old {i}")).unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ.0)
+                .open(&files[i])
+                .unwrap()
+        };
+        let mut handles = vec![hold(0), hold(1)];
+        assert_eq!(vacant(&files, 1).unwrap(), 2);
+        assert_eq!(vacant(&files, 0).unwrap(), 2);
+        for i in 2..files.len() {
+            handles.push(hold(i));
+        }
+        assert_eq!(
+            vacant(&files, 0).unwrap_err().code(),
+            HRESULT::from_win32(ERROR_SHARING_VIOLATION.0)
+        );
+        drop(handles.remove(3));
+        assert_eq!(vacant(&files, 0).unwrap(), 3);
+        fs::write(&files[3], "new").unwrap();
+        retire(&files, 3, 0).unwrap();
+        assert_eq!(fs::read(&files[3]).unwrap(), b"new");
+        assert_eq!(fs::read(&files[1]).unwrap(), b"old 1");
+        drop(handles);
+        retire(&files, 3, 0).unwrap();
+        assert_eq!(fs::read(&files[0]).unwrap(), b"old 0");
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 2);
+        fs::remove_file(&files[0]).unwrap();
+        fs::remove_file(&files[3]).unwrap();
+        fs::remove_dir(&tmp).unwrap();
     }
 
     #[test]

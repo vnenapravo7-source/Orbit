@@ -117,6 +117,87 @@ static class MatteTests
         data[Area]=Single.NaN;
         Check(new PersonMask(data,114,b).Alpha[0]==0,"invalid foreground rejected");
     }
+    static void IndependentIntensity(GpuEnhance gpu)
+    {
+        const int w=384,h=216;
+        var mixer=new BackdropMixer();
+        int[] source=new int[w*h];
+        var mask=new PersonMask(10);
+        for(int i=0;i<mask.Matte.Length;i++)mask.Matte[i]=i%192<96?(byte)0:(byte)255;
+        for(int i=0;i<source.Length;i++)
+            source[i]=unchecked((int)0xff000000)|(i%w<w/2?((i%8<4)?0x202020:0xe0e0e0):0xcc3344);
+        using(var frame=new Bitmap(w,h,PixelFormat.Format32bppArgb))
+        {
+            Func<int,int[]> render=mix=>{
+                Put(frame,source);
+                if(gpu==null)mixer.Apply(frame,Backdrop.Blur,mask,null,84,mix);
+                else gpu.Apply(frame,null,0,Backdrop.Blur,mask,null,84,mix);
+                return PixelsOf(frame);
+            };
+            int[] full=render(100),off=render(0);
+            int bg=108*w+82;
+            Check(Math.Abs((full[bg]&255)-(source[bg]&255))>55,"texture is defocused at 100%");
+            Check((off[bg]&255)==(source[bg]&255),"zero intensity restores the original background");
+            foreach(int mix in new[]{15,50,80}){
+                int[] partial=render(mix);
+                int error=0;
+                for(int i=0;i<source.Length;i+=7)
+                for(int shift=0;shift<=16;shift+=8){
+                    int raw=(source[i]>>shift)&255,blurred=(full[i]>>shift)&255;
+                    int expected=(raw*(100-mix)+blurred*mix+50)/100;
+                    error=Math.Max(error,Math.Abs(expected-((partial[i]>>shift)&255)));
+                }
+                Check(error<=2,"mix changes only the composite "+mix+"%, error="+error);
+                Check(partial[108*w+288]==source[108*w+288],"intensity leaves the person intact");
+            }
+            Put(frame,source);
+            if(gpu==null)mixer.Apply(frame,Backdrop.Remove,mask,null,84,0);
+            else gpu.Apply(frame,null,0,Backdrop.Remove,mask,null,84,0);
+            Check(PixelsOf(frame)[bg]==0,"removal ignores partial blur");
+            var ready=new int[w*h];
+            for(int i=0;i<ready.Length;i++)ready[i]=unchecked((int)0xff2972b5);
+            Put(frame,source);
+            if(gpu==null)mixer.Apply(frame,Backdrop.Picture,mask,"prepared.png",84,0,ready);
+            else gpu.Apply(frame,null,new FrameTone(),Backdrop.Picture,mask,"prepared.png",84,0,ready);
+            var replaced=PixelsOf(frame);
+            Check(replaced[bg]==ready[bg] && replaced[108*w+288]==source[108*w+288],
+                "use the prepared picture without reopening it or mixing raw pixels");
+        }
+    }
+    static void PictureLoading()
+    {
+        int started=0,errors=0;
+        using(var resume=new ManualResetEvent(false))
+        {
+            var photos=new BackdropPhoto((path,w,h)=>{
+                Interlocked.Increment(ref started);
+                if(path=="old" && !resume.WaitOne(3000))throw new TimeoutException();
+                if(path=="bad")throw new InvalidDataException("corrupt");
+                return new[]{path=="new"?2:1,w,h};
+            });
+            Action<string> note=m=>{if(m.EndsWith("corrupt"))errors++;else throw new Exception(m);};
+            Check(photos.Read("old",640,360,note)==null,"read off video thread");
+            Check(SpinWait.SpinUntil(()=>Volatile.Read(ref started)==1,1500),"decoder started");
+            for(int i=0;i<50;i++)
+                Check(photos.Read("old"+i,640,360,note)==null,"loading stays private");
+            Check(started==1,"one outstanding read regardless of input frequency");
+            resume.Set();
+            int[] current=null;
+            Check(SpinWait.SpinUntil(()=>(current=photos.Read("new",640,360,note))!=null,3000)
+                && current[0]==2 && started==2,"superseded picture cannot surface");
+            Check(current==photos.Read("new",640,360,note),"share one decoded image");
+            Check(SpinWait.SpinUntil(()=>(current=photos.Read("new",360,640,note))!=null,3000)
+                && current[1]==360 && current[2]==640,"orientation change");
+            Check(SpinWait.SpinUntil(()=>photos.Read("bad",360,640,note)==null && errors>0,3000),
+                "corrupt background is reported, not displayed");
+            for(int i=0;i<15;i++)photos.Read("bad",360,640,note);
+            Check(errors==1 && started==4,"no retry or error flood");
+            photos.Clear();
+            Check(SpinWait.SpinUntil(()=>photos.Read("new",640,360,note)!=null,3000)
+                && started==5,"load again after leaving photo mode");
+        }
+    }
+
     static void Occlusion(GpuEnhance gpu)
     {
         const int width=768,height=432;
@@ -451,12 +532,12 @@ static class MatteTests
     [MTAThread]
     public static void Main(string[] args)
     {
-        Input();Contour();Motion();Occlusion(null);Fallback();Sampling();
+        Input();Contour();Motion();Occlusion(null);IndependentIntensity(null);PictureLoading();Fallback();Sampling();
         BlurSampling(799,601,48,4,true);
         BlurSampling(1280,720,5,4,false);
         BlurSampling(2560,1440,48,8,true);
         BlurSampling(2577,1451,80,16,false);
-        if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance())Occlusion(gpu);
+        if(args.Length==1 && args[0]=="--gpu")using(var gpu=new GpuEnhance()){Occlusion(gpu);IndependentIntensity(gpu);}
         else if(args.Length==1)Actual(args[0],"");
         else if(args.Length==2 && args[0]=="--pairs")Pairs(args[1]);
         else if(args.Length==2)Actual(args[1],args[0]);

@@ -146,9 +146,15 @@ static class VirtualCameraTests
         const string file=@"C:\Program Files\sTools Camera\sTools.CameraSource.dll";
         Check(VirtualSetup.IsSource(file,file) && VirtualSetup.IsSource(
             @"C:\Program Files\sTools Camera\sTools.CameraSource.B.dll",file),"update accepts both trusted slots");
-        foreach(string other in new[]{null,"",file+".other",file+@"\..\evil.dll",@"C:\Users\user\sTools.CameraSource.B.dll"})
+        for(char name='B';name<='H';name++)
+            Check(VirtualSetup.IsSource(file.Replace(".dll","."+name+".dll"),file),"protected DLL slot "+name);
+        foreach(string other in new[]{null,"",file+".other",file+@"\..\evil.dll",@"C:\Users\user\sTools.CameraSource.B.dll",
+            file.Replace(".dll",".I.dll"),file.Replace(".dll",".A.dll"),file.Replace(".dll",".BB.dll"),
+            file.Replace(".dll",".c.dll"),file.Replace(".dll",".C.dll:stream")})
             Check(!VirtualSetup.IsSource(other,file),"reject unrelated registration");
-        for(int i=1;i<=6;i++)Check(VirtualSetup.Explain(0x5300+i).Contains("530"+i),"setup error stage");
+        for(int i=1;i<=8;i++)Check(VirtualSetup.Explain(0x5300+i).Contains("530"+i),"setup error stage");
+        Check(!VirtualSetup.Explain(0x5304).Contains("программы видеосвязи") &&
+            VirtualSetup.Explain(unchecked((int)0x80070020)).Contains("служба Windows"),"no invented client on access denial");
         foreach(VirtualSetup.Availability state in Enum.GetValues(typeof(VirtualSetup.Availability)))
         {
             int calls=0;

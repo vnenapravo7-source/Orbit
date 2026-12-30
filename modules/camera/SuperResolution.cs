@@ -63,12 +63,21 @@ sealed partial class SuperResolution:IDisposable
     {
         if(current!=options)
         {
+            const Effect portraitEffects=Effect.Framing|Effect.VideoMatte|Effect.Hair|Effect.Depth;
             if(current==null || current.Revision!=options.Revision ||
                 options.Hardware!=current.Hardware || options.TargetHeight!=current.TargetHeight ||
-                options.Features!=current.Features || options.PrioritizeQuality!=current.PrioritizeQuality)
+                ((options.Features^current.Features)&~portraitEffects)!=0 ||
+                options.PrioritizeQuality!=current.PrioritizeQuality)
                 Reset();
             else
+            {
+                // Never fuse pixels from the previous backdrop into this one.
+                // The portrait worker has its own epoch for feature changes.
+                if(current.Background!=options.Background || current.Image!=options.Image ||
+                    current.Features!=options.Features || current.BlurMix!=options.BlurMix)
+                    motion.Dispose();
                 foreach(var id in active.Keys.Where(id=>!Has(options.Features,id)).ToArray())Drop(id);
+            }
             current=options;
         }
         sample=new FrameQuality();
@@ -92,7 +101,9 @@ sealed partial class SuperResolution:IDisposable
         bool videoMatte=Has(mask,Effect.VideoMatte) && options.Background!=Backdrop.Off;
         if(!face && !hair && !depth && !videoMatte)
         {
-            if(portrait!=null){portrait.Dispose();portrait=null;}
+            // Mode zero invalidates results immediately. The owning MTA closes
+            // its sessions without making the video thread wait for inference.
+            if(portrait!=null)portrait.Update(false,false,false,options.Hardware,0);
             return fallback;
         }
         if(portrait==null)portrait=new PortraitEngine(options.ModelFolder,message);
@@ -172,7 +183,7 @@ sealed partial class SuperResolution:IDisposable
         catch(OperationCanceledException){TimedOut(id,warm);}
         catch(Exception ex){Fail(id,ex);}
     }
-    internal void Process(ref Bitmap frame,CameraOptions options)
+    internal void Process(ref Bitmap frame,CameraOptions options,bool cutout=false)
     {
         if(options.Hidden || options.CompareOriginal || Abort()){Reset();return;}
         if(current!=options || sample==null)BeginFrame(options);
@@ -219,7 +230,7 @@ sealed partial class SuperResolution:IDisposable
                 }
                 else sample.Paused|=Effect.MultiFrame;
             }
-            if(options.Background==Backdrop.Remove && (features!=0 || options.TargetHeight!=0))
+            if((cutout || options.Background==Backdrop.Remove) && (features!=0 || options.TargetHeight!=0))
                 FrameOps.ClearHidden(frame);
             sample.Width=frame.Width;sample.Height=frame.Height;
             sample.Ms=stopwatch.Elapsed.TotalMilliseconds;

@@ -6,6 +6,7 @@ using System.Threading;
 sealed partial class CameraOptions
 {
     public int Turns,Zoom,Blur,Revision;
+    public int BlurMix=100;
     public bool Flip,Hidden,Cover,Hardware,VisionGpu,Hands,Preview;
     public Backdrop Background;
     public string Image;
@@ -17,6 +18,33 @@ sealed partial class CameraOptions
     // Accessed only by the processing worker for the current frame.
     public int QualityTier;
     public double FrameBudgetMs;
+
+    // Revision is a video boundary, not a settings counter. A warm, filtered
+    // stream can continue while another matte model starts on the same input.
+    // Raw frames must never cross into a protected session.
+    internal bool RequiresCut(CameraOptions before)
+    {
+        return before==null || Hidden!=before.Hidden ||
+            (Background!=Backdrop.Off && before.Background==Backdrop.Off) ||
+            (before.Background==Backdrop.Blur && before.BlurMix==0 &&
+                (Background==Backdrop.Remove || Background==Backdrop.Picture));
+    }
+    internal bool GeometryChanged(CameraOptions before)
+    {
+        return before==null || Turns!=before.Turns || Zoom!=before.Zoom || Flip!=before.Flip;
+    }
+    // A continuous slider can produce more UI events than there are frames.
+    // Finish the in-flight frame only when all recipients and privacy settings
+    // are still the same. Never publish an obsolete unfiltered frame.
+    internal bool CanFinish(CameraOptions next)
+    {
+        return next==this || next!=null && next.Revision==Revision && !Hidden && !next.Hidden &&
+            next.Display==Display && next.Output==Output && next.Studio==Studio &&
+            next.Preview==Preview && next.CompareOriginal==CompareOriginal &&
+            next.CompareSplit==CompareSplit && next.Background==Background && next.Image==Image &&
+            next.TargetHeight==TargetHeight && !next.GeometryChanged(this) &&
+            !(Background==Backdrop.Blur && BlurMix==0 && next.BlurMix>0);
+    }
 }
 
 // COM graph lives on its creating STA. Worker owns filter state and consumes
@@ -31,6 +59,7 @@ sealed partial class CameraPipeline : IDisposable
     readonly Thread worker;
     internal readonly VideoInput Input;
     volatile CameraOptions options;
+    internal CameraOptions Current {get{return options;}}
     volatile bool stopping;
     int captureFrames;
     readonly FrameBudget budget;
@@ -100,6 +129,7 @@ sealed partial class CameraPipeline : IDisposable
         GpuEnhance gpu=null;
         CpuEnhance cpu=null;
         BackdropMixer mixer=null;
+        var photo=new BackdropPhoto();
         BackgroundMotion tracking=null;
         CameraOptions previous=null;
         var light=new AutoExposure();
@@ -118,6 +148,7 @@ sealed partial class CameraPipeline : IDisposable
                 if (current==null) continue;
                 if (previous!=current)
                 {
+                    if(current.Hidden || current.Background!=Backdrop.Picture)photo.Clear();
                     if(current.Hidden || current.CompareOriginal)resolution.Reset();
                     gestures.Configure(current.Gestures,current.Hidden,current.Cover,clock.ElapsedMilliseconds,current.Delays);
                     // The hand model keeps running across privacy toggles. Its
@@ -154,7 +185,7 @@ sealed partial class CameraPipeline : IDisposable
                     }
                     if (previous==null || current.Revision!=previous.Revision ||
                         current.Hidden!=previous.Hidden || current.VisionGpu!=previous.VisionGpu ||
-                        current.Background!=previous.Background)
+                        (current.Background==Backdrop.Off)!=(previous.Background==Backdrop.Off))
                     {
                         if (vision!=null) { vision.Dispose(); vision=null; }
                         bool background=!current.Hidden && current.Background!=Backdrop.Off;
@@ -200,6 +231,15 @@ sealed partial class CameraPipeline : IDisposable
                     if(current.Hidden)continue;
                     if (vision!=null) vision.Submit(frame,now,current.PrioritizeQuality);
                     if(!current.Preview && !output)continue;
+                    var backdrop=current.Background;
+                    int[] picture=null;
+                    if(backdrop==Backdrop.Picture)
+                    {
+                        picture=photo.Read(current.Image,frame.Width,frame.Height,message);
+                        // Keep the subject live on black until the new picture
+                        // is available. Never show the room or an old photo.
+                        if(picture==null)backdrop=Backdrop.Remove;
+                    }
                     current.QualityTier=level=current.PrioritizeQuality?0:budget.Tier;
                     current.FrameBudgetMs=budget.Remaining(1000.0*(clock.ElapsedTicks-started)/Stopwatch.Frequency);
                     PersonMask basic=vision==null?null:vision.Mask(now);
@@ -216,7 +256,7 @@ sealed partial class CameraPipeline : IDisposable
                     {
                         before=(Bitmap)frame.Clone();
                         if(current.Background!=Backdrop.Off)
-                            mixer.Apply(before,current.Background,mask,current.Image,current.Blur);
+                            mixer.Apply(before,backdrop,mask,current.Image,current.Blur,current.BlurMix,picture);
                     }
                     var adjust=current.Correction;
                     FrameTone tone=adjust==null?new FrameTone():light.Analyze(frame,now,adjust,level);
@@ -237,7 +277,7 @@ sealed partial class CameraPipeline : IDisposable
                         {
                             if(gpu==null)gpu=new GpuEnhance();
                             gpu.Apply(frame,cpuFirst?null:adjust,tone,
-                                gpuBackground?current.Background:Backdrop.Off,mask,current.Image,current.Blur);
+                                gpuBackground?backdrop:Backdrop.Off,mask,current.Image,current.Blur,current.BlurMix,picture);
                         }
                         catch(Exception ex)
                         {
@@ -265,12 +305,12 @@ sealed partial class CameraPipeline : IDisposable
                     adapterName=cpuActive || gpu==null || adjust==null?"":gpu.AdapterName;
                     if(adjust!=null)resolution.RecordBase(baseBefore,frame,cpuActive);
                     if(mixer!=null && (!gpuBackground || gpuFailed))
-                        mixer.Apply(frame,current.Background,mask,current.Image,current.Blur);
-                    if (!stopping && current==options)
+                        mixer.Apply(frame,backdrop,mask,current.Image,current.Blur,current.BlurMix,picture);
+                    if (!stopping && current.CanFinish(options))
                     {
                         current.FrameBudgetMs=budget.Remaining(1000.0*(clock.ElapsedTicks-started)/Stopwatch.Frequency);
-                        if(!current.CompareOriginal)resolution.Process(ref frame,current);
-                        if(stopping || current!=options)continue;
+                        if(!current.CompareOriginal)resolution.Process(ref frame,current,backdrop==Backdrop.Remove);
+                        if(stopping || !current.CanFinish(options))continue;
                         if(current.Output!=null)current.Output.Offer(frame,current.Revision);
                         if(current.Studio!=null && !current.CompareOriginal)current.Studio.Offer(frame,current.Revision);
                         long cost=clock.ElapsedTicks-started;

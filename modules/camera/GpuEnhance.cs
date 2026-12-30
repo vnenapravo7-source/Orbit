@@ -183,7 +183,8 @@ void Enhance(uint3 id : SV_DispatchThreadID)
                 float4 value = defocus.SampleLevel(edgeClamp,uv*dim/extent,0);
                 bg = value.a>.000001 ? saturate(tone(value.rgb/max(.000001,value.a))) : rgb;
             }
-            rgb = lerp(bg,rgb,a);
+            float blend = stages.y>2.5 ? 1.0 : flags.y;
+            rgb = lerp(rgb,bg,(1.0-a)*blend);
         }
     }
     result[id.xy] = float4(rgb,alpha);
@@ -420,7 +421,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         width = w;
         height = h;
     }
-    void Scene(PersonMask matte,string file)
+    void Scene(PersonMask matte,string file,int[] prepared)
     {
         if(kind==Backdrop.Off)return;
         if(matte==null || matte.Matte.Length!=matteSize*matteSize)
@@ -434,12 +435,11 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         }
         if(kind==Backdrop.Picture && (photoPath==null || photoPath!=file))
         {
-            using(var picture=BackdropMixer.Load(file,width,height))
-            {
-                var pixels=Pixels.Lock(picture,ImageLockMode.ReadOnly);
-                try{upload(context,photo,0,IntPtr.Zero,pixels.Scan0,pixels.Stride,0);}
-                finally{picture.UnlockBits(pixels);}
-            }
+            var pixels=prepared??BackdropMixer.Decode(file,width,height);
+            if(pixels.Length!=width*height)throw new ArgumentException("prepared");
+            var data=GCHandle.Alloc(pixels,GCHandleType.Pinned);
+            try{upload(context,photo,0,IntPtr.Zero,data.AddrOfPinnedObject(),width*4,0);}
+            finally{data.Free();}
             photoPath=file;
         }
     }
@@ -474,17 +474,17 @@ void Enhance(uint3 id : SV_DispatchThreadID)
         }
         read=0;valid=false;
     }
-    internal void Apply(Bitmap image,Adjustment settings,int compensation,Backdrop mode,PersonMask matte,string file,int blur)
+    internal void Apply(Bitmap image,Adjustment settings,int compensation,Backdrop mode,PersonMask matte,string file,int blur,int mix=100)
     {
-        Apply(image,settings,new FrameTone{Compensation=compensation},mode,matte,file,blur);
+        Apply(image,settings,new FrameTone{Compensation=compensation},mode,matte,file,blur,mix);
     }
-    internal void Apply(Bitmap image,Adjustment settings,FrameTone tone,Backdrop mode,PersonMask matte,string file,int blur)
+    internal void Apply(Bitmap image,Adjustment settings,FrameTone tone,Backdrop mode,PersonMask matte,string file,int blur,int mix=100,int[] prepared=null)
     {
         int compensation=tone.Compensation;
         if (context == IntPtr.Zero)
             throw new ObjectDisposedException("GPU");
         Allocate(image.Width,image.Height,mode,mode==Backdrop.Off || matte==null?0:matte.Side);
-        Scene(matte,file);
+        Scene(matte,file,prepared);
         bool temporal=settings!=null && settings.Temporal>0;
         if(!temporal && valid)FreeHistory();
         float[] parameters=new float[24];
@@ -502,6 +502,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             parameters[20]=settings.ProtectSkin?1:0;
         }
         parameters[9]=(int)mode;
+        parameters[21]=Math.Max(0,Math.Min(100,mix))*.01f;
         parameters[10]=BackdropMixer.Sigma(blur,height);
         var values=GCHandle.Alloc(parameters,GCHandleType.Pinned);
         try { upload(context,constants,0,IntPtr.Zero,values.AddrOfPinnedObject(),0,0); }

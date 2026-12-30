@@ -56,6 +56,7 @@ sealed class PortraitEngine : IDisposable
     long next,faceTime,depthTime;
     PortraitImage pending,spare;
     PersonMask mask;
+    readonly MatteCadence cadence=new MatteCadence();
     byte[] distance;
     RectangleF face,outputFace;
     PointF[] landmarks=NoPoints,outputLandmarks=NoPoints;
@@ -140,7 +141,7 @@ sealed class PortraitEngine : IDisposable
     {
         epoch++;
         maskSource=unavailable=cpuModels=0;usedDepth=false;
-        mask=null;distance=null;face=outputFace=RectangleF.Empty;
+        mask=null;cadence.Reset();distance=null;face=outputFace=RectangleF.Empty;
         landmarks=outputLandmarks=NoPoints;
         pending=spare=null;next=0;
         focus.Reset();
@@ -219,10 +220,36 @@ sealed class PortraitEngine : IDisposable
         get { lock(gate)return clock.ElapsedMilliseconds-faceTime<=MaxAge?(PointF[])landmarks.Clone():NoPoints; }
     }
     public PointF[] OutputLandmarks { get { lock(gate)return (PointF[])outputLandmarks.Clone(); } }
+    // When inference is slower than half the mask lifetime, switching to
+    // every late result can alternate two silhouettes several times a second.
+    // After an expiry prefer the compact model until two distinct results
+    // have enough lifetime left to bridge the observed capture interval.
+    internal sealed class MatteCadence
+    {
+        long last;
+        int recovering;
+        internal void Reset(){last=0;recovering=0;}
+        internal PersonMask Select(PersonMask precise,PersonMask fallback,long now)
+        {
+            if(precise==null)return fallback;
+            long age=now-precise.Time;
+            if(age<0 || age>MaxAge)
+            {
+                last=precise.Time;recovering=2;
+                return fallback;
+            }
+            if(recovering>0 && precise.Time>last)
+            {
+                long interval=precise.Time-last;
+                last=precise.Time;
+                recovering=age+interval<=MaxAge?recovering-1:2;
+            }
+            return recovering>0 && fallback!=null?fallback:precise;
+        }
+    }
     public PersonMask Refine(PersonMask fallback)
     {
-        lock(gate)
-            return mask!=null && clock.ElapsedMilliseconds-mask.Time<=MaxAge?mask:fallback;
+        lock(gate)return cadence.Select(mask,fallback,clock.ElapsedMilliseconds);
     }
     // The inspector must distinguish a working RVM mask from a fallback
     // MODNet mask, and a pending depth map from a rendered depth effect.

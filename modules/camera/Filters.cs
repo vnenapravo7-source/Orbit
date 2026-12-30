@@ -219,6 +219,53 @@ sealed class CpuEnhance
 }
 
 enum Backdrop { Off, Remove, Blur, Picture }
+
+// Only the camera thread owns this slot. Decode at most one photo at a time
+// and never wait for disk or bicubic scaling on a live frame. Superseded
+// requests cannot replace a newer scene, even after an A -> B -> A switch.
+sealed class BackdropPhoto
+{
+    readonly Func<string,int,int,int[]> decode;
+    sealed class Result
+    {
+        internal int[] Pixels;
+        internal string Error;
+    }
+    Task<Result> reading;
+    int[] pixels;
+    int width,height;
+    string path;
+
+    internal BackdropPhoto():this(BackdropMixer.Decode) {}
+    internal BackdropPhoto(Func<string,int,int,int[]> load){decode=load;}
+    internal void Clear()
+    {
+        path=null;pixels=null;
+        if(reading!=null && reading.IsCompleted)reading=null;
+    }
+    internal int[] Read(string file,int w,int h,Action<string> message)
+    {
+        if(path!=file || width!=w || height!=h)
+        {
+            Clear();
+            if(reading!=null)return null;
+            path=file;width=w;height=h;
+            reading=Task.Run(()=>{
+                try{return new Result{Pixels=decode(file,w,h)};}
+                catch(Exception e){return new Result{Error=e.GetBaseException().Message};}
+            });
+        }
+        if(reading!=null && reading.IsCompleted)
+        {
+            var result=reading.GetAwaiter().GetResult();
+            reading=null;
+            pixels=result.Pixels;
+            if(result.Error!=null)message("Не удалось прочитать фон. Пока он скрыт. "+result.Error);
+        }
+        return pixels;
+    }
+}
+
 sealed class BackdropMixer
 {
     int[] scene,small;
@@ -297,17 +344,16 @@ sealed class BackdropMixer
         });
         mask=next;
     }
-    void Picture(string path)
+    internal static int[] Decode(string path,int width,int height)
     {
-        if (cached==path && scene!=null) return;
         using (var photo=Load(path,width,height))
         {
             var bits=Pixels.Lock(photo,ImageLockMode.ReadOnly);
             try
             {
-                scene=new int[width*height];
+                var scene=new int[width*height];
                 Pixels.Copy(bits,scene);
-                cached=path;
+                return scene;
             }
             finally { photo.UnlockBits(bits); }
         }
@@ -467,15 +513,23 @@ sealed class BackdropMixer
         int g=(((a&0xff00)*(256-t)+(b&0xff00)*t+0x8000)>>8)&0xff00;
         return rb|g;
     }
-    public unsafe void Apply(Bitmap frame,Backdrop mode,PersonMask person,string picture,int amount)
+    public unsafe void Apply(Bitmap frame,Backdrop mode,PersonMask person,string picture,int amount,int mix=100,int[] prepared=null)
     {
         if (mode==Backdrop.Off) return;
+        mix=Math.Max(0,Math.Min(100,mix));
+        if(mode==Backdrop.Blur && mix==0)return;
         if (person==null) throw new ArgumentNullException("person");
         if (frame.Width>8192 || frame.Height>8192 || (long)frame.Width*frame.Height>9000000)
             throw new ArgumentException();
         Size(frame.Width,frame.Height,person.Side);
         Upsample(person);
-        if (mode==Backdrop.Picture) Picture(picture);
+        if (mode==Backdrop.Picture)
+        {
+            if(prepared!=null && prepared.Length!=width*height)throw new ArgumentException("prepared");
+            if(prepared!=null)scene=prepared;
+            else if(cached!=picture || scene==null)scene=Decode(picture,width,height);
+            cached=picture;
+        }
         else { scene=null;cached=null; }
         var bits=Pixels.Lock(frame,ImageLockMode.ReadWrite);
         try
@@ -504,6 +558,9 @@ sealed class BackdropMixer
                     }
                     int bg=mode==Backdrop.Picture?scene[y*width+x]:Interpolate(blurred[top+x],blurred[bottom+x],v);
                     if(mode==Backdrop.Blur && bg<0)continue;
+                    // Mix only at the final composite. Scaling the input matte
+                    // would also smear the person into the blur kernel.
+                    if(mode==Backdrop.Blur && mix<100)a=255-((255-a)*mix+50)/100;
                     line[x]=unchecked((int)0xff000000)|Blend(bg,line[x],a);
                 }
             });

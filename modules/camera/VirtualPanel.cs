@@ -189,7 +189,7 @@ partial class Tool
         else if(missing)
             componentInfo.Text="Для передачи нужен источник sTools. Установка в Program Files потребует прав администратора. Автозапуска нет.";
         else if(outdated)
-            componentInfo.Text="Закройте приложения для звонков и обновите источник. Windows запросит подтверждение. Настройки сохранятся.";
+            componentInfo.Text="Обновите источник. Windows запросит подтверждение. Настройки камеры сохранятся.";
         else if(component==VirtualSetup.Availability.Unsupported)
             componentInfo.Text="Нужна Windows 11 x64 с поддержкой виртуальных камер. Снимки и предпросмотр доступны отдельно.";
         else if(component==VirtualSetup.Availability.Conflict)

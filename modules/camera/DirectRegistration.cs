@@ -133,7 +133,7 @@ sealed class DirectRegistration : IDisposable
                 if(server!=null)
                 {
                     bool path=VirtualSetup.IsSource(server.GetValue("",null,RegistryValueOptions.DoNotExpandEnvironmentNames)
-                        as string,VirtualSetup.Destination());
+                        as string,VirtualSetup.Destination()) && server.GetValueKind("")==RegistryValueKind.String;
                     bool pending=expected!=null && (server.ValueCount==0 || (server.ValueCount==1 && path));
                     if(server.SubKeyCount!=0 || (!pending && (!path || server.ValueCount!=2 ||
                         !Text(server,"ThreadingModel","Both"))))throw Conflict();

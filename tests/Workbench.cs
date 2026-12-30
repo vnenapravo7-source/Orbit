@@ -32,8 +32,38 @@ static class WorkbenchTests
 
 partial class Tool
 {
+    static void CheckLiveBackground()
+    {
+        Action<bool,string> check=WorkbenchTests.Check;
+        var blur=new CameraOptions{Background=Backdrop.Blur,Blur=48,BlurMix=75};
+        var raw=new CameraOptions();
+        var zero=new CameraOptions{Background=Backdrop.Blur,BlurMix=0};
+        var picture=new CameraOptions{Background=Backdrop.Picture,Image="local.png"};
+        var remove=new CameraOptions{Background=Backdrop.Remove};
+        var hidden=new CameraOptions{Background=Backdrop.Blur,Hidden=true};
+        check(blur.RequiresCut(null) && blur.RequiresCut(raw) && hidden.RequiresCut(blur) &&
+            blur.RequiresCut(hidden),"flush on first frame, privacy or missing file");
+        check(!blur.RequiresCut(picture) && !picture.RequiresCut(remove) &&
+            !remove.RequiresCut(blur),"retain filtered video on backdrop changes");
+        check(remove.RequiresCut(zero) && picture.RequiresCut(zero),"zero intensity is not a cutout");
+        foreach(var feature in new[]{Effect.Hair,Effect.VideoMatte,Effect.Depth,Effect.Framing})
+        {
+            var next=new CameraOptions{Background=Backdrop.Blur,Features=feature,Blur=50,BlurMix=30};
+            check(!next.RequiresCut(blur) && !blur.RequiresCut(next),"hot switch "+feature);
+            check(blur.CanFinish(next),"slider input does not starve the pipeline");
+            next.Revision++;
+            check(!blur.CanFinish(next),"reject stale version");
+        }
+        check(!raw.CanFinish(blur) && !blur.CanFinish(picture) && !zero.CanFinish(blur) &&
+            !blur.CanFinish(hidden),"discard outdated unfiltered or wrong backdrop");
+        check(!blur.CanFinish(new CameraOptions{Background=Backdrop.Blur,Zoom=125}) &&
+            !blur.CanFinish(new CameraOptions{Background=Backdrop.Blur,CompareSplit=true}) &&
+            !blur.CanFinish(new CameraOptions{Background=Backdrop.Blur,Preview=true}),
+            "never deliver an earlier geometry, comparison or preview request");
+    }
     static void CheckQuick(string root)
     {
+        CheckLiveBackground();
         Action<bool,string> check=WorkbenchTests.Check;
         using(var ui=new Tool(root))
         {
@@ -120,6 +150,8 @@ partial class Tool
             ui.SetEffect(Effect.Lens,true);
             ui.frameSpeed.Value=88;
             ui.temporal.Value=28;
+            check(ui.BlurIntensity==100,"old profiles keep full background defocus");
+            ui.blur.Value=81;ui.adjustBlurMix.Checked=true;ui.blurMix.Value=37;
             ui.EditView();ui.viewName.Text="Тест 1";ui.SaveView(false);
             check(ui.views.Count==1 && File.Exists(ui.ProfileFile),"save named view");
             ui.qualityMode.SelectedIndex=0;
@@ -127,6 +159,8 @@ partial class Tool
             ui.detail.Value=8;
             ui.frameSpeed.Value=14;ui.waitHorns.Value=32;
             ui.temporal.Value=8;
+            ui.adjustBlurMix.Checked=false;ui.blur.Value=25;ui.blurMix.Value=95;
+            check(ui.BlurIntensity==100,"disable mixing without changing radius");
             ui.SetEffect(Effect.Lens,false);
             // Click the very same menu item that was just saved. Switching
             // through the placeholder first would mask a failed reapply.
@@ -145,6 +179,7 @@ partial class Tool
             check(ui.detail.Value==77 && ui.Selected(Effect.Lens),"restore sliders and model choices");
             check(ui.frameSpeed.Value==88 && ui.waitHorns.Value==32,"restore framing speed independently of gesture delays");
             check(ui.temporal.Value==28,"restore temporal strength");
+            check(ui.BlurIntensity==37 && ui.blur.Value==81,"preset restores radius and intensity independently");
             check(ui.items.Count==CameraTable.Features.Length-4,"all effects and four base controls in same inspector");
             check(ui.items.Select(x=>x.Item.Flag).Distinct().Count()==ui.items.Count,"unique switches");
             check(ui.qualityMode.SelectedIndex==0,"priority independent");

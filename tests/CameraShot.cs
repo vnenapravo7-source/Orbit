@@ -236,6 +236,13 @@ partial class Tool
                 foreground=true;
                 form.Show();
                 await Pump(old,2400,()=>form.preview.Frame!=null,"visible preview");
+                var previous=form.preview.Frame;
+                var sourceVersion=form.revision;
+                form.SetEffect(Effect.Natural,true);
+                form.SetEffect(Effect.Natural,false);
+                form.improve.Checked=false;
+                Check(form.revision==sourceVersion && form.preview.Frame==previous &&
+                    form.shot.Enabled,"updating effects preserves the live preview and output");
                 form.Snapshot(true);
                 Check(form.sending,"manual request started");
                 form.Black();

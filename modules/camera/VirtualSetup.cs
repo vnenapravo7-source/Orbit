@@ -42,10 +42,14 @@ static class VirtualSetup
     }
     internal static bool IsSource(string registered,string primary)
     {
-        return !String.IsNullOrEmpty(registered) && !String.IsNullOrEmpty(primary) &&
-            (String.Equals(registered,primary,StringComparison.Ordinal) ||
-             String.Equals(registered,Path.Combine(Path.GetDirectoryName(primary),"sTools.CameraSource.B.dll"),
-                           StringComparison.Ordinal));
+        if(String.IsNullOrEmpty(registered) || String.IsNullOrEmpty(primary))return false;
+        if(String.Equals(registered,primary,StringComparison.Ordinal))return true;
+        string dir=Path.GetDirectoryName(primary);
+        if(String.IsNullOrEmpty(dir))return false;
+        for(char name='B';name<='H';name++)
+            if(String.Equals(registered,Path.Combine(dir,"sTools.CameraSource."+name+".dll"),StringComparison.Ordinal))
+                return true;
+        return false;
     }
     static bool Supported()
     {
@@ -122,12 +126,15 @@ static class VirtualSetup
             case 0x5301:return "Не удалось подтвердить регистрацию sTools Camera в Windows. Код 5301.";
             case 0x5302:return "Windows отклонила проверку владельца или прав папки sTools Camera в Program Files. Код 5302.";
             case 0x5303:return "Содержимое или права файлов sTools Camera изменились. Посторонние файлы оставлены на месте. Код 5303.";
-            case 0x5304:return "Windows использует предыдущий источник. Закройте программы видеосвязи и повторите. Код 5304.";
+            case 0x5304:return "Windows отказала в удалении файла sTools Camera. После перезагрузки Windows повторите удаление. Код 5304.";
             case 0x5305:return "Windows запретила запись или проверку нового источника в Program Files. Код 5305.";
             case 0x5306:return "Не удалось изменить регистрацию источника в Windows. Код 5306.";
+            case 0x5307:return "Windows отказала в подготовке нового файла sTools Camera. Код 5307.";
+            case 0x5308:return "Источник обновлён. Не удалось завершить очистку старых файлов. Код 5308.";
         }
         int error=code&65535;
-        if(error==32 || error==33)return "Закройте приложения, которые используют виртуальную камеру, и повторите.";
+        if(error==32 || error==33 || error==1224)return "Файлы источника заняты. Их может удерживать служба Windows. Перезагрузите Windows и повторите операцию.";
+        if(error==170)return "Установщик камеры уже работает. Дождитесь завершения операции.";
         if(error==183 || error==80)return "Папка или регистрация sTools Camera уже существует. Проверьте прежнюю установку в Program Files.";
         if(error==1307 || error==1308)return "Windows отклонила назначение владельца sTools Camera. Нужна учётная запись администратора. Код "+error+".";
         if(error==1314)return "Для изменения прав sTools Camera требуются полномочия администратора Windows. Код 1314.";

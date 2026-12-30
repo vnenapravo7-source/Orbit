@@ -458,6 +458,62 @@ static class BackgroundMotionTests
         }
     }
 
+    // The camera renders at 30/60 Hz and the matte arrives at 7-15 Hz.
+    // Re-projecting one result onto the same scene is not another inference.
+    static void ObservationCadence()
+    {
+        const int n=384;
+        using(var frame=Image(768,432,(x,y)=>0x808080))
+        {
+            var once=new BackgroundMotion();
+            var repeated=new BackgroundMotion();
+            int worst=0,oscillation=0;
+            for(int i=0;i<12;i++)
+            {
+                int alpha=(i&1)==0?80:168;
+                var source=Mask(frame,n,(x,y)=>x>144 && x<250?255:x==144?alpha:0);
+                int p=120*n+144;
+                int expected=once.Follow(frame,source).Matte[p];
+                int first=repeated.Follow(frame,source).Matte[p],actual=first;
+                for(int k=0;k<2+i%5;k++)actual=repeated.Follow(frame,source).Matte[p];
+                worst=Math.Max(worst,Math.Abs(actual-expected));
+                oscillation=Math.Max(oscillation,Math.Abs(first-actual));
+            }
+            Console.WriteLine("Repeated observation: worst shift {0}, within-result drift {1}",worst,oscillation);
+            Check(worst<=1 && oscillation<=1,"render rate cannot amplify a stationary contour");
+        }
+    }
+
+    static void DelayedMatting()
+    {
+        var cadence=new PortraitEngine.MatteCadence();
+        var compact=new PersonMask(95000);
+        var precise=new PersonMask(0);
+        Check(cadence.Select(null,null,0)==null,"no unmasked output at startup");
+        Check(cadence.Select(precise,compact,280)==precise,"initial refinement");
+        Check(cadence.Select(precise,compact,481)==compact,"immediate fallback on expiry");
+        for(int i=1;i<=6;i++)
+        {
+            precise=new PersonMask(i*280);
+            for(int step=0;step<280;step+=17+i)
+                Check(cadence.Select(precise,compact,precise.Time+280+step)==compact,
+                      "sporadic slow result cannot flash the precise mask");
+        }
+        Check(cadence.Select(precise,null,precise.Time+559)==null,"expired result remains unusable");
+        precise=new PersonMask(1960);
+        Check(cadence.Select(precise,compact,2240)==compact,"slow result stays on compact");
+        precise=new PersonMask(2210);
+        Check(cadence.Select(precise,compact,2270)==compact,"one fast sample is not recovery");
+        Check(cadence.Select(precise,compact,2285)==compact,"repainting cannot count as recovery");
+        Check(cadence.Select(precise,null,2286)==precise,"fresh precision available without compact fallback");
+        precise=new PersonMask(2300);
+        Check(cadence.Select(precise,compact,2350)==precise,"sustained recovery restores precision");
+        Check(cadence.Select(precise,compact,2800)==compact,"second outage");
+        cadence.Reset();
+        var restarted=new PersonMask(0);
+        Check(cadence.Select(restarted,compact,50)==restarted,"new camera epoch clears recovery");
+    }
+
     static void Benchmark()
     {
         using(var original=Scene(1280,720,0))
@@ -479,6 +535,7 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
+        ObservationCadence();DelayedMatting();
         FalseForeground(384);FalseForeground(512);StillContours();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);
         WallLighting();Movement(384);Movement(512);Fallback();Anchors();Compositing(null);WeakSupport(null);TextureMotion();ExposedEdge();StationaryHem();

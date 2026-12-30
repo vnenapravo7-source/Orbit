@@ -86,10 +86,10 @@ sealed partial class BackgroundMotion
 
     readonly int[] priorColor=new int[Count];
     readonly byte[] motionDelta=new byte[Count];
-    byte[] priorMask;
-    int priorWidth,priorHeight,priorTick;
-    long priorTime;
-    void ForgetMask(){priorWidth=0;}
+    byte[] priorMask,priorInput;
+    Reference priorReference;
+    int priorTick;
+    void ForgetMask(){priorReference=null;}
 
     void FilterMatte(PersonMask source,bool unmix)
     {
@@ -97,10 +97,14 @@ sealed partial class BackgroundMotion
         RemoveSpecks(n);
         if(unmix){ForgetMask();return;}
         int now=Environment.TickCount;
-        int width=source.Reference.Width,height=source.Reference.Height;
-        bool reuse=priorWidth==width && priorHeight==height && priorMask!=null &&
-                   priorMask.Length==full.Length && source.Time>=priorTime && source.Time-priorTime<230 &&
+        // The portrait and compact models have different Stopwatch origins.
+        // Compare the capture ticks shared by both, including across wrap.
+        var reference=source.Reference;
+        bool reuse=priorReference!=null && priorReference.Width==reference.Width &&
+                   priorReference.Height==reference.Height && priorMask.Length==full.Length &&
+                   unchecked((uint)(reference.Tick-priorReference.Tick))<230 &&
                    unchecked((uint)(now-priorTick))<300;
+        bool repeated=reference==priorReference;
         if(reuse)
         {
             // Gate the alpha history on raw motion in this exposure and
@@ -116,28 +120,43 @@ sealed partial class BackgroundMotion
                     if(x+1<W)d=Math.Max(d,motionDelta[p+1]);
                     if(y>0)d=Math.Max(d,motionDelta[p-W]);
                     if(y+1<H)d=Math.Max(d,motionDelta[p+W]);
-                    if(d>=23)continue;
                     int keep=Math.Min(193,(23-d)*14);
                     int left=Boundary(x,n,W),right=Boundary(x+1,n,W);
                     for(int j=first;j<end;j++)
                     for(int k=j*n+left,limit=j*n+right;k<limit;k++)
                     {
                         int value=full[k],delta=priorMask[k]-value;
+                        // One inference can cover many exposures. Filtering
+                        // it again on each repaint makes the contour pulse at
+                        // the inference rate. Reuse only the identical sample
+                        // of the projected matte, never a moving/revealed edge.
+                        bool duplicate=repeated && value==priorInput[k];
+                        priorInput[k]=(byte)value;
+                        if(d>=23 || delta==0)continue;
                         int amount=Math.Abs(delta);
-                        if(delta==0 || amount>=126)continue;
+                        if(amount>=126)continue;
                         // Never reintroduce a revealed patch of background.
                         if(value<12 && delta>0 || value>243 && delta<0)continue;
                         // A moving outline may cross two regions of the same
                         // colour. Smooth small jitter, release larger changes.
+                        if(duplicate){full[k]=priorMask[k];continue;}
                         int history=d<=5 || amount<=32?keep:keep*(126-amount)/94;
                         full[k]=(byte)(value+((delta*history+128)>>8));
                     }
                 }
             }
         }
-        if(priorMask==null || priorMask.Length!=full.Length)priorMask=new byte[full.Length];
+        else
+        {
+            if(priorMask==null || priorMask.Length!=full.Length)
+            {
+                priorMask=new byte[full.Length];
+                priorInput=new byte[full.Length];
+            }
+            Buffer.BlockCopy(full,0,priorInput,0,full.Length);
+        }
         Buffer.BlockCopy(full,0,priorMask,0,full.Length);
         Buffer.BlockCopy(current,0,priorColor,0,Count*4);
-        priorWidth=width;priorHeight=height;priorTime=source.Time;priorTick=now;
+        priorReference=reference;priorTick=now;
     }
 }
