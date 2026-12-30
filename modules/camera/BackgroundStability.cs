@@ -310,11 +310,33 @@ sealed partial class BackgroundMotion
 
     readonly int[] priorColor=new int[Count];
     readonly byte[] motionDelta=new byte[Count];
-    byte[] priorMask,priorInput;
+    byte[] priorMask,priorInput,spareMask,spareInput;
+    int priorSide;
     Reference priorReference;
     bool priorCutout;
     int priorTick,priorSeparation,priorStability;
     void ForgetMask(){priorReference=lastVote=lastTrim=null;}
+
+    // A compact fallback and a portrait mask refer to the same camera
+    // coordinates. Transfer alpha, never RGB. The ordinary motion, age and
+    // reveal checks below apply unchanged on the first frame of a new grid.
+    unsafe void TransferHistory(int side)
+    {
+        int* axis=stackalloc int[side];
+        for(int x=0;x<side;x++)axis[x]=Coordinate(x,side,side,priorSide);
+        for(int y=0,k=0;y<side;y++)
+        {
+            int top=(axis[y]>>8)*priorSide,bottom=Math.Min((priorSide-1)*priorSide,top+priorSide);
+            int v=axis[y]&255;
+            for(int x=0;x<side;x++,k++)
+            {
+                int left=axis[x]>>8,right=Math.Min(priorSide-1,left+1),u=axis[x]&255;
+                int a=spareMask[top+left]*(256-u)+spareMask[top+right]*u;
+                int b=spareMask[bottom+left]*(256-u)+spareMask[bottom+right]*u;
+                priorInput[k]=priorMask[k]=(byte)((a*(256-v)+b*v+32768)>>16);
+            }
+        }
+    }
 
     void FilterMatte(PersonMask source,bool unmix,PersonMask guide,PersonMask compact,int separation,int stability)
     {
@@ -332,14 +354,23 @@ sealed partial class BackgroundMotion
         // The portrait and compact models have different Stopwatch origins.
         // Compare the capture ticks shared by both, including across wrap.
         var reference=source.Reference;
+        bool switchGrid=priorSide!=n;
+        int lag=switchGrid?150:0;
         bool reuse=priorReference!=null && priorReference.Width==reference.Width &&
-                   priorReference.Height==reference.Height && priorMask.Length==full.Length &&
-                   unchecked((uint)(reference.Tick-priorReference.Tick))<230 &&
+                   priorReference.Height==reference.Height &&
+                   unchecked((uint)(reference.Tick-priorReference.Tick+lag))<230+lag &&
                    unchecked((uint)(now-priorTick))<300;
+        if(switchGrid)
+        {
+            SizeBuffer(ref priorMask,ref spareMask,full.Length);
+            SizeBuffer(ref priorInput,ref spareInput,full.Length);
+            if(reuse && stability>0)TransferHistory(n);
+            priorSide=n;
+        }
         if(!unmix)Separate(source,guide,separation,reuse);
         bool witnessed=StaticObjects(source,compact,separation,unmix);
         RemoveSpecks(n,witnessed?compact:null);
-        bool repeated=reference==priorReference;
+        bool repeated=!switchGrid && reference==priorReference;
         if(reuse && stability>0)
         {
             // Gate the alpha history on raw motion in this exposure and
@@ -395,11 +426,6 @@ sealed partial class BackgroundMotion
         }
         else
         {
-            if(priorMask==null || priorMask.Length!=full.Length)
-            {
-                priorMask=new byte[full.Length];
-                priorInput=new byte[full.Length];
-            }
             Buffer.BlockCopy(full,0,priorInput,0,full.Length);
         }
         Buffer.BlockCopy(full,0,priorMask,0,full.Length);

@@ -749,6 +749,54 @@ static class BackgroundMotionTests
         }
     }
 
+    // A delayed portrait model temporarily yields the same exposure to
+    // a compact model. Their grids and capture times need not agree.
+    static void SwitchMaskResolution()
+    {
+        using(var room=Image(768,432,(x,y)=>0x747474))
+        using(var moving=Image(768,432,(x,y)=>x>440 && x<570?0xde8941:0x747474))
+        foreach(bool cut in new[]{false,true})
+        {
+            var tracking=new BackgroundMotion();
+            int previous=0,jumps=0;
+            for(int i=0;i<14;i++)
+            {
+                int n=(i&1)==0?384:512,v=n==384?82:182;
+                var mask=Mask(room,n,(x,y)=>x<n/2?0:v);
+                // Include one inversion of delivery order and tick wrap.
+                mask.Reference.Tick=unchecked(Int32.MaxValue-60+i*50-(n==512?120:0));
+                int pos=n/2*n+2*n/3;
+                var result=tracking.Follow(room,mask,null,cut,0,50);
+                int alpha=result.Matte[pos];
+                Check(result.Side==n && mask.Matte[pos]==v,"grid switch retains native resolution and input");
+                if(i>0)jumps+=Math.Abs(alpha-previous);
+                Check(tracking.Follow(room,mask,null,cut,0,50).Matte[pos]==alpha,
+                    "one vote for a repeated frame after a grid switch");
+                previous=alpha;
+            }
+            Check(jumps<360,"delayed portrait frames cannot pulse between two grid sizes");
+            var appears=Mask(moving,384,(x,y)=>x>=192?255:0);
+            appears.Reference.Tick=unchecked(Int32.MaxValue+650);
+            Check(tracking.Follow(moving,appears,null,cut,0,50).Matte[192*384+256]==255,
+                "release history immediately on motion at a grid switch");
+            var exit=Mask(room,512,(x,y)=>0);
+            exit.Reference.Tick=unchecked(Int32.MaxValue+700);
+            Check(Array.TrueForAll(tracking.Follow(room,exit,null,cut,0,50).Matte,x=>x==0),
+                "no hidden alpha on an empty fallback");
+            var late=Mask(room,384,(x,y)=>x>=192?176:0);
+            late.Reference.Tick=unchecked(exit.Reference.Tick-400);
+            Check(tracking.Follow(room,late,null,cut,0,50).Matte[192*384+256]==176,
+                "ignore stale history from a different grid");
+            var released=Mask(room,512,(x,y)=>x>=256?75:0);
+            released.Reference.Tick=unchecked(late.Reference.Tick+50);
+            Check(tracking.Follow(room,released,null,cut,0,0).Matte[256*512+340]==75,
+                "zero stability does not blend model outputs");
+            tracking.Follow(room,null);
+            Check(tracking.Follow(room,late,null,cut,0,50).Matte[192*384+256]==176,
+                "recycling an old grid cannot restore invalidated history");
+        }
+    }
+
     static void DetachedFragments()
     {
         const int n=384;
@@ -879,7 +927,7 @@ static class BackgroundMotionTests
 
     public static void Main(string[] args)
     {
-        CutoutTimeline();CompactContour();
+        CutoutTimeline();CompactContour();SwitchMaskResolution();
         Controls();StaticEdge();OpaqueDisagreement();DetachedFragments();CutoutObjects(null);SensorTexture();SamplingLanes();ObservationCadence();DelayedMatting();
         FalseForeground(384);FalseForeground(512);StillContours();
         Slit(null);SeparateHand(null,false);SeparateHand(null,true);

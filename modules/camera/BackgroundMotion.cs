@@ -61,7 +61,15 @@ sealed partial class BackgroundMotion
     readonly int[] current=new int[Count],old=new int[Count],hist=new int[3*511];
     readonly byte[] alpha=new byte[Count],active=new byte[Count];
     readonly byte[] small=new byte[192*192];
-    byte[] full;
+    byte[] full,spareFull;
+    // Alternate models use different grids. Hold just the two most
+    // recent sizes instead of allocating several large arrays per switch.
+    static void SizeBuffer(ref byte[] data,ref byte[] spare,int count)
+    {
+        if(data!=null && data.Length==count)return;
+        byte[] next=spare!=null && spare.Length==count?spare:new byte[count];
+        spare=data;data=next;
+    }
     int floor,changed,subjectChanges;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static int Clip(int v){return v<0?0:v>255?255:v;}
@@ -239,7 +247,7 @@ sealed partial class BackgroundMotion
     unsafe void Align(BitmapData bits,PersonMask source,PersonMask recent,bool islands=false)
     {
         int n=source.Side;
-        if(full==null || full.Length!=n*n)full=new byte[n*n];
+        SizeBuffer(ref full,ref spareFull,n*n);
         if(!islands)Buffer.BlockCopy(source.Matte,0,full,0,n*n);
         int* columns=stackalloc int[n];
         for(int x=0;x<n;x++)columns[x]=(2*x+1)*bits.Width/(2*n);
@@ -362,7 +370,7 @@ sealed partial class BackgroundMotion
             fringeCount=0;
             if(still)
             {
-                if(full==null || full.Length!=source.Matte.Length)full=new byte[source.Matte.Length];
+                SizeBuffer(ref full,ref spareFull,source.Matte.Length);
                 Buffer.BlockCopy(source.Matte,0,full,0,full.Length);
             }
             else

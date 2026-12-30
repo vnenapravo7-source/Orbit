@@ -245,7 +245,7 @@ sealed partial class BackgroundMotion
     void Warp(PersonMask source,bool defocus)
     {
         int n=source.Side;
-        if(full==null || full.Length!=n*n)full=new byte[n*n];
+        SizeBuffer(ref full,ref spareFull,n*n);
         var input=source.Matte;
         for(int k=0;k<field.Length;k++)
         {

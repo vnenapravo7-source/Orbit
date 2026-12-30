@@ -7,7 +7,7 @@ sealed partial class BackgroundMotion
     // At 1080p a 192-wide prediction represents about ten camera pixels.
     // Re-evaluate only the contour, with colour evidence from both sides.
     // Never use a cleaned-up neighbour as a new donor on the same scan.
-    byte[] contour;
+    byte[] contour,spareContour;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static unsafe int CameraColour(uint* p,int pitch,int samples)
     {
@@ -17,7 +17,7 @@ sealed partial class BackgroundMotion
     }
     unsafe void RefineContour(BitmapData bits,int n)
     {
-        if(contour==null || contour.Length!=full.Length)contour=new byte[full.Length];
+        SizeBuffer(ref contour,ref spareContour,full.Length);
         Buffer.BlockCopy(full,0,contour,0,full.Length);
         int pitch=bits.Stride/4,taps=BackgroundGuide.Footprint(bits.Width,bits.Height,n,n);
         int* col=stackalloc int[n];

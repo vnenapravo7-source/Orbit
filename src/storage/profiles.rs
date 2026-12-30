@@ -195,8 +195,10 @@ fn package(id: &str, version: &str, name: &str) -> Action<'static> {
         // The current launcher is already handled by storage.rs.
         return previous(version, id).map_or(Keep, Digest);
     }
+    // Both current and previously released camera packages can leave
+    // process-scoped hotkey files. Unknown version directories are skipped.
     if id == "camera"
-        && version == CURRENT
+        && (version == CURRENT || previous(version, id).is_some())
         && (base.strip_suffix(".keys").is_some_and(pid)
             || base
                 .strip_suffix(".keys-new")
@@ -974,6 +976,26 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
     (
+        "v0.5.8",
+        include_str!("../../assets/manifests/v0.5.8.sha256"),
+    ),
+    (
+        "v0.5.7",
+        include_str!("../../assets/manifests/v0.5.7.sha256"),
+    ),
+    (
+        "v0.5.6",
+        include_str!("../../assets/manifests/v0.5.6.sha256"),
+    ),
+    (
+        "v0.5.5",
+        include_str!("../../assets/manifests/v0.5.5.sha256"),
+    ),
+    (
+        "v0.5.4",
+        include_str!("../../assets/manifests/v0.5.4.sha256"),
+    ),
+    (
         "v0.5.3",
         "\
 85c54736ccd1a10d7b51d3f954ff308fb382c14503cb43be29108c45c4c13aa7  audio.exe
@@ -1447,6 +1469,55 @@ mod tests {
                 assert_eq!(package(id, version, name), Digest(hash));
             }
         }
+    }
+
+    #[test]
+    fn published_launchers_match_only_their_own_version() {
+        // Catch a missing manifest when the next patch is prepared.
+        let patch: u32 = env!("CARGO_PKG_VERSION_PATCH").parse().unwrap();
+        if patch > 0 {
+            let last = format!(
+                "v{}.{}.{}",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                env!("CARGO_PKG_VERSION_MINOR"),
+                patch - 1
+            );
+            assert!(
+                previous(&last, "camera").is_some(),
+                "Add the released packages.sha256 for {last}"
+            );
+        }
+        assert!(previous(CURRENT, "camera").is_none());
+        assert_eq!(
+            previous("v0.5.7", "camera"),
+            Some("24a29eec8505dc4e21dc9c31e94e07ecd5ea2a14f181f2bfb43c6268bad4aa53")
+        );
+        for patch in 4..=8 {
+            let version = format!("v0.5.{patch}");
+            assert_eq!(choose("camera", "", &version, &version), Folder);
+            let hash = previous(&version, "camera").unwrap();
+            assert_eq!(package("camera", &version, "camera.exe"), Digest(hash));
+            assert_eq!(package("camera", &version, "camera.exe.old"), Keep);
+            assert_eq!(package("camera", &version, "capture.exe"), Keep);
+        }
+        let dir = Scratch::new();
+        for f in [
+            "v0.5.7/camera.exe",
+            "v0.5.7/camera.124.keys",
+            "v0.5.7/capture.exe",
+            "v0.5.7/camera.12.keys-new.1",
+            "v0.5.7a/camera.124.keys",
+        ] {
+            dir.put(f);
+        }
+        preflight(&dir.0, "camera").unwrap();
+        dir.left("v0.5.7/camera.124.keys", true);
+        remove(&dir.0, "camera").unwrap();
+        dir.left("v0.5.7/camera.124.keys", false);
+        dir.left("v0.5.7/camera.exe", true); // Intentional digest mismatch.
+        dir.left("v0.5.7/capture.exe", true);
+        dir.left("v0.5.7/camera.12.keys-new.1", true);
+        dir.left("v0.5.7a/camera.124.keys", true);
     }
 
     #[test]
