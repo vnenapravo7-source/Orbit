@@ -43,6 +43,7 @@ partial class Tool : Orbit
     LightingBridge lighting;
     LightingDialog lightingWindow;
     Task<OutputInventory> scan;
+    FanTarget[] detectedTargets=new FanTarget[0];
     sealed class OutputInventory
     {
         internal readonly List<FanTarget> Targets=new List<FanTarget>();
@@ -207,9 +208,9 @@ partial class Tool : Orbit
         {
             var previous=fanPicker.SelectedItem as FanTarget;
             var inventory=done.GetAwaiter().GetResult();
-            var targets=inventory.Targets.ToArray();
-            fanPicker.Set(targets,Math.Max(0,Array.FindIndex(targets,fan=>fan.Same(previous))));
-            fanState.Text=targets.Length>0 ?
+            detectedTargets=inventory.Targets.ToArray();
+            fanPicker.Set(detectedTargets,Math.Max(0,Array.FindIndex(detectedTargets,fan=>fan.Same(previous))));
+            fanState.Text=detectedTargets.Length>0 ?
                 "Выберите вентилятор и нажмите «Применить кривую»." :
                 "Управляемые вентиляторы не найдены.";
             if(inventory.Notes.Count>0)fanState.Text+=" "+inventory.Notes[0];
@@ -217,7 +218,8 @@ partial class Tool : Orbit
         }
         catch (Exception e)
         {
-            fanPicker.Set(new FanTarget[0],0);
+            detectedTargets=new FanTarget[0];
+            fanPicker.Set(detectedTargets,0);
             fanState.Text=e.Message+" · Показания и тест доступны.";
         }
         UpdateControl(false);
@@ -488,7 +490,8 @@ partial class Tool : Orbit
                 if (Directory.Exists(folder)) dialog.InitialDirectory=folder;
                 if (dialog.ShowDialog(this)!=DialogResult.OK) return;
                 var available=list.Items.OfType<Sensor>().ToArray();
-                using (var form=new FanExchange(dialog.FileName,Current(),available))
+                using (var form=new FanExchange(dialog.FileName,Current(),available,
+                    scan==null?detectedTargets:new FanTarget[0]))
                 {
                     if (form.ShowDialog(this)!=DialogResult.OK) return;
                     if (form.Imported!=null)
@@ -501,11 +504,19 @@ partial class Tool : Orbit
                         }
                         if(form.OpenSelected)
                         {
+                            if(form.OpenChannelId!=null)
+                            {
+                                var target=scan==null?FanConfiguration.MatchTarget(form.OpenChannelId,detectedTargets):null;
+                                if(target==null){Status("Канал изменился. Обновите список и повторите импорт.");return;}
+                                fanPicker.SelectedIndex=Array.IndexOf(detectedTargets,target);
+                            }
                             editName="";
                             draft=form.Imported[0].Settings;
                             RefreshProfiles(3);
                             LoadSettings(draft);
-                            Status("Кривая открыта. Проверьте датчики и сохраните профиль, чтобы оставить изменения.");
+                            Status(form.OpenChannelId==null?
+                                "Кривая открыта. Проверьте датчики и сохраните профиль, чтобы оставить изменения.":
+                                "Канал и кривая открыты. Проверьте датчики перед применением.");
                         }
                         else
                         {

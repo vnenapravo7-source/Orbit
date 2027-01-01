@@ -56,8 +56,11 @@ sealed class FanExchange : Orbit
     readonly MediaChoice source=new MediaChoice("Датчик в FanControl",400);
     readonly Label importNote=Caption(54),exportNote=Caption(60),channelNote=Caption(65);
     readonly Sensor[] available;
+    readonly FanTarget[] targets;
+    readonly MediaButton openChannel;
     internal FanConfiguration.Entry[] Imported { get; private set; }
     internal bool OpenSelected { get; private set; }
+    internal string OpenChannelId { get; private set; }
     internal string Exported { get; private set; }
 
     static Label Caption(int height)
@@ -76,16 +79,17 @@ sealed class FanExchange : Orbit
         row.Controls.AddRange(new Control[]{field,label});
         return row;
     }
-    internal FanExchange(string path,Tool.Settings settings,Sensor[] available)
+    internal FanExchange(string path,Tool.Settings settings,Sensor[] available,FanTarget[] targets)
     {
         this.available=available;
+        this.targets=targets;
         current=settings;
         folder=Path.GetDirectoryName(path);
         file=new FanConfiguration(CoolingProfiles.ReadConfig(path));
         Text="Кривые FanControl "+file.Version;
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
         Padding=new Padding(20,0,20,16);
-        ClientSize=new Size(636,570);
+        ClientSize=new Size(636,616);
         var head=Caption(34);
         head.ForeColor=Ink;
         head.Text="Кривые · "+file.Graphs.Length+" из "+file.CurveCount+"   ·   Каналы в файле · "+file.Channels.Length;
@@ -108,6 +112,17 @@ sealed class FanExchange : Orbit
         channels.Set(file.Channels,0);
         channels.Enabled=channels.Count>0;
         channels.SelectedIndexChanged+=delegate{DescribeChannel();};
+        openChannel=new MediaButton("Открыть канал и кривую",229,delegate {
+            var channel=channels.SelectedItem as FanConfiguration.Channel;
+            var graph=file.LinkedGraph(channel);
+            if(graph==null || FanConfiguration.MatchTarget(channel.Id,targets)==null)return;
+            OpenChannelId=channel.Id;
+            Imported=new[]{graph};
+            OpenSelected=true;
+            DialogResult=DialogResult.OK;
+        });
+        var channelBar=new FlowLayoutPanel { Dock=DockStyle.Top,Height=46,FlowDirection=FlowDirection.RightToLeft };
+        channelBar.Controls.Add(openChannel);
         var section=Caption(40);
         section.ForeColor=Ink;
         section.Text="Добавить текущую кривую sTools в копию файла";
@@ -123,7 +138,7 @@ sealed class FanExchange : Orbit
         row.Controls.AddRange(new Control[]{create,cancel});
         Controls.AddRange(new Control[]{exportNote,Pair("Датчик",source),Pair("Имя кривой",new MediaInput(name)),
             section,importBar,importNote,Pair("Кривая из файла",input),
-            channelNote,Pair("Канал из файла",channels),head,row});
+            channelBar,channelNote,Pair("Канал из файла",channels),head,row});
         CancelButton=cancel;
         Describe();
         DescribeChannel();
@@ -131,11 +146,17 @@ sealed class FanExchange : Orbit
     void DescribeChannel()
     {
         var channel=channels.SelectedItem as FanConfiguration.Channel;
+        openChannel.Enabled=false;
         if(channel==null){channelNote.Text="В файле нет каналов с идентификатором.";return;}
         var sensor=FanConfiguration.MatchSensor(channel.SensorId,available,true);
+        var target=FanConfiguration.MatchTarget(channel.Id,targets);
+        var graph=file.LinkedGraph(channel);
+        openChannel.Enabled=target!=null && graph!=null;
         channelNote.Text="Кривая · "+(channel.Curve??"нет")+"   ·   "+
             (channel.SensorId.Length==0?"Датчик не назначен":
                 sensor==null?"Парный датчик сейчас не найден":"Датчик · "+sensor.Reading)+
+            "\r\n"+(target==null?"Управляемый канал не сопоставлен":target.ToString())+
+            (target!=null && graph==null?" · Нет однозначной совместимой кривой":"")+
             "\r\n"+channel.Id;
     }
     void Describe()

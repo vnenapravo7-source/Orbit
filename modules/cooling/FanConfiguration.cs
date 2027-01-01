@@ -16,6 +16,7 @@ sealed class FanConfiguration
     readonly Map root, app;
     readonly int version;
     readonly HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> duplicateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly SortedSet<string> sources = new SortedSet<string>(StringComparer.Ordinal);
     readonly List<Entry> graphs = new List<Entry>();
     readonly List<Channel> channels = new List<Channel>();
@@ -45,6 +46,23 @@ sealed class FanConfiguration
         var matches=available.Where(s=>s.Fan==fan &&
             (s.Id==source || s.SourceId==source)).Take(2).ToArray();
         return matches.Length==1?matches[0]:null;
+    }
+
+    internal static FanTarget MatchTarget(string id,IEnumerable<FanTarget> available)
+    {
+        if(String.IsNullOrEmpty(id))return null;
+        // The board provider uses the same hardware identifier with a local prefix.
+        // NVIDIA's other providers can enumerate cards in a different order.
+        var matches=available.Where(target=>target.Board && target.Gpu=="board:"+id &&
+            target.Fan==0).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
+
+    internal Entry LinkedGraph(Channel channel)
+    {
+        if(channel==null || channel.Hidden || channel.Curve==null ||
+            duplicateNames.Contains(channel.Curve))return null;
+        return graphs.FirstOrDefault(graph=>String.Equals(graph.Name,channel.Curve,StringComparison.OrdinalIgnoreCase));
     }
 
     static JavaScriptSerializer Json()
@@ -142,7 +160,7 @@ sealed class FanConfiguration
             sources.Add(id);
             string name = Value(item,"Name") as string;
             if (String.IsNullOrWhiteSpace(name) || name.Length > 128 || name.Any(Char.IsControl)) continue;
-            names.Add(name);
+            if(!names.Add(name))duplicateNames.Add(name);
             try
             {
                 var curve = ReadGraph(item,name,id);

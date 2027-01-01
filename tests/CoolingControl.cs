@@ -196,11 +196,24 @@ static class CoolingControlTests
         VerifyUsbLightingReports();
         VerifyLightingPalette();
         var fixture=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"Controls\":["+
-            "{\"Identifier\":\"control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
+            "{\"Identifier\":\"/lpc/controller/control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
             "\"SelectedFanCurve\":{\"Name\":\"Flat\"},\"Enable\":true}],"+
             "\"FanCurves\":[{\"Name\":\"Flat\",\"Percent\":42},{\"Name\":\"Custom\",\"Percent\":70}]}}");
         var channel=fixture.Channels.Single();
-        Check(channel.Id=="control/0" && channel.SensorId=="fan/0" && channel.Curve=="Flat","read the configured channel and its linked identifiers");
+        Check(channel.Id=="/lpc/controller/control/0" && channel.SensorId=="fan/0" && channel.Curve=="Flat","read the configured channel and its linked identifiers");
+        var target=new FanTarget("board:"+channel.Id,"Detected channel",0);
+        var other=new FanTarget("board:/lpc/other/control/0","Pump",0);
+        Check(FanConfiguration.MatchTarget(channel.Id,new[]{other,target})==target &&
+            FanConfiguration.MatchTarget(channel.Id,new[]{other})==null &&
+            FanConfiguration.MatchTarget(channel.Id,new[]{target,target})==null &&
+            FanConfiguration.MatchTarget("NVApiWrapper/0/card/control/0",new[]{target})==null,
+            "only one exact identifier can select a board channel");
+        Check(fixture.LinkedGraph(channel)==fixture.Graphs[0] &&
+            fixture.LinkedGraph(new FanConfiguration.Channel{Curve="Flat",Hidden=true})==null,
+            "open the selected channel's own curve only for visible channels");
+        var ambiguous=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"FanCurves\":["+
+            "{\"Name\":\"Flat\",\"Percent\":42},{\"Name\":\"flat\",\"Unsupported\":true}]}}");
+        Check(ambiguous.LinkedGraph(channel)==null,"reject a duplicate curve name even when only one curve is supported");
         var sensor=new Sensor {Id="Provider:fan/0",SourceId="fan/0",Fan=true};
         Check(FanConfiguration.MatchSensor(channel.SensorId,new[]{sensor},true)==sensor &&
             FanConfiguration.MatchSensor("fan/1",new[]{sensor},true)==null &&
