@@ -7,6 +7,8 @@
 | Стабильная из GitHub Releases | Папка с вашим `sTools.exe`. При штатном обновлении EXE заменяется в этой папке | `%LOCALAPPDATA%\sTools` |
 | Рабочая `sTools-Workspaces-x64.zip` | Папка распаковки с `Start.cmd`, `sTools.exe` и `catalog-packages` | `%LOCALAPPDATA%\sTools Workspaces\sTools` при запуске через `Start.cmd` |
 | Ранняя `sTools-Workspaces-preview-x64.zip` | Папка распаковки с `Start.cmd`, `Camera.cmd` и `optional` | `%LOCALAPPDATA%\sTools Design Preview\sTools` при запуске через CMD |
+| Проверка камеры `52e9875` | Папка распаковки с `Start-check.cmd` и `Windows-check.md` | `%LOCALAPPDATA%\sTools Windows Check 52e9875\sTools` при запуске через CMD |
+| Проверка боковой панели камеры | Папка распаковки со своим `Start-check.cmd` | `%LOCALAPPDATA%\sTools Camera Sidebar Check\sTools` при запуске через CMD |
 | Старый Orbit | Папка с переносимым `Orbit.exe` | `%LOCALAPPDATA%\OrbitHub`, если папку ещё не перенесли в `sTools` |
 
 Прямой запуск `sTools.exe` из пробного ZIP использует корень стабильной сборки. Точный активный корень открывается в **Настройки → Хранилище → Открыть папку**.
