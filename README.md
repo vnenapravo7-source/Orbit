@@ -62,6 +62,8 @@
 
 ## Сборка
 
-Для Windows нужны Rust stable с целью x86_64-pc-windows-msvc, Visual Studio Build Tools с C++, Windows SDK и .NET Framework 4.8 Developer Pack. Запустите `./build.ps1 -Test` из Developer PowerShell с доступным rc.exe. Скрипт собирает три основных пакета на Rust, виртуальный источник камеры и 18 модулей на C#, пересчитывает контрольные суммы и создаёт `dist/sTools.exe`. Перед публикацией подготовьте сжатые пакеты из той же сборки и проверьте адреса каталога и обновлений в `src/packages.rs` и `src/maintenance.rs`.
+Для Windows нужны Rust stable с целью x86_64-pc-windows-msvc, Visual Studio Build Tools с C++, Windows SDK и .NET Framework 4.8 Developer Pack. Запустите `./build.ps1 -Test` из Developer PowerShell с доступным rc.exe. Скрипт собирает модули и виртуальный источник камеры, пересчитывает контрольные суммы и создаёт `dist/sTools.exe`. Рабочий EXE устанавливает модули из папки `catalog-packages` рядом с ним.
+
+Для сборки обновления используйте `./build.ps1 -Test -Release`. Этот EXE умеет скачивать недостающие модули с GitHub и проверяет каждый по встроенной контрольной сумме. Перед публикацией записи о релизе положите `dist/sTools.exe`, `dist/SHA256SUMS` и файлы из `dist/compressed` в корень ветки `packages-<версия>`.
 
 Версия 0.5.11 для GitHub собрана кросс-компиляцией Rust MinGW и Mono C# 5 по эталонным библиотекам .NET Framework 4.8. Поставляемые бинарные файлы могут отличаться от локально собранных. [Изменения графического компонента](vendor/i-slint-backend-winit/STOOLS.md) и [зависимости](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.11/ThirdParty.txt). Лицензии отдельных компонентов хранятся в [assets/licenses](assets/licenses). Другие программы и модели применяют собственные условия.

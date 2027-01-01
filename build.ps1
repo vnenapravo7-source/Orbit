@@ -1,4 +1,4 @@
-param([switch]$Test)
+param([switch]$Test, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -213,7 +213,8 @@ try {
     Set-Content -Path packages.sha256 -Value $manifest -Encoding Ascii
     $previousCatalogManifest = $env:STOOLS_CATALOG_MANIFEST_DIR
     try {
-        $env:STOOLS_CATALOG_MANIFEST_DIR = $PSScriptRoot
+        if ($Release) { Remove-Item Env:STOOLS_CATALOG_MANIFEST_DIR -ErrorAction SilentlyContinue }
+        else { $env:STOOLS_CATALOG_MANIFEST_DIR = $PSScriptRoot }
         cargo build --locked --target $target --target-dir target --release --bin hub
         if ($LASTEXITCODE) { throw 'sTools build failed' }
     } finally { $env:STOOLS_CATALOG_MANIFEST_DIR = $previousCatalogManifest }
