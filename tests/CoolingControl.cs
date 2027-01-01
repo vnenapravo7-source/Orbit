@@ -175,6 +175,18 @@ static class CoolingControlTests
             "clear the former tail when reducing the LED count");
     }
 
+    static void VerifyLightingPalette()
+    {
+        System.Drawing.Color color;
+        Check(LightingPalette.TryHex("#43d2cd",out color) && color.R==0x43 && color.G==0xd2 && color.B==0xcd,
+            "parse a pasted mixed-case hexadecimal color");
+        Check(!LightingPalette.TryHex("#43D2",out color) && !LightingPalette.TryHex("#XYZ123",out color),
+            "retain the chosen color while the field is incomplete or invalid");
+        Check(LightingPalette.FromHsv(120,1,1).ToArgb()==System.Drawing.Color.Lime.ToArgb() &&
+            LightingPalette.FromHsv(230,0,1).ToArgb()==System.Drawing.Color.White.ToArgb() &&
+            LightingPalette.FromHsv(230,1,0).ToArgb()==System.Drawing.Color.Black.ToArgb(),"hue, saturation and value endpoints");
+    }
+
     internal static void Run()
     {
         Check(BoardRuntime.ValidId("board:/lpc/controller/control/2") &&
@@ -182,6 +194,7 @@ static class CoolingControlTests
             "only exact board channel identifiers are accepted");
         VerifyBoardStartup();
         VerifyUsbLightingReports();
+        VerifyLightingPalette();
         var fixture=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"Controls\":["+
             "{\"Identifier\":\"control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
             "\"SelectedFanCurve\":{\"Name\":\"Flat\"},\"Enable\":true}],"+

@@ -103,15 +103,16 @@ sealed class LightingDialog : Orbit
     readonly OpenRgbLighting openRgb=new OpenRgbLighting();
     readonly string file;
     readonly JavaScriptSerializer format=new JavaScriptSerializer {MaxJsonLength=65536};
-    readonly MediaChoice device=new MediaChoice("Устройство",314);
-    readonly MediaChoice source=new MediaChoice("Источник устройств",314,"Windows Dynamic Lighting","OpenRGB · локальный сервер","Corsair Lighting Node · USB");
-    readonly MediaSlider leds=new MediaSlider("Светодиоды на канале",1,UsbLighting.MaximumLeds,16,307,"");
-    readonly MediaChoice saved=new MediaChoice("Профиль",225);
-    readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,307,"%");
-    readonly MediaCheck power=new MediaCheck("Подсветка включена",194,true);
-    readonly TextBox name=new TextBox {AccessibleName="Имя профиля",Width=201,MaxLength=40};
-    readonly Label state=MediaStyle.Label("",403,54);
-    readonly MediaButton colorButton, apply, refresh;
+    readonly MediaChoice device=new MediaChoice("Устройство",190);
+    readonly MediaChoice source=new MediaChoice("Источник устройств",279,"Windows Dynamic Lighting","OpenRGB · локальный сервер","Corsair Lighting Node · USB");
+    readonly MediaSlider leds=new MediaSlider("Светодиоды на канале",1,UsbLighting.MaximumLeds,16,278,"");
+    readonly MediaChoice saved=new MediaChoice("Профиль",170);
+    readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,278,"%");
+    readonly MediaCheck power=new MediaCheck("Включена",150,true);
+    readonly TextBox name=new TextBox {AccessibleName="Имя профиля",Width=134,MaxLength=40};
+    readonly Label state=MediaStyle.Label("",606,38);
+    readonly MediaButton apply, refresh;
+    readonly LightingPalette palette;
     List<Preset> profiles=new List<Preset>();
     Color color=Color.FromArgb(110,207,189);
     bool busy;
@@ -121,16 +122,29 @@ sealed class LightingDialog : Orbit
         this.bridge=bridge;this.file=file;
         Text="Подсветка";
         StartPosition=FormStartPosition.CenterParent;
-        Size=new Size(508,410);MinimumSize=new Size(485,380);
+        Padding=new Padding(14,3,14,12);
+        ClientSize=new Size(674,455);MinimumSize=new Size(665,420);
         var page=new MediaPage();
-        var rows=page.Body.Controls;
-        refresh=new MediaButton("Найти",90,Scan);
-        colorButton=new MediaButton("Цвет",104,PickColor);
-        apply=new MediaButton("Применить",165,Apply,true){Enabled=false};
-        rows.AddRange(new Control[]{source,device,refresh,leds,brightness,colorButton,power,apply,saved,
-            new MediaButton("Удалить профиль",176,RemovePreset),
-            new MediaInput(name),new MediaButton("Сохранить профиль",194,SavePreset),state});
-        foreach(var index in new[]{0,2,3,5,7,9,11,12})page.Body.SetFlowBreak(rows[index],true);
+        var top=new TableLayoutPanel{Width=619,Height=269,ColumnCount=2,RowCount=1,Margin=new Padding(2,2,2,5)};
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,311));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var deviceGroup=new FlowLayoutPanel {Dock=DockStyle.Fill,BackColor=MediaStyle.Field,Padding=new Padding(9,4,0,0),Margin=new Padding(0,0,8,0)};
+        var heading=MediaStyle.Label("Устройство",270,26);
+        refresh=new MediaButton("Найти",80,Scan);
+        apply=new MediaButton("Применить",121,Apply,true){Enabled=false};
+        deviceGroup.Controls.AddRange(new Control[]{heading,source,device,refresh,leds,brightness,power,apply});
+        foreach(var row in new Control[]{heading,source,refresh,leds,brightness,apply})deviceGroup.SetFlowBreak(row,true);
+        top.Controls.Add(deviceGroup,0,0);
+        var colorGroup=new Panel{Dock=DockStyle.Fill,BackColor=MediaStyle.Field,Margin=Padding.Empty};
+        palette=new LightingPalette(color){Location=new Point(8,4)};
+        palette.Changed+=next=>color=next;
+        colorGroup.Controls.Add(palette);
+        top.Controls.Add(colorGroup,1,0);
+        var profilesHeading=MediaStyle.Label("Профили",606,26);
+        var deletePreset=new MediaButton("Удалить",96,RemovePreset);
+        page.Body.Controls.AddRange(new Control[]{top,profilesHeading,saved,new MediaInput(name),
+            new MediaButton("Сохранить",117,SavePreset),deletePreset,state});
+        foreach(var row in new Control[]{top,profilesHeading,deletePreset,state})page.Body.SetFlowBreak(row,true);
         Controls.Add(page);
         leds.Visible=false;
         source.SelectedIndex=0;
@@ -151,22 +165,9 @@ sealed class LightingDialog : Orbit
         Shown+=delegate{Scan();};
     }
 
-    void PickColor()
-    {
-        using(var dialog=new ColorDialog{Color=color,FullOpen=true})
-            if(dialog.ShowDialog(this)==DialogResult.OK){color=dialog.Color;UpdateColorLabel();}
-    }
-
-    void UpdateColorLabel()
-    {
-        colorButton.Text="#"+(color.ToArgb()&0xffffff).ToString("X6");
-        colorButton.AccessibleName="Цвет подсветки "+colorButton.Text;
-    }
-
     void Colors()
     {
         saved.Set(new object[]{"Профили"}.Concat(profiles),0);
-        UpdateColorLabel();
     }
 
     void UsePreset()
@@ -174,10 +175,9 @@ sealed class LightingDialog : Orbit
         var entry=saved.SelectedItem as Preset;
         if(entry==null)return;
         name.Text=entry.Name;
-        color=Color.FromArgb(unchecked((int)0xff000000)|(entry.Rgb&0xffffff));
+        palette.SetColor(Color.FromArgb(unchecked((int)0xff000000)|(entry.Rgb&0xffffff)));
         brightness.Value=Math.Max(0,Math.Min(100,entry.Brightness));
         power.Checked=entry.Enabled;
-        UpdateColorLabel();
     }
 
     void SavePreset()
@@ -241,7 +241,15 @@ sealed class LightingDialog : Orbit
                 : provider==2?"Укажите число светодиодов, подключённых к выбранному каналу.":
                     "Цвет и яркость применяются к выбранному устройству.");
         }
-        catch(Exception e){if(!IsDisposed)MediaStyle.Status(state,e.GetBaseException().Message);}
+        catch(Exception e)
+        {
+            if(!IsDisposed)
+            {
+                string message=e.GetBaseException().Message;
+                MediaStyle.Status(state,provider==0 && message.IndexOf("0x80040154",StringComparison.OrdinalIgnoreCase)>=0?
+                    "Служба динамического освещения Windows недоступна.":message);
+            }
+        }
         finally{busy=false;if(!IsDisposed){source.Enabled=refresh.Enabled=true;apply.Enabled=device.Count>0;}}
     }
 
