@@ -577,6 +577,7 @@ impl State {
         ui.set_scroll_y(0.0);
         ui.set_removal("".into());
         if id == "settings" {
+            ui.set_autostart(maintenance::autostart());
             if ui.get_tab() == 3 {
                 storage::refresh(self, ui);
             }
@@ -669,8 +670,14 @@ impl State {
             "show-camera" => self.show_camera(ui)?,
             "key-edit" | "key-reset" | "key-save" => self.edit_key(ui, action, value)?,
             "autorun" => {
-                maintenance::toggle_start(!ui.get_autostart())?;
+                let enabled = !ui.get_autostart();
+                maintenance::toggle_start(enabled)?;
                 ui.set_autostart(maintenance::autostart());
+                ui.set_status(if enabled {
+                    "При входе в Windows sTools запустится в трее.".into()
+                } else {
+                    "Автозапуск sTools отключён.".into()
+                });
             }
             "archive" => {
                 self.flush_profile()?;

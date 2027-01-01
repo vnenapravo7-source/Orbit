@@ -3,12 +3,18 @@ use sha2::{Digest, Sha256};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::{core::w, Win32::System::Registry::*};
+use windows::{
+    core::w,
+    Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Registry::*},
+};
 const RUN: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 pub fn autostart() -> bool {
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
     let mut size = 0;
     unsafe {
-        RegGetValueW(
+        if RegGetValueW(
             HKEY_CURRENT_USER,
             RUN,
             w!("sTools"),
@@ -17,20 +23,59 @@ pub fn autostart() -> bool {
             None,
             Some(&mut size),
         )
-        .is_ok()
+        .is_err()
+            || size == 0
+            || size > 520
+            || size % 2 != 0
+        {
+            return false;
+        }
+        let mut command = vec![0u16; size as usize / 2];
+        if RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN,
+            w!("sTools"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(command.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .is_err()
+        {
+            return false;
+        }
+        start_matches(&String::from_utf16_lossy(&command), &executable)
     }
 }
+
+fn start_command(executable: &Path) -> String {
+    format!("\"{}\" --tray", executable.display())
+}
+
+fn start_matches(command: &str, executable: &Path) -> bool {
+    command
+        .trim_end_matches('\0')
+        .eq_ignore_ascii_case(&start_command(executable))
+}
+
 pub fn toggle_start(on: bool) -> Status {
     unsafe {
         if !on {
-            return RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("sTools"))
-                .ok()
-                .map_err(err);
+            let result = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("sTools"));
+            return if result == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                result.ok().map_err(err)
+            };
         }
         let executable = std::env::current_exe().map_err(err)?;
-        let cmd = format!("\"{}\" --tray\0", executable.display())
+        let cmd = start_command(&executable)
             .encode_utf16()
+            .chain([0])
             .collect::<Vec<_>>();
+        if cmd.len() > 260 {
+            return Err("Путь sTools слишком длинный для автозапуска Windows.".into());
+        }
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             RUN,
@@ -42,6 +87,18 @@ pub fn toggle_start(on: bool) -> Status {
         .ok()
         .map_err(err)
     }
+}
+
+#[test]
+fn startup_registration_targets_current_copy() {
+    let executable = Path::new(r"C:\Портативные программы\sTools.exe");
+    let command = start_command(executable);
+    assert_eq!(command, r#""C:\Портативные программы\sTools.exe" --tray"#);
+    assert!(start_matches(&format!("{command}\0"), executable));
+    assert!(!start_matches(
+        &command,
+        Path::new(r"C:\Updates\sTools.exe")
+    ));
 }
 pub fn folder(path: &Path) -> Status {
     std::fs::create_dir_all(path).map_err(err)?;

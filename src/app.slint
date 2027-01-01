@@ -189,8 +189,8 @@ export component Hub inherits Window {
  if root.tab==0:options:=ScrollPane{viewport-height:437px;position<=>root.scroll-y;
     VerticalLayout{x:7px;y:5px;width:options.visible-width - 14px;height:417px;spacing:12px;
      HorizontalLayout{height:36px;spacing:14px;
-      Txt{text:"Запускать в трее вместе с Windows";horizontal-stretch:1;}
-      Switch{label:"Автозапуск";on:root.autostart;hit=>{root.action("autorun","",0);}}
+      Txt{text:"Запускать sTools при входе в Windows";horizontal-stretch:1;wrap:word-wrap;}
+      Switch{label:"Запускать sTools при входе в Windows";on:root.autostart;hit=>{root.action("autorun","",0);}}
      }
 
      HorizontalLayout{height:52px;spacing:16px;
