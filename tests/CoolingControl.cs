@@ -66,6 +66,20 @@ static class CoolingControlTests
         throw new Exception("No failure: "+context);
     }
 
+    const string Board0="board:/lpc/test/control/0", Board1="board:/lpc/test/control/1";
+    const string Gpu="GPU-11111111-2222-3333-4444-555555555555";
+
+    static FanCommand Command(string device,int slot,int duty)
+    {
+        return new FanCommand { Device=device,Fan=slot,Points=new[]{40,duty,65,duty,80,duty},Delay=15,Hysteresis=3 };
+    }
+
+    static void WaitFor(TextWriter output,string expected)
+    {
+        Check(SpinWait.SpinUntil(delegate { lock(output) return output.ToString().Contains(expected); },2000),
+            "worker acknowledgement: "+expected);
+    }
+
     static void VerifyPipeRelease(bool close)
     {
         var hardware=new Hardware();
@@ -73,18 +87,55 @@ static class CoolingControlTests
         var output=new StringWriter();
         using (var owner=Process.GetCurrentProcess())
         {
-            string first=FanWorker.Encode(new FanCommand { Points=FanCurve.Preset(0).Pack(),Delay=15,Hysteresis=3 });
-            var task=Task.Run(()=>FanWorker.RunLease(hardware,1,owner,input,output));
-            input.Send(first);
-            Check(hardware.Applied.Wait(2000),"first command starts explicitly");
+            var task=Task.Run(()=>FanWorker.RunLeases(_=>hardware,owner,input,output));
+            input.Send(FanWorker.Encode(new[]{Command(Gpu,1,55),Command(Gpu,2,70)}));
+            WaitFor(output,"active "+Gpu+"|2 70");
+            WaitFor(output,"active "+Gpu+"|1 55");
             if (close) input.End();
             Check(task.Wait(5000),"worker terminates after EOF or timeout");
             if (!close) input.End();
-            Check(task.Result==0 && hardware.Restored.SequenceEqual(new[]{1}) &&
-                hardware.Manual.All(value=>!value),"pipe close or timeout restores only its own fan");
+            Check(task.Result==0 && hardware.Restored.OrderBy(i=>i).SequenceEqual(new[]{1,2}) &&
+                hardware.Manual.All(value=>!value),"pipe close or timeout restores only its own fans");
             string log=output.ToString();
-            Check(log.Contains("active ") && log.Contains("automatic "), "acknowledges active and restored state");
+            Check(log.Contains("automatic "), "acknowledges restored state");
             Check(close || log.Contains("warning "), "reports expired heartbeat");
+        }
+    }
+
+    static void VerifyIndependentChannels()
+    {
+        var first=new Hardware();
+        var second=new Hardware();
+        var input=new PipeInput();
+        var output=new StringWriter();
+        using (var owner=Process.GetCurrentProcess())
+        {
+            var task=Task.Run(()=>FanWorker.RunLeases(id=>id==Board0?first:second,owner,input,output));
+            input.Send(FanWorker.Encode(new[]{Command(Board0,0,45),Command(Board1,0,72)}));
+            WaitFor(output,"active "+Board1+"|0 72");
+            Check(first.Manual[0] && second.Manual[0],"both board channels running");
+            input.Send(FanWorker.Encode(new[]{Command(Board1,0,72)}));
+            WaitFor(output,"released "+Board0+"|0");
+            Check(!first.Manual[0] && second.Manual[0],"stopping one channel preserves the other");
+            input.End();
+            Check(task.Wait(5000) && task.Result==0 && !second.Manual[0],"remaining board channel restored on EOF");
+        }
+    }
+
+    static void VerifyBatchFailure(bool overlapping)
+    {
+        var hardware=new Hardware { SetFailure=1 };
+        var input=new PipeInput();
+        var output=new StringWriter();
+        using (var owner=Process.GetCurrentProcess())
+        {
+            var task=Task.Run(()=>FanWorker.RunLeases(_=>hardware,owner,input,output));
+            input.Send(FanWorker.Encode(new[]{Command(Gpu,0,55),Command(Gpu,overlapping?-1:1,70)}));
+            Check(task.Wait(5000) && task.Result==1,"overlap or a driver failure stops the batch");
+            input.End();
+            Check(hardware.Manual.All(value=>!value),"no output stays in manual mode after a failure");
+            Check(overlapping?hardware.Speeds.Count==0:hardware.Restored.OrderBy(i=>i).SequenceEqual(new[]{0,1}),
+                "reject group overlap before writing or restore both affected outputs");
         }
     }
 
@@ -159,6 +210,9 @@ static class CoolingControlTests
 
         VerifyPipeRelease(true);
         VerifyPipeRelease(false);
+        VerifyIndependentChannels();
+        VerifyBatchFailure(true);
+        VerifyBatchFailure(false);
         Console.WriteLine("CoolingControl tests passed");
     }
 

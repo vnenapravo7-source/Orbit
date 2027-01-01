@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -10,6 +12,9 @@ using System.Web.Script.Serialization;
 
 sealed class FanCommand
 {
+    public string Device { get; set; }
+    public int Fan { get; set; }
+    internal string Key { get {return FanTarget.KeyFor(Device,Fan);} }
     public int[] Points { get; set; }
     public double? Temperature { get; set; }
     public int Delay { get; set; }
@@ -22,10 +27,11 @@ sealed class FanCommand
 static class FanWorker
 {
     const int LifetimeMilliseconds=3000;
-    internal const int MaximumLine=2048;
+    internal const int MaximumChannels=32;
+    const int MaximumLine=65536;
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer { MaxJsonLength=MaximumLine, RecursionLimit=6 };
 
-    internal static string Encode(FanCommand frame) { return Json.Serialize(frame); }
+    internal static string Encode(FanCommand[] frame) { return Json.Serialize(frame); }
 
     static string ReadLine(TextReader reader)
     {
@@ -54,9 +60,9 @@ static class FanWorker
         catch (IOException) { }
     }
 
-    internal static int RunLease(IFanHardware gpu,int index,Process parent,TextReader input,TextWriter output)
+    internal static int RunLeases(Func<string,IFanHardware> open,Process parent,TextReader input,TextWriter output)
     {
-        var queue=new BlockingCollection<FanCommand>(1);
+        var queue=new BlockingCollection<FanCommand[]>(1);
         var clock=Stopwatch.StartNew();
         var reader=new Thread(delegate()
         {
@@ -65,9 +71,9 @@ static class FanWorker
                 string line;
                 while ((line=ReadLine(input))!=null)
                 {
-                    var next=Json.Deserialize<FanCommand>(line);
-                    if (next==null) break;
-                    FanCommand ignored;
+                    var next=Json.Deserialize<FanCommand[]>(line);
+                    if (next==null) throw new InvalidDataException("Нет списка каналов.");
+                    FanCommand[] ignored;
                     queue.TryTake(out ignored);
                     queue.TryAdd(next);
                 }
@@ -76,23 +82,44 @@ static class FanWorker
             finally { queue.CompleteAdding(); }
         }) { IsBackground=true };
         reader.Start();
-        FanLease lease=null;
+        var leases=new Dictionary<string,FanLease>(StringComparer.Ordinal);
         int exit=0;
         try
         {
             for (;;)
             {
-                FanCommand frame;
+                FanCommand[] frame;
                 if (!queue.TryTake(out frame,LifetimeMilliseconds))
                 {
                     if (!queue.IsAddingCompleted) Write(output,"warning","Управление остановлено. Окно охлаждения не отвечает.");
                     break;
                 }
                 if (queue.IsAddingCompleted || parent.HasExited) break;
-                var curve=new FanCurve(frame.Points);
-                if (lease==null) lease=new FanLease(gpu,index);
-                int speed=lease.Apply(curve,frame.Temperature,frame.Delay,frame.Hysteresis,clock.ElapsedMilliseconds);
-                Write(output,"active",speed.ToString(CultureInfo.InvariantCulture));
+                var keys=new HashSet<string>(StringComparer.Ordinal);
+                if (frame.Length>MaximumChannels || frame.Any(command=>
+                    command==null || !FanTarget.Valid(command.Device,command.Fan) || !keys.Add(command.Key)) ||
+                    frame.GroupBy(command=>command.Device,StringComparer.Ordinal).Any(group=>
+                        group.Count()>1 && group.Any(command=>command.Fan<0)))
+                    throw new InvalidDataException("Управление остановлено. Неверный или пересекающийся набор вентиляторов.");
+
+                foreach (string key in leases.Keys.Where(key=>!keys.Contains(key)).ToArray())
+                {
+                    leases[key].Dispose();
+                    leases.Remove(key);
+                    Write(output,"released",key);
+                }
+                foreach (var command in frame)
+                {
+                    var curve=new FanCurve(command.Points);
+                    FanLease lease;
+                    if (!leases.TryGetValue(command.Key,out lease))
+                    {
+                        lease=new FanLease(open(command.Device),command.Fan);
+                        leases.Add(command.Key,lease);
+                    }
+                    int speed=lease.Apply(curve,command.Temperature,command.Delay,command.Hysteresis,clock.ElapsedMilliseconds);
+                    Write(output,"active",command.Key+" "+speed.ToString(CultureInfo.InvariantCulture));
+                }
             }
         }
         catch (Exception e)
@@ -102,7 +129,7 @@ static class FanWorker
         }
         finally
         {
-            if (lease!=null)
+            foreach (var lease in leases.Values)
             {
                 try { lease.Dispose(); }
                 catch (Exception e) { Write(output,"error",e.Message); exit=2; }
@@ -118,33 +145,47 @@ static class FanWorker
         {
             try
             {
-                int pid,index;
-                if (args.Length!=4 || !Int32.TryParse(args[1],out pid) ||
-                    !Int32.TryParse(args[3],out index) || index< -1 || index>15 ||
-                    (!NvidiaFans.ValidId(args[2]) && !(index==0 && BoardRuntime.ValidId(args[2]))))
+                int pid;
+                if (args.Length!=2 || !Int32.TryParse(args[1],out pid))
                     throw new ArgumentException("Неверные параметры управления охлаждением.");
                 using (var parent=Process.GetProcessById(pid))
                 using (var input=new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false)))
+                using (var ownership=new Mutex(false,@"Local\sTools-BoardCooling"))
                 {
                     if (parent.HasExited) return 1;
-                    if(BoardRuntime.ValidId(args[2]))
+                    try
                     {
-                        using(var ownership=new Mutex(false,@"Local\sTools-BoardCooling"))
+                        if (!ownership.WaitOne(0)) throw new IOException("Охлаждением уже управляет другая сессия sTools.");
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        ownership.ReleaseMutex();
+                        throw new IOException("Предыдущий сеанс управления завершился аварийно. Проверьте прежний режим вентиляторов.");
+                    }
+                    BoardFans board=null;
+                    NvidiaFans nvidia=null;
+                    try
+                    {
+                        return RunLeases(id=>
                         {
-                            try
+                            if (BoardRuntime.ValidId(id))
                             {
-                                if(!ownership.WaitOne(0))throw new IOException("Охлаждением платы уже управляет другая сессия sTools.");
+                                if (board==null) board=new BoardFans();
+                                return board.Open(id);
                             }
-                            catch(AbandonedMutexException)
-                            {
-                                ownership.ReleaseMutex();
-                                throw new IOException("Предыдущий сеанс охлаждения завершился аварийно. Проверьте прежний режим вентилятора.");
-                            }
-                            try{using(var board=new BoardFans())return RunLease(board.Open(args[2]),index,parent,input,output);}
-                            finally{ownership.ReleaseMutex();}
+                            if (nvidia==null) nvidia=new NvidiaFans();
+                            return nvidia.Open(id);
+                        },parent,input,output);
+                    }
+                    finally
+                    {
+                        try { if (board!=null) board.Dispose(); }
+                        finally
+                        {
+                            try { if (nvidia!=null) nvidia.Dispose(); }
+                            finally { ownership.ReleaseMutex(); }
                         }
                     }
-                    using(var api=new NvidiaFans())return RunLease(api.Open(args[2]),index,parent,input,output);
                 }
             }
             catch (Exception e) { Write(output,"warning",e.Message); return 1; }
@@ -157,10 +198,15 @@ sealed class FanControlProcess : IDisposable
     readonly Process process;
     readonly BlockingCollection<string> outgoing=new BlockingCollection<string>(1);
     readonly TaskHandle tasks;
-    volatile string active="", warning="";
+    readonly ConcurrentDictionary<string,string> speeds=new ConcurrentDictionary<string,string>(StringComparer.Ordinal);
+    volatile string warning="";
     volatile bool stopping;
     internal string Warning { get { return warning; } }
-    internal string Speed { get { return active; } }
+    internal string Speed(FanTarget target)
+    {
+        string speed;
+        return speeds.TryGetValue(target.Key,out speed)?speed:"";
+    }
     internal bool Finished { get { return process.HasExited && tasks.ReadDone; } }
     internal bool Stopping { get { return stopping; } }
 
@@ -171,13 +217,11 @@ sealed class FanControlProcess : IDisposable
         internal TaskHandle(Thread writer,Thread reader) { Writer=writer; Reader=reader; }
     }
 
-    internal FanControlProcess(FanTarget target)
+    internal FanControlProcess()
     {
-        if (!NvidiaFans.ValidId(target.Gpu) && !target.Board) throw new ArgumentException("Вентилятор недоступен.");
         using (var owner=Process.GetCurrentProcess())
         {
-            var args="--fan-lease "+owner.Id.ToString(CultureInfo.InvariantCulture)+" "+target.Gpu+" "+
-                target.Fan.ToString(CultureInfo.InvariantCulture);
+            var args="--fan-lease "+owner.Id.ToString(CultureInfo.InvariantCulture);
             process=Process.Start(new ProcessStartInfo(Application.ExecutablePath,args) {
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
                 RedirectStandardOutput=true,StandardOutputEncoding=new UTF8Encoding(false)
@@ -214,7 +258,16 @@ sealed class FanControlProcess : IDisposable
             string line;
             while ((line=process.StandardOutput.ReadLine())!=null)
             {
-                if (line.StartsWith("active ",StringComparison.Ordinal)) active=line.Substring(7);
+                if (line.StartsWith("active ",StringComparison.Ordinal))
+                {
+                    int split=line.IndexOf(' ',7);
+                    if (split>7) speeds[line.Substring(7,split-7)]=line.Substring(split+1);
+                }
+                else if (line.StartsWith("released ",StringComparison.Ordinal))
+                {
+                    string removed;
+                    speeds.TryRemove(line.Substring(9),out removed);
+                }
                 else if (line.StartsWith("warning ",StringComparison.Ordinal)) warning=line.Substring(8);
                 else if (line.StartsWith("error ",StringComparison.Ordinal)) warning=line.Substring(6);
             }
@@ -224,7 +277,7 @@ sealed class FanControlProcess : IDisposable
         catch (Exception e) { if (!stopping) warning="Не удалось проверить состояние охлаждения. "+e.Message; }
         finally { tasks.ReadDone=true; }
     }
-    internal void Update(FanCommand value)
+    internal void Update(FanCommand[] value)
     {
         if (stopping || Finished) return;
         string unused;

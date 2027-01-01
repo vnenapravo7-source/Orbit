@@ -27,6 +27,19 @@ partial class Tool : Orbit
     readonly MediaChoice fanPicker=new MediaChoice("Выберите вентилятор",235);
     readonly Label fanState=Caption(32);
     FanControlProcess controls;
+    readonly Dictionary<string,ActiveCurve> activeCurves=new Dictionary<string,ActiveCurve>(StringComparer.Ordinal);
+    sealed class ActiveCurve
+    {
+        internal readonly FanTarget Target;
+        internal readonly Settings Settings;
+        internal readonly HashSet<string> Sensors;
+        internal ActiveCurve(FanTarget target,Settings settings)
+        {
+            Target=target;
+            Settings=settings;
+            Sensors=new HashSet<string>(settings.Sensors,StringComparer.Ordinal);
+        }
+    }
     LightingBridge lighting;
     LightingDialog lightingWindow;
     Task<OutputInventory> scan;
@@ -41,7 +54,7 @@ partial class Tool : Orbit
     readonly SensorFeed[] feeds;
     readonly ToolTip tips = new ToolTip { AutoPopDelay=12000, InitialDelay=420, ReshowDelay=120 };
     readonly Dictionary<string,Queue<double>> trends=new Dictionary<string,Queue<double>>();
-    MediaButton controlFan,remove,plus,minus;
+    MediaButton controlFan,stopFans,remove,plus,minus;
     Settings draft;
     string editName="";
     bool filling,stopped,refreshing,catalogReady;
@@ -74,9 +87,13 @@ partial class Tool : Orbit
         tips.SetToolTip(exchange,"Открыть кривую из JSON или добавить её в новую копию конфигурации FanControl");
         var controlRow=MediaStyle.Row();
         controlFan=new MediaButton("Применить кривую",176,ToggleControl,true) { Enabled=false };
+        stopFans=new MediaButton("Остановить все",139,StopAll) { Enabled=false };
         var rescan=new MediaButton("Найти устройства",145,ScanOutputs);
-        controlRow.Controls.AddRange(new Control[]{fanPicker,controlFan,rescan});
+        controlRow.Controls.AddRange(new Control[]{fanPicker,controlFan,stopFans,rescan});
         fanPicker.Enabled=false;
+        fanPicker.SelectedIndexChanged+=delegate { UpdateControl(false); };
+        tips.SetToolTip(controlFan,"Применить текущую кривую к выбранному каналу или вернуть его в автоматику. Правки графика применяются при следующем запуске канала.");
+        tips.SetToolTip(stopFans,"Вернуть автоматику всех каналов, которыми управляет sTools.");
         tips.SetToolTip(fanPicker,"Контроллеры платы и корпуса определяются аппаратным провайдером. Вентиляторы GPU определяются через NVML.");
         tips.SetToolTip(rescan,"Обновить список поддерживаемых устройств");
         fanState.Text="Поиск управляемых вентиляторов…";
@@ -138,13 +155,13 @@ partial class Tool : Orbit
         profiles.SelectedIndexChanged+=SelectProfile;
         mix.SelectedIndexChanged+=delegate { Edit(true); };
         manual.CheckedChanged+=delegate {
-            if (manual.Checked && controls!=null) controls.Stop();
+            if (manual.Checked) StopAll();
             Reset();
             UpdateControl(false);
         };
         FormClosing+=delegate(object sender,FormClosingEventArgs e)
         {
-            if (e.CloseReason==CloseReason.UserClosing && controls!=null) controls.Stop();
+            if (e.CloseReason==CloseReason.UserClosing) StopAll();
         };
         temp.ValueChanged+=delegate { Render(); };
         list.SelectedIndexChanged+=SelectSources;
@@ -206,31 +223,46 @@ partial class Tool : Orbit
         UpdateControl(false);
     }
 
+    void StopAll()
+    {
+        activeCurves.Clear();
+        if (controls!=null) controls.Stop();
+        UpdateControl(false);
+    }
+
     void ToggleControl()
     {
-        if (controls!=null)
+        var target=fanPicker.SelectedItem as FanTarget;
+        if (target==null || scan!=null || manual.Checked || controls!=null && controls.Stopping) return;
+        if (activeCurves.Remove(target.Key))
         {
-            controls.Stop();
-            UpdateControl(false);
+            if (activeCurves.Count==0) StopAll();
+            else { nextWrite=0; UpdateControl(true); }
             return;
         }
-        var target=fanPicker.SelectedItem as FanTarget;
-        if (target==null || scan!=null || manual.Checked) return;
-        if (selected.Count>0 && !SensorFeed.Temperature(list.Items.OfType<Sensor>(),selected,mix.SelectedIndex).HasValue)
+        if (activeCurves.Count>=FanWorker.MaximumChannels ||
+            activeCurves.Values.Any(curve=>curve.Target.Overlaps(target)))
+        {
+            Status("Остановите пересекающиеся кривые или выберите другой канал.");
+            return;
+        }
+        var settings=Current();
+        if (settings.Sensors.Length>0 && !SensorFeed.Temperature(list.Items.OfType<Sensor>(),
+            new HashSet<string>(settings.Sensors),settings.Mix).HasValue)
         {
             Status("Нет свежих показаний выбранных датчиков. Проверьте выбор.");
             return;
         }
         string message=target+"\r\n\r\n"+
-            (target.Board?"sTools применит кривую и будет следить за температурой процессора. ":
-                "sTools применит кривую и будет следить за температурой GPU. ")+
+            (target.Board?"Защитный датчик — температура процессора. ":"Защитный датчик — температура GPU. ")+
             "При остановке управления или потере связи sTools вернёт прежний режим работы. "+
             "Закройте другие программы управления вентиляторами.";
         if (MessageBox.Show(this,message,"Применить кривую охлаждения",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
         try
         {
-            controls=new FanControlProcess(target);
+            if (controls==null) controls=new FanControlProcess();
+            activeCurves.Add(target.Key,new ActiveCurve(target,settings));
             nextWrite=0;
             UpdateControl(true);
         }
@@ -248,35 +280,50 @@ partial class Tool : Orbit
             string warning=controls.Warning;
             controls.Dispose();
             controls=null;
+            activeCurves.Clear();
             fanState.Text=warning.Length==0 ? "Управление остановлено. Штатный режим восстановлен." : warning;
             tips.SetToolTip(fanState,fanState.Text);
         }
-        fanPicker.Enabled=controls==null && scan==null && fanPicker.Count>0;
-        controlFan.Enabled=controls==null ? fanPicker.Enabled && !manual.Checked : !controls.Stopping;
-        controlFan.Text=controls==null ? "Применить кривую" : controls.Stopping ? "Возврат автоматики…" : "Стоп · Автоматика";
+        var target=fanPicker.SelectedItem as FanTarget;
+        bool stopping=controls!=null && controls.Stopping;
+        bool active=target!=null && activeCurves.ContainsKey(target.Key);
+        fanPicker.Enabled=scan==null && fanPicker.Count>0;
+        controlFan.Enabled=fanPicker.Enabled && !manual.Checked && !stopping;
+        stopFans.Enabled=controls!=null && !stopping;
+        controlFan.Text=active ? "Вернуть автоматику" : "Применить кривую";
         if (controls==null) return;
-        if (controls.Stopping)
+        if (stopping)
         {
             fanState.Text="Возврат штатной автоматики…";
             return;
         }
-        double? degrees=SensorFeed.Temperature(list.Items.OfType<Sensor>(),selected,mix.SelectedIndex);
-        if (manual.Checked || selected.Count>0 && !degrees.HasValue)
-        {
-            controls.Stop();
-            Status("Управление остановлено: тестовый режим или потеря показаний датчика.");
-            return;
-        }
-        string speed=controls.Speed;
-        fanState.Text=speed.Length==0 ? "Проверка контроллера и защитного датчика…" :
-            "Кривая активна · цель "+speed+" %";
+
+        string speed=active?controls.Speed(target):"";
+        fanState.Text="Активные кривые · "+activeCurves.Count+
+            (speed.Length>0?"    Текущий канал · "+speed+" %":"");
+        string channels=String.Join("\n",activeCurves.Values.Select(curve=>curve.Target.ToString()));
+        if (tips.GetToolTip(fanState)!=channels) tips.SetToolTip(fanState,channels);
         long now=clock.ElapsedMilliseconds;
         if (!send || now<nextWrite) return;
         nextWrite=now+400;
-        controls.Update(new FanCommand {
-            Points=chart.Graph.Pack(), Temperature=selected.Count==0 ? null : degrees,
-            Delay=delay.Value, Hysteresis=band.Value
-        });
+        var batch=new List<FanCommand>(activeCurves.Count);
+        foreach (var binding in activeCurves.Values.ToArray())
+        {
+            var conf=binding.Settings;
+            double? degrees=SensorFeed.Temperature(list.Items.OfType<Sensor>(),binding.Sensors,conf.Mix);
+            if (binding.Sensors.Count>0 && !degrees.HasValue)
+            {
+                activeCurves.Remove(binding.Target.Key);
+                Status("Канал возвращается в автоматику. Пропали показания датчика · "+binding.Target.Label);
+                continue;
+            }
+            batch.Add(new FanCommand {
+                Device=binding.Target.Gpu, Fan=binding.Target.Fan, Points=conf.Curve,
+                Temperature=binding.Sensors.Count==0?null:degrees, Delay=conf.Delay, Hysteresis=conf.Hysteresis
+            });
+        }
+        if (batch.Count==0) StopAll();
+        else controls.Update(batch.ToArray());
     }
 
     protected override void StopModule()
@@ -434,7 +481,6 @@ partial class Tool : Orbit
     {
         try
         {
-            if(controls!=null)throw new InvalidOperationException("Перед импортом верните штатное управление вентиляторами.");
             using (var dialog=new OpenFileDialog { Filter="Профиль FanControl (*.json)|*.json",
                 Title="Выберите свою конфигурацию FanControl для импорта или создания копии",RestoreDirectory=true })
             {

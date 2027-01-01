@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -15,6 +16,13 @@ sealed class FanTarget
     {
         return Board?Label:Fan < 0 ? Label+" · Все вентиляторы" : Label+" · Вентилятор "+(Fan+1);
     }
+    internal string Key { get {return KeyFor(Gpu,Fan);} }
+    internal static string KeyFor(string device,int fan) { return device+"|"+fan.ToString(CultureInfo.InvariantCulture); }
+    internal static bool Valid(string device,int fan)
+    {
+        return NvidiaFans.ValidId(device) && fan>=-1 && fan<=15 || fan==0 && BoardRuntime.ValidId(device);
+    }
+    internal bool Overlaps(FanTarget other) { return Gpu==other.Gpu && (Fan==other.Fan || Fan<0 || other.Fan<0); }
     internal bool Same(FanTarget other) { return other!=null && Gpu==other.Gpu && Fan==other.Fan; }
 }
 
