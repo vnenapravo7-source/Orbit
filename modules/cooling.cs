@@ -411,24 +411,41 @@ partial class Tool : Orbit
     {
         try
         {
+            if(controls!=null)throw new InvalidOperationException("Перед импортом верните штатное управление вентиляторами.");
             using (var dialog=new OpenFileDialog { Filter="Профиль FanControl (*.json)|*.json",
                 Title="Выберите свою конфигурацию FanControl для импорта или создания копии",RestoreDirectory=true })
             {
                 string folder=Path.Combine(Root,"FanControl","291","app","Configurations");
                 if (Directory.Exists(folder)) dialog.InitialDirectory=folder;
                 if (dialog.ShowDialog(this)!=DialogResult.OK) return;
-                using (var form=new FanExchange(dialog.FileName,Current()))
+                var available=list.Items.OfType<Sensor>().ToArray();
+                using (var form=new FanExchange(dialog.FileName,Current(),available))
                 {
                     if (form.ShowDialog(this)!=DialogResult.OK) return;
                     if (form.Imported!=null)
                     {
-                        editName="";
-                        draft=form.Imported;
-                        draft.Sensors=selected.ToArray();
-                        draft.Mix=mix.SelectedIndex;
-                        RefreshProfiles(3);
-                        LoadSettings(draft);
-                        Status("Кривая открыта. Проверьте датчики и сохраните профиль, чтобы оставить изменения.");
+                        foreach(var entry in form.Imported)
+                        {
+                            if(entry.Source.Length==0)continue;
+                            var sensor=FanConfiguration.MatchSensor(entry.Source,available,false);
+                            entry.Settings.Sensors=new[]{sensor==null?entry.Source:sensor.Id};
+                        }
+                        if(form.OpenSelected)
+                        {
+                            editName="";
+                            draft=form.Imported[0].Settings;
+                            RefreshProfiles(3);
+                            LoadSettings(draft);
+                            Status("Кривая открыта. Проверьте датчики и сохраните профиль, чтобы оставить изменения.");
+                        }
+                        else
+                        {
+                            int imported=library.Import(form.Imported);
+                            int selectedProfile=editName.Length==0?profiles.SelectedIndex:presets.Length+
+                                Array.IndexOf(library.Names,editName);
+                            RefreshProfiles(selectedProfile);
+                            Status(imported==0?"Поддерживаемые кривые уже сохранены.":"Добавлено профилей · "+imported);
+                        }
                     }
                     else if (form.Exported!=null)
                         Status("Сохранено в "+Path.GetFileName(form.Exported)+". Выходы отключены. Откройте копию в FanControl.");
@@ -492,8 +509,8 @@ partial class Tool : Orbit
         var s=(Sensor)list.Items[i];
         Queue<double> data;
         string range="";
-        if (trends.TryGetValue(s.Id,out data) && data.Count>1)
-            range=String.Format("\nДиапазон {0:0.#}–{1:0.#} {2}",data.Min(),data.Max(),s.Fan?"об/мин":"°C");
+        if (s.HasReading && trends.TryGetValue(s.TrendKey,out data) && data.Count>1)
+            range=String.Format("\nДиапазон {0:0.#}–{1:0.#} {2}",data.Min(),data.Max(),s.Unit);
         tips.SetToolTip(list,s.Name+"\n"+s.Id+range);
     }
 
@@ -511,7 +528,7 @@ partial class Tool : Orbit
             e.Graphics.FillEllipse(brush,r.X+8,r.Y+r.Height/2-4,8,8);
         int gap=r.Right-right-12;
         Queue<double> points;
-        if (r.Width>=19*Font.Height && trends.TryGetValue(s.Id,out points) && points.Count>=2)
+        if (s.HasReading && r.Width>=19*Font.Height && trends.TryGetValue(s.TrendKey,out points) && points.Count>=2)
         {
             int w=Font.Height*3;
             gap-=w+8;
@@ -604,8 +621,9 @@ partial class Tool : Orbit
                 changed=true;
                 foreach (var sensor in feed.Current.Data)
                 {
+                    if(!sensor.HasReading)continue;
                     Queue<double> data;
-                    if (!trends.TryGetValue(sensor.Id,out data)) trends[sensor.Id]=data=new Queue<double>();
+                    if (!trends.TryGetValue(sensor.TrendKey,out data)) trends[sensor.TrendKey]=data=new Queue<double>();
                     data.Enqueue(sensor.Value);
                     while (data.Count>24) data.Dequeue();
                 }
@@ -616,7 +634,7 @@ partial class Tool : Orbit
         {
             var samples=feeds.Select(f=>f.Current).Where(s=>s!=null).ToArray();
             var data=samples.SelectMany(s=>s.Data).OrderBy(s=>s.Fan).ThenBy(s=>s.Name).ToList();
-            var ids=new HashSet<string>(data.Select(s=>s.Id));
+            var ids=new HashSet<string>(data.Where(s=>s.HasReading).Select(s=>s.TrendKey));
             foreach (string key in trends.Keys.Where(k=>!ids.Contains(k)).ToArray()) trends.Remove(key);
             string note=samples.Length<feeds.Length ? "Поиск датчиков…" :
                 samples.Select(s=>s.Note).FirstOrDefault(n=>!String.IsNullOrEmpty(n)) ??
@@ -634,7 +652,7 @@ static class CoolingTest
     {
         if (!success) throw new Exception("FanPreview assertion failed");
     }
-    public static void Main()
+    public static void Main(string[] args)
     {
         for (int p = 0; p < 3; p++)
         {
@@ -666,6 +684,13 @@ static class CoolingTest
         Check(rejected);
         Console.WriteLine("FanPreview tests passed");
         CoolingControlTests.Run();
+        if(args.Length==1)
+        {
+            var config=new FanConfiguration(CoolingProfiles.ReadConfig(args[0]));
+            Check(config.Channels.Length>0 && config.Graphs.Length>0);
+            Console.WriteLine("FanControl v"+config.Version+": "+config.Channels.Length+" channels, "+
+                config.Graphs.Length+" compatible curves.");
+        }
     }
 }
 #endif

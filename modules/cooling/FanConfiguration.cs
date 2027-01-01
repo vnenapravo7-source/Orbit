@@ -18,10 +18,12 @@ sealed class FanConfiguration
     readonly HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly SortedSet<string> sources = new SortedSet<string>(StringComparer.Ordinal);
     readonly List<Entry> graphs = new List<Entry>();
+    readonly List<Channel> channels = new List<Channel>();
     internal int Version { get { return version; } }
     internal bool CanExport { get { return version >= 270 && version <= 291 && root.ContainsKey("FanControl") && sources.Count > 0; } }
     internal string[] Sources { get { return sources.ToArray(); } }
     internal Entry[] Graphs { get { return graphs.ToArray(); } }
+    internal Channel[] Channels { get { return channels.ToArray(); } }
     internal int CurveCount { get { return Items(app,"FanCurves").Length; } }
     internal sealed class Entry
     {
@@ -29,6 +31,20 @@ sealed class FanConfiguration
         internal Tool.Settings Settings;
         internal bool Adjusted;
         public override string ToString() { return Name+" · "+Kind; }
+    }
+    internal sealed class Channel
+    {
+        internal string Name, Id, SensorId, Curve;
+        internal bool Hidden;
+        public override string ToString(){return Name+(Hidden?" · скрыт":"");}
+    }
+
+    internal static Sensor MatchSensor(string source,IEnumerable<Sensor> available,bool fan)
+    {
+        if(String.IsNullOrEmpty(source))return null;
+        var matches=available.Where(s=>s.Fan==fan &&
+            (s.Id==source || s.SourceId==source)).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
     }
 
     static JavaScriptSerializer Json()
@@ -70,6 +86,11 @@ sealed class FanConfiguration
         if (String.IsNullOrWhiteSpace(id) || id.Length > 512 || id.Any(Char.IsControl)) return "";
         return id;
     }
+    static string SafeText(object raw)
+    {
+        var name=raw as string;
+        return String.IsNullOrWhiteSpace(name) || name.Length>128 || name.Any(Char.IsControl)?null:name;
+    }
     static void CheckData(object value)
     {
         var node = value as Map;
@@ -95,6 +116,20 @@ sealed class FanConfiguration
             NumberStyles.None,CultureInfo.InvariantCulture,out version) || version < 100 || version > 291)
             throw new InvalidDataException("Эта версия FanControl не поддерживается. Нужен файл из выпуска до 291 включительно.");
         app = Dict(Value(root,"FanControl") ?? Value(root,"Main"));
+        if(Value(app,"Controls")!=null)
+        {
+            var identifiers=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var raw in Items(app,"Controls"))
+            {
+                var row=Dict(raw);
+                string id=Source(row);
+                if(id.Length==0 || !identifiers.Add(id))continue;
+                var curve=Value(row,"SelectedFanCurve") as Map;
+                channels.Add(new Channel{Id=id,Name=SafeText(Value(row,"NickName"))??id,
+                    SensorId=Source(Value(row,"PairedFanSensor")),Curve=curve==null?null:SafeText(Value(curve,"Name")),
+                    Hidden=Object.Equals(Value(row,"IsHidden"),true)});
+            }
+        }
         foreach (var key in new[]{"TemperatureSensors","CustomSensors"})
         {
             if (Value(app,key)==null) continue;

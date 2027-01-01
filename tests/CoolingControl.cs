@@ -89,6 +89,29 @@ static class CoolingControlTests
 
     internal static void Run()
     {
+        var fixture=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"Controls\":["+
+            "{\"Identifier\":\"control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
+            "\"SelectedFanCurve\":{\"Name\":\"Flat\"},\"Enable\":true}],"+
+            "\"FanCurves\":[{\"Name\":\"Flat\",\"Percent\":42},{\"Name\":\"Custom\",\"Percent\":70}]}}");
+        var channel=fixture.Channels.Single();
+        Check(channel.Id=="control/0" && channel.SensorId=="fan/0" && channel.Curve=="Flat","read the configured channel and its linked identifiers");
+        var sensor=new Sensor {Id="Provider:fan/0",SourceId="fan/0",Fan=true};
+        Check(FanConfiguration.MatchSensor(channel.SensorId,new[]{sensor},true)==sensor &&
+            FanConfiguration.MatchSensor("fan/1",new[]{sensor},true)==null &&
+            FanConfiguration.MatchSensor(channel.SensorId,new[]{sensor,sensor},true)==null,
+            "map unambiguous exact sensor IDs only");
+        string directory=Path.Combine(Path.GetTempPath(),"sTools-FanImport-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var bank=new CoolingProfiles(directory);
+            bank.Save("Flat",Tool.Settings.From(FanCurve.Preset(0)));
+            Check(bank.Import(fixture.Graphs)==2 && bank.Import(fixture.Graphs)==0,"import all supported curves without overwriting or duplicating");
+            var loaded=new CoolingProfiles(directory);
+            loaded.LoadCatalog();
+            Check(loaded.Contains("Flat (2)") && loaded.Contains("Custom") && loaded.Contains("Flat"),"persist imported curves");
+        }
+        finally{Directory.Delete(directory,true);}
         var readings=new SensorSample();
         NvidiaReadings.AddFans(readings,"gpu-a","GPU A",3,i=>i==0?(uint?)800:null,
             i=>i==1?(uint?)36:null,()=>45);

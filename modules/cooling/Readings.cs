@@ -9,10 +9,13 @@ using System.Threading.Tasks;
 
 sealed class Sensor
 {
-    internal string Id, Name;
+    internal string Id, Name, SourceId;
     internal bool Fan, Percent;
+    internal bool HasReading=true;
     internal double Value;
-    internal string Reading { get { return Value.ToString(Fan?"F0":"F1")+(Fan?(Percent?" %":" об/мин"):" °C"); } }
+    internal string Unit { get { return Fan?(Percent?"%":"об/мин"):"°C"; } }
+    internal string TrendKey { get { return Id+"\n"+Unit; } }
+    internal string Reading { get { return HasReading?Value.ToString(Fan?"F0":"F1")+" "+Unit:"Нет показаний"; } }
     public override string ToString() { return Name+"   "+Reading; }
 }
 
@@ -61,7 +64,7 @@ sealed class SensorSample
         var sample=new SensorSample();
         sample.Query(provider,"SELECT * FROM Sensor WHERE SensorType='Temperature' OR SensorType='Fan'",m=>
             m["Value"]==null || m["Identifier"]==null ? null : new Sensor {
-                Id=provider+":"+m["Identifier"], Name=m["Name"]+" · "+m["Parent"],
+                Id=provider+":"+m["Identifier"], SourceId=Convert.ToString(m["Identifier"]),Name=m["Name"]+" · "+m["Parent"],
                 Fan=(string)m["SensorType"]=="Fan",Value=Convert.ToDouble(m["Value"]) });
         return sample;
     }
@@ -93,9 +96,9 @@ sealed class SensorSample
     {
         var sample=new SensorSample();
         sample.Query("CIMV2","SELECT DeviceID,Name,DesiredSpeed FROM Win32_Fan",m=>
-            m["DeviceID"]==null || m["DesiredSpeed"]==null ? null : new Sensor {
+            m["DeviceID"]==null ? null : new Sensor {
                 Id="Win32Fan:"+m["DeviceID"],Name=(m["Name"]??m["DeviceID"])+" · цель ACPI",
-                Fan=true,Value=Convert.ToDouble(m["DesiredSpeed"]) });
+                Fan=true,HasReading=m["DesiredSpeed"]!=null,Value=Convert.ToDouble(m["DesiredSpeed"]) });
         return sample;
     }
 

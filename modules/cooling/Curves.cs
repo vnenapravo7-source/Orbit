@@ -276,4 +276,30 @@ sealed class CoolingProfiles
         Write(catalog,next,1024*1024);
         profiles.Remove(name);
     }
+
+    internal int Import(IEnumerable<FanConfiguration.Entry> entries)
+    {
+        var next=new SortedDictionary<string,Tool.Settings>(profiles,profiles.Comparer);
+        var json=new JavaScriptSerializer();
+        foreach(var entry in entries)
+        {
+            entry.Settings.Validate();
+            string stem=entry.Name.Trim().Replace("&","");
+            if(stem.Length>34)stem=stem.Substring(0,34).TrimEnd();
+            if(!ValidName(stem))stem="FanControl";
+            string name=stem;
+            string encoded=json.Serialize(entry.Settings);
+            int suffix=2;
+            while(next.ContainsKey(name) && json.Serialize(next[name])!=encoded)
+                name=stem+" ("+(suffix++)+")";
+            if(next.ContainsKey(name))continue;
+            if(next.Count>=Limit)throw new InvalidDataException("Для всех кривых не хватает места. В каталоге доступно 24 профиля.");
+            next.Add(name,entry.Settings);
+        }
+        int added=next.Count-profiles.Count;
+        if(added==0)return 0;
+        Write(catalog,next,1024*1024);
+        foreach(var item in next)profiles[item.Key]=item.Value;
+        return added;
+    }
 }

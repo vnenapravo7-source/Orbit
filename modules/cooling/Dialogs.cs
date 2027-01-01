@@ -52,9 +52,12 @@ sealed class FanExchange : Orbit
     readonly Tool.Settings current;
     readonly TextBox name=new TextBox { Text="sTools", MaxLength=40, AccessibleName="Имя новой кривой" };
     readonly MediaChoice input=new MediaChoice("Кривая из файла",400);
+    readonly MediaChoice channels=new MediaChoice("Вентилятор из файла",400);
     readonly MediaChoice source=new MediaChoice("Датчик в FanControl",400);
-    readonly Label importNote=Caption(66),exportNote=Caption(68);
-    internal Tool.Settings Imported { get; private set; }
+    readonly Label importNote=Caption(54),exportNote=Caption(60),channelNote=Caption(65);
+    readonly Sensor[] available;
+    internal FanConfiguration.Entry[] Imported { get; private set; }
+    internal bool OpenSelected { get; private set; }
     internal string Exported { get; private set; }
 
     static Label Caption(int height)
@@ -73,29 +76,38 @@ sealed class FanExchange : Orbit
         row.Controls.AddRange(new Control[]{field,label});
         return row;
     }
-    internal FanExchange(string path,Tool.Settings settings)
+    internal FanExchange(string path,Tool.Settings settings,Sensor[] available)
     {
+        this.available=available;
         current=settings;
         folder=Path.GetDirectoryName(path);
         file=new FanConfiguration(CoolingProfiles.ReadConfig(path));
         Text="Кривые FanControl "+file.Version;
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
         Padding=new Padding(20,0,20,16);
-        ClientSize=new Size(636,469);
+        ClientSize=new Size(636,570);
         var head=Caption(34);
         head.ForeColor=Ink;
-        head.Text=Path.GetFileName(path)+"   ·   для импорта "+file.Graphs.Length+" из "+file.CurveCount;
+        head.Text="Кривые · "+file.Graphs.Length+" из "+file.CurveCount+"   ·   Каналы в файле · "+file.Channels.Length;
         input.Set(file.Graphs,0);
         input.Enabled=input.Count>0;
         input.SelectedIndexChanged+=delegate { Describe(); };
         var import=new MediaButton("Открыть в sTools",183,delegate {
             var graph=input.SelectedItem as FanConfiguration.Entry;
             if (graph==null) return;
-            Imported=graph.Settings;
+            Imported=new[]{graph};
+            OpenSelected=true;
             DialogResult=DialogResult.OK;
-        },true) { Enabled=input.Enabled };
+        }) { Enabled=input.Enabled };
+        var importAll=new MediaButton("Импортировать все",186,delegate{
+            Imported=file.Graphs;
+            DialogResult=DialogResult.OK;
+        },true){Enabled=input.Enabled};
         var importBar=new FlowLayoutPanel { Dock=DockStyle.Top,Height=46,FlowDirection=FlowDirection.RightToLeft };
-        importBar.Controls.Add(import);
+        importBar.Controls.AddRange(new Control[]{import,importAll});
+        channels.Set(file.Channels,0);
+        channels.Enabled=channels.Count>0;
+        channels.SelectedIndexChanged+=delegate{DescribeChannel();};
         var section=Caption(40);
         section.ForeColor=Ink;
         section.Text="Добавить текущую кривую sTools в копию файла";
@@ -110,9 +122,21 @@ sealed class FanExchange : Orbit
         var cancel=new MediaButton("Закрыть",116,()=>DialogResult=DialogResult.Cancel);
         row.Controls.AddRange(new Control[]{create,cancel});
         Controls.AddRange(new Control[]{exportNote,Pair("Датчик",source),Pair("Имя кривой",new MediaInput(name)),
-            section,importBar,importNote,Pair("Кривая из файла",input),head,row});
+            section,importBar,importNote,Pair("Кривая из файла",input),
+            channelNote,Pair("Канал из файла",channels),head,row});
         CancelButton=cancel;
         Describe();
+        DescribeChannel();
+    }
+    void DescribeChannel()
+    {
+        var channel=channels.SelectedItem as FanConfiguration.Channel;
+        if(channel==null){channelNote.Text="В файле нет каналов с идентификатором.";return;}
+        var sensor=FanConfiguration.MatchSensor(channel.SensorId,available,true);
+        channelNote.Text="Кривая · "+(channel.Curve??"нет")+"   ·   "+
+            (channel.SensorId.Length==0?"Датчик не назначен":
+                sensor==null?"Парный датчик сейчас не найден":"Датчик · "+sensor.Reading)+
+            "\r\n"+channel.Id;
     }
     void Describe()
     {
@@ -122,7 +146,9 @@ sealed class FanExchange : Orbit
             importNote.Text="Можно импортировать график, линию или постоянный процент. В файле нет совместимой кривой.";
             return;
         }
-        importNote.Text="Точек в кривой — "+graph.Settings.Graph().Count+". Датчики выберите в sTools отдельно. "+
+        importNote.Text="Точек в кривой — "+graph.Settings.Graph().Count+". "+
+            (graph.Source.Length==0?"":FanConfiguration.MatchSensor(graph.Source,available,false)==null?
+                "Исходный датчик не найден. ":"Найден исходный датчик. ")+
             (graph.Adjusted ?
                 "Адаптация до целых значений, от 20 %. Рост без задержки, с 90 °C всегда 100 %." :
                 "Исходная конфигурация останется без изменений.");
