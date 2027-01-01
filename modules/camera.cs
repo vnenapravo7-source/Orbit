@@ -34,7 +34,7 @@ partial class Tool : Orbit
 
     readonly MediaChoice devices=new MediaChoice("Выберите камеру",224),
         rate=new MediaChoice("Частота",90,"30 к/с","60 к/с"),
-        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p","Вход · Windows"),
+        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p","Windows"),
         orientation=new MediaChoice("Поворот",86,"0°","90°","180°","270°"),
         zoom=new MediaChoice("Масштаб",90,"100 %","125 %","150 %","175 %","200 %"),
         engine=new MediaChoice("Обработка",94,"GPU","CPU","Авто"),
@@ -798,7 +798,7 @@ partial class Tool : Orbit
         telemetryRate=String.Format("вход {0:0.#}  ·  экран {1:0.#} к/с  ·  {2}",input/seconds,shown/seconds,speed);
         RefreshTelemetry();
         string scaling=new[]{"полное качество","снижена нагрузка","приоритет частоты"}[session.QualityTier];
-        string info=(size.SelectedIndex==4?"Вход · формат драйвера. ":"Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". ")+"Режим устройства "+
+        string info=(size.SelectedIndex==4?"Вход · Windows. ":"Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". ")+"Режим устройства "+
             camera.Size.Width+" × "+camera.Size.Height+(camera.NegotiatedRate>0?", "+camera.NegotiatedRate.ToString("0.#")+" к/с. ":". Частота не указана. ")+
             "Обработка кадра "+speed+" · "+scaling+".";
         if(size.SelectedIndex!=4 && camera.Size.Height!=CaptureHeight)

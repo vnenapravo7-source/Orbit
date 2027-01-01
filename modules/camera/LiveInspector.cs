@@ -145,7 +145,7 @@ partial class Tool
             var id=fetching.Keys.First();
             text="Загрузка · "+CameraTable.Features.Single(i=>i.Flag==id).Name+" · "+percentages[id]+"%";
         }
-        else if(session==null)text="Выберите камеру и нажмите «Включить». Эффекты можно сочетать.";
+        else if(session==null)text="";
         else if(sample==null)text="Подготовка видео…";
         else if(sample.Failed!=0 || sample.Paused!=0)
         {
