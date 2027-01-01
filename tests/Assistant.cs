@@ -255,6 +255,17 @@ partial class Tool
         }
         foreach (var value in new[]{"ghbdtn\t","ghbdtn\n","ghbdtn    ","  "})
             Check(WordStart(value,value.Length)==value.Length, "do not cross whitespace");
+        bool automatic,backspace;
+        ParseLayoutPreference("1",out automatic,out backspace);
+        Check(automatic && !backspace,"retain the previous auto-layout setting");
+        ParseLayoutPreference(LayoutPreference(false,true),out automatic,out backspace);
+        Check(!automatic && backspace,"remember the Backspace preference while autocorrection is off");
+        var correction=new Target{window=(IntPtr)1,handle=(IntPtr)2,plain=true,text="привет ",start=5,end=12,selection=12,selectionEnd=12};
+        var after=AfterBackspace(correction);
+        Check(after!=null && after.text=="привет" && after.end==11 && after.selection==11 && after.start==5,
+            "undo uses the word and caret after the editor deletes the delimiter");
+        var wrong=new Target{window=correction.window,handle=correction.handle,plain=true,text="приве",start=5,end=10,selection=10,selectionEnd=10};
+        Check(!Match(after,wrong),"repeated Backspace cannot replace a different selection or word");
         Console.WriteLine("Assistant tests "+checks);
         if (!args.Contains("--view")) return;
         using(var app=new Tool())

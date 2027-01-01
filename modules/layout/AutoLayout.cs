@@ -24,7 +24,7 @@ partial class Tool
     {
         if(on && layoutHook==IntPtr.Zero)
         {
-            layoutCallback=SpaceReleased;
+            layoutCallback=LayoutKeyReleased;
             layoutHook=SetWindowsHookEx(13,layoutCallback,GetModuleHandle(null),0);
             if(layoutHook==IntPtr.Zero)
                 throw new Win32Exception(Marshal.GetLastWin32Error(),"Windows не разрешила отслеживать пробел для автосмены раскладки.");
@@ -37,17 +37,27 @@ partial class Tool
         }
     }
 
-    // Only physical Space is observed. No letters, passwords, or keystroke history.
-    IntPtr SpaceReleased(int code,IntPtr message,IntPtr data)
+    // Let the editor handle physical Space and Backspace normally before
+    // inspecting the resulting selection. No text is captured by the hook.
+    IntPtr LayoutKeyReleased(int code,IntPtr message,IntPtr data)
     {
-        if(code>=0 && message==(IntPtr)0x101 && Marshal.ReadInt32(data)==32 &&
+        if(code>=0 && message==(IntPtr)0x101 &&
            (Marshal.ReadInt32(data,8)&0x10)==0 && !layoutQueued && !running && !stopping &&
            autoLayout && CurrentModifiers()==0)
         {
-            layoutQueued=true;
-            IntPtr window=GetForegroundWindow();
-            try { BeginInvoke((Action)(()=>TryWordAfterSpace(window))); }
-            catch(InvalidOperationException) { layoutQueued=false; }
+            int key=Marshal.ReadInt32(data);
+            if(key==32)
+            {
+                IntPtr window=GetForegroundWindow();
+                layoutQueued=true;
+                try { BeginInvoke((Action)(()=>TryWordAfterSpace(window))); }
+                catch(InvalidOperationException) { layoutQueued=false; }
+            }
+            else if(key==8 && undoWithBackspace && lastCorrection!=null && lastCorrection.Result.window==GetForegroundWindow())
+            {
+                try { BeginInvoke((Action)(()=>RestoreCorrection(true))); }
+                catch(InvalidOperationException) {lastCorrection=null;}
+            }
         }
         return CallNextHookEx(layoutHook,code,message,data);
     }
@@ -126,7 +136,18 @@ partial class Tool
         LanguageRequest(current,next);
     }
 
-    async void UndoLayout()
+    void UndoLayout() { RestoreCorrection(false); }
+
+    static Target AfterBackspace(Target expected)
+    {
+        if(expected==null || !expected.plain || expected.text.Length<2 || !expected.text.EndsWith(" ",StringComparison.Ordinal) ||
+           expected.selection!=expected.end || expected.selectionEnd!=expected.end)return null;
+        return new Target{window=expected.window,handle=expected.handle,start=expected.start,end=expected.end-1,
+            selection=expected.end-1,selectionEnd=expected.end-1,plain=true,position=expected.position,
+            text=expected.text.Substring(0,expected.text.Length-1)};
+    }
+
+    async void RestoreCorrection(bool backspace)
     {
         if(running || stopping) return;
         var correction=lastCorrection;
@@ -135,12 +156,15 @@ partial class Tool
         running=true;
         try
         {
-            for(int i=0;i<100 && !HotkeyReleased(Keys.U);i++) await Task.Delay(10);
-            if(!HotkeyReleased(Keys.U) || stopping || !autoLayout) return;
-            var expected=correction.Result;
+            if(backspace)await Task.Delay(45);
+            else for(int i=0;i<100 && !HotkeyReleased(Keys.U);i++) await Task.Delay(10);
+            if(stopping || !autoLayout || (backspace?!undoWithBackspace:!HotkeyReleased(Keys.U)))return;
+            var expected=backspace?AfterBackspace(correction.Result):correction.Result;
+            if(expected==null || backspace && !correction.Original.EndsWith(" ",StringComparison.Ordinal))return;
+            string original=backspace?correction.Original.Substring(0,correction.Original.Length-1):correction.Original;
             var current=await Task.Run(()=>ReadTarget(expected.window,true,true));
             if(!stopping && Match(expected,current) && GetForegroundWindow()==expected.window &&
-                CurrentModifiers()==0 && NativeReplace(current,correction.Original))
+                CurrentModifiers()==0 && NativeReplace(current,original))
             {
                 LanguageRequest(current,correction.Layout);
                 Note("Раскладка восстановлена",current.position);

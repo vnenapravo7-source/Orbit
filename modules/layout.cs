@@ -82,23 +82,54 @@ partial class Tool : Orbit
             MediaStyle.Label(title,602-width));
     }
     readonly string autoPath=Path.Combine(Root,"layout-auto.txt");
-    bool autoLayout;
+    bool autoLayout,undoWithBackspace;
+    static string LayoutPreference(bool automatic,bool backspace)
+    {
+        return (automatic?"1":"0")+(backspace?"B":"");
+    }
+    static void ParseLayoutPreference(string text,out bool automatic,out bool backspace)
+    {
+        automatic=text=="1" || text=="1B";
+        backspace=text=="0B" || text=="1B";
+    }
     void LayoutSettings()
     {
         Tab("Раскладка",124);
         ShortcutRow(Keys.L,"Исправить раскладку RU ↔ EN","Выделите текст или поставьте курсор после слова.");
         ShortcutRow(Keys.U,"Отменить автозамену","Сразу после исправления нажмите сочетание. Оно вернёт исходный текст и прежнюю раскладку.");
         var automatic=new MediaCheck("Автоматически исправлять раскладку RU ↔ EN",Line,autoLayout);
+        var backspace=new MediaCheck("Отменять автозамену по Backspace",Line,undoWithBackspace){Enabled=autoLayout};
         var hints=new MediaCheck("Подсказывать раскладку у курсора",Line,File.Exists(hintPath) && File.ReadAllText(hintPath)=="1");
+        bool updating=false;
         automatic.CheckedChanged+=delegate {
+            if(updating)return;
             try
             {
                 WatchLayout(automatic.Checked);
-                Write(autoPath,automatic.Checked?"1":"0");
+                Write(autoPath,LayoutPreference(automatic.Checked,undoWithBackspace));
                 autoLayout=automatic.Checked;
+                backspace.Enabled=autoLayout;
                 SetHints(hints.Checked);
             }
-            catch(Exception e) { WatchLayout(autoLayout); Info(e.Message); }
+            catch(Exception e)
+            {
+                WatchLayout(autoLayout);
+                updating=true;automatic.Checked=autoLayout;updating=false;
+                Info(e.Message);
+            }
+        };
+        backspace.CheckedChanged+=delegate {
+            if(updating)return;
+            try
+            {
+                Write(autoPath,LayoutPreference(autoLayout,backspace.Checked));
+                undoWithBackspace=backspace.Checked;
+            }
+            catch(Exception e)
+            {
+                updating=true;backspace.Checked=undoWithBackspace;updating=false;
+                Info(e.Message);
+            }
         };
         hints.CheckedChanged+=delegate {
             try { Write(hintPath,hints.Checked?"1":"0"); SetHints(hints.Checked); }
@@ -106,6 +137,7 @@ partial class Tool : Orbit
         };
         SetHints(hints.Checked);
         Row(automatic);
+        Row(backspace);
         Row(hints);
         Row(Description("Автозамена срабатывает после пробела в поддерживаемых полях Windows, когда исправленное слово распознано уверенно.",46));
     }
@@ -120,7 +152,7 @@ partial class Tool : Orbit
             Hotkey(Keys.U,UndoLayout);
             RegisterTranslation();
         }
-        autoLayout=File.Exists(autoPath) && File.ReadAllText(autoPath)=="1";
+        ParseLayoutPreference(File.Exists(autoPath)?File.ReadAllText(autoPath):"",out autoLayout,out undoWithBackspace);
         string layoutError=null;
         if(autoLayout && monitorInput && Environment.OSVersion.Platform==PlatformID.Win32NT)
         {
