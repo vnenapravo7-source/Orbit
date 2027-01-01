@@ -188,6 +188,7 @@ export component Dashboard inherits Rectangle {
     in property<[Device]> audio;
     in property<[Device]> screens;
     in property<[Device]> batteries;
+    in property<[Device]> home-favorites;
     in property<bool> guarded;
     in property<int> ceiling;
     in property<bool> sync;
@@ -295,7 +296,7 @@ export component Dashboard inherits Rectangle {
         x:root.width - root.panel-width + 1px;y:4px;width:root.panel-width - 5px;height:root.height - 9px;
         card:root.selected;position<=>root.detail-y;
         removal<=>root.removal;downloading:root.downloading;cleaning:root.cleaning;
-        audio:root.audio;screens:root.screens;batteries:root.batteries;
+        audio:root.audio;screens:root.screens;batteries:root.batteries;home-favorites:root.home-favorites;
         guarded:root.guarded;ceiling:root.ceiling;sync:root.sync;widget-enabled:root.widget-enabled;
         camera-active:root.camera-active;camera-frame:root.camera-frame;camera-blur:root.camera-blur;
         camera-power:root.camera-power;camera-rvm:root.camera-rvm;camera-note:root.camera-note;thumbnail:root.thumbnail;

@@ -379,6 +379,7 @@ pub fn start(
     cmd.env("STOOLS_KEYS", keys);
     cmd.env("STOOLS_STYLE", if mint { "mint" } else { "classic" });
     cmd.env_remove("STOOLS_QUICK")
+        .env_remove("STOOLS_HOME_QUICK")
         .env_remove("STOOLS_CAMERA_QUICK");
     if id == "camera" {
         cmd.env("STOOLS_CAMERA_QUICK", "1")
@@ -386,6 +387,9 @@ pub fn start(
             .stdout(Stdio::piped());
     } else if accepts_actions(id) {
         cmd.env("STOOLS_QUICK", "1").stdin(Stdio::piped());
+        if id == "home" {
+            cmd.env("STOOLS_HOME_QUICK", "1").stdout(Stdio::piped());
+        }
     }
     if id == "desktop" {
         cmd.env(

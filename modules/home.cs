@@ -126,12 +126,14 @@ partial class Tool : Orbit
     protected override void StartModule()
     {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        StartQuickSnapshot();
         if(Environment.OSVersion.Platform==PlatformID.Win32NT)Hotkey(Keys.H,ChooseScenario);
         timer=Every(1000,RefreshWhenDue);
         RestoreToken();
     }
     protected override void CatalogAction(char action,int pid)
     {
+        if(action=='J') { RunFavorite(TakeHomeSelection()); return; }
         if(action=='Q' && connected && data!=null && !stopping) {
             RefreshQuick();
             quick.Show(Cursor.Position);
@@ -150,6 +152,7 @@ partial class Tool : Orbit
         stopping=true;
         if(timer!=null)timer.Dispose();
         AbortRequest();
+        DisposeQuickSnapshot();
         token.Clear();
         tray.Visible=false;
         tray.Dispose();quick.Dispose();help.Dispose();
@@ -180,6 +183,7 @@ partial class Tool : Orbit
         connect.Enabled=token.Enabled=remember.Enabled=update.Enabled=!busy;
         cards.Enabled=connected && !busy && !stale;
         tray.Visible=connected && data!=null && data.Items.Count>0;
+        PublishQuickSnapshot();
         if(cards.Visible)SizeCards();
     }
     static string FavoriteKey(string key)
@@ -222,6 +226,7 @@ partial class Tool : Orbit
         finally {if(File.Exists(tmp))File.Delete(tmp);}
         flags.Clear();flags.UnionWith(next);
         RefreshQuick();
+        PublishQuickSnapshot();
         return flags.Contains(key);
     }
     void ClearQuick()
@@ -394,7 +399,7 @@ partial class Tool : Orbit
             }
         }
         catch(Exception ex){Status("Проверьте параметры устройства. "+ex.GetBaseException().Message);}
-        finally {confirming=false;}
+        finally {confirming=false;PublishQuickSnapshot();}
     }
     protected override void Dispose(bool disposing)
     {
@@ -460,6 +465,38 @@ partial class Tool : Orbit
            ValidToken("abc\r\nHeader:a") || FavoriteKey("x").Length!=64 ||
            FromHsv(120,100,100).ToArgb()!=Color.Lime.ToArgb() || FromHsv(240,100,100).ToArgb()!=Color.Blue.ToArgb())
             throw new Exception("Invalid input accepted");
+        using(var app=new Tool())
+        {
+            app.data=house;
+            app.connected=true;
+            string lampKey=FavoriteKey("devices/lamp"), groupKey=FavoriteKey("groups/lights"), sceneKey=FavoriteKey("scenarios/morning");
+            app.favorites.Clear();app.hidden.Clear();
+            app.favorites.UnionWith(new[]{lampKey,groupKey,sceneKey,FavoriteKey("devices/sensor")});
+            var cards=app.CardFavorites().ToArray();
+            var lampCard=cards.Single(row=>row.id==lampKey);
+            var groupCard=cards.Single(row=>row.id==groupKey);
+            var sceneCard=cards.Single(row=>row.id==sceneKey);
+            var snapshot=serializer.DeserializeObject(serializer.Serialize(cards)) as object[];
+            if(snapshot==null || snapshot.Length!=cards.Length ||
+               !snapshot.Cast<Row>().All(row=>row.ContainsKey("title") && row.ContainsKey("mode") && !row.ContainsKey("Target")))
+                throw new Exception("Unexpected favorites card payload");
+            if(cards.Length!=3 || lampCard.mode!=0 || groupCard.mode!=3 || sceneCard.mode!=2 ||
+               BuildFavoriteCommand(lampCard,'0')!=null || BuildFavoriteCommand(lampCard,'1').Path!="devices/actions" ||
+               BuildFavoriteCommand(groupCard,'0').Path!="devices/actions" ||
+               BuildFavoriteCommand(sceneCard,'S').Path!="scenarios/morning/actions" || BuildFavoriteCommand(sceneCard,'1')!=null)
+                throw new Exception("Unexpected favorites card action");
+            app.hidden.Add(lampKey);
+            app.stale=true;
+            if(app.CardFavorites().Any(row=>row.id==lampKey || row.ready))throw new Exception("Hidden or stale commands were exposed");
+            app.data=new HouseData(HomeFixture());
+            app.stale=false;
+            app.favorites.Clear();app.favorites.Add(FavoriteKey("devices/off"));
+            if(app.CardFavorites().Single().ready)throw new Exception("An offline favorite accepted a command");
+            using(var pipe=new MemoryStream(Encoding.ASCII.GetBytes("1"+lampKey+"\n")))
+                if(ReadHomeSelection(pipe)!="1"+lampKey)throw new Exception("Private home command did not round-trip");
+            using(var pipe=new MemoryStream(Encoding.ASCII.GetBytes("1"+new string('x',64)+"\n")))
+                if(ReadHomeSelection(pipe)!=null)throw new Exception("Invalid favorite ID accepted");
+        }
         Console.WriteLine("Home response, household, sensor, group and command tests passed");
     }
 #endif

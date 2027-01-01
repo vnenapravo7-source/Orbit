@@ -1,7 +1,8 @@
 //! The inspector controls existing workers. Merely selecting a card is passive.
 use super::*;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::Mutex;
 use std::time::Instant;
 
 const FEATURED: [&str; 4] = ["audio", "brightness", "battery", "camera"];
@@ -204,7 +205,7 @@ fn command(id: &str, key: &str) -> Option<u8> {
 // never stall the GUI, replay old clicks or accept an arbitrary byte.
 struct Commands {
     pid: u32,
-    tx: SyncSender<(u8, Instant)>,
+    tx: SyncSender<(Vec<u8>, Instant)>,
     live: Arc<AtomicBool>,
 }
 impl Drop for Commands {
@@ -215,20 +216,20 @@ impl Drop for Commands {
 impl Commands {
     fn attach(child: &mut Child) -> Result<Self, String> {
         let mut input = child.stdin.take().ok_or("Недоступен канал модуля")?;
-        let (tx, rx) = sync_channel::<(u8, Instant)>(2);
+        let (tx, rx) = sync_channel::<(Vec<u8>, Instant)>(2);
         let live = Arc::new(AtomicBool::new(true));
         let running = live.clone();
         std::thread::Builder::new()
             .name("catalog-actions".into())
             .spawn(move || {
-                for (byte, when) in rx {
+                for (packet, when) in rx {
                     if !running.load(Ordering::Acquire) {
                         break;
                     }
                     if when.elapsed() > Duration::from_secs(1) {
                         continue;
                     }
-                    if input.write_all(&[byte]).is_err() {
+                    if input.write_all(&packet).is_err() {
                         break;
                     }
                 }
@@ -242,10 +243,102 @@ impl Commands {
     }
 }
 
+const MAX_HOME_PACKET: u64 = 32768;
+const MAX_HOME_ROWS: usize = 8;
+
+#[derive(serde::Deserialize, PartialEq, Eq, Clone)]
+struct HomeFavorite {
+    id: String,
+    title: String,
+    location: String,
+    mode: u8,
+    ready: bool,
+}
+
+fn valid_favorite(row: &HomeFavorite) -> bool {
+    row.id.len() == 64
+        && row
+            .id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c))
+        && row.mode <= 3
+        && !row.title.trim().is_empty()
+        && row
+            .title
+            .chars()
+            .chain(row.location.chars())
+            .all(|c| !c.is_control())
+        && row.title.chars().count() <= 128
+        && row.location.chars().count() <= 128
+}
+
+fn home_snapshot(data: &[u8]) -> Option<Vec<HomeFavorite>> {
+    let rows = serde_json::from_slice::<Vec<HomeFavorite>>(data).ok()?;
+    let mut keys = HashSet::new();
+    (rows.len() <= MAX_HOME_ROWS
+        && rows
+            .iter()
+            .all(|row| valid_favorite(row) && keys.insert(&row.id)))
+    .then_some(rows)
+}
+
+fn home_packet(row: &HomeFavorite, value: i32) -> Option<Vec<u8>> {
+    if !row.ready {
+        return None;
+    }
+    let code = match (row.mode, value) {
+        (0 | 3, 1) => '1',
+        (1 | 3, 0) => '0',
+        (2, 2) => 'S',
+        _ => return None,
+    };
+    Some(format!("J{code}{}\n", row.id).into_bytes())
+}
+
+type HomeFeed = Arc<Mutex<Vec<HomeFavorite>>>;
+
+fn read_home(worker: &mut Child) -> Result<HomeFeed, String> {
+    let output = worker
+        .stdout
+        .take()
+        .ok_or("Недоступны данные Умного дома")?;
+    let shared = HomeFeed::default();
+    let publisher = shared.clone();
+    std::thread::Builder::new()
+        .name("smart-home-card".into())
+        .spawn(move || {
+            let mut output = BufReader::new(output);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut output)
+                    .take(MAX_HOME_PACKET + 1)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(size)
+                        if size > 0 && size as u64 <= MAX_HOME_PACKET && line.ends_with(b"\n") =>
+                    {
+                        if let Ok(mut rows) = publisher.lock() {
+                            *rows = home_snapshot(&line).unwrap_or_default();
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if let Ok(mut rows) = publisher.lock() {
+                rows.clear();
+            }
+        })
+        .map_err(err)?;
+    Ok(shared)
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     camera: Option<quick_camera::QuickCamera>,
     channels: HashMap<String, Commands>,
+    home: Option<HomeFeed>,
+    shown_home: Vec<HomeFavorite>,
     preview: bool,
     next_info: u64,
 }
@@ -258,13 +351,22 @@ impl Panel {
             self.camera = Some(camera);
             self.next_info = 0;
         } else if packages::accepts_actions(id) {
-            self.channels.insert(id.into(), Commands::attach(worker)?);
+            let commands = Commands::attach(worker)?;
+            if id == "home" {
+                self.home = Some(read_home(worker)?);
+            }
+            self.channels.insert(id.into(), commands);
         }
         Ok(())
     }
 
     pub(super) fn detach(&mut self, ui: &Hub, id: &str) {
         self.channels.remove(id);
+        if id == "home" {
+            self.home = None;
+            self.shown_home.clear();
+            ui.set_home_favorites(Default::default());
+        }
         if id == "camera" {
             self.stop_preview(ui);
             self.camera = None;
@@ -288,7 +390,7 @@ impl Panel {
         }
         let tx = channel.tx.clone();
         let send = move || {
-            tx.try_send((byte, Instant::now()))
+            tx.try_send((vec![byte], Instant::now()))
                 .map_err(|_| "Модуль занят. Повторите действие.".to_string())
         };
         if id == "capture" {
@@ -308,6 +410,44 @@ impl Panel {
         } else {
             send()
         }
+    }
+
+    pub(super) fn home_command(&self, key: &str, value: i32) -> Status {
+        let feed = self.home.as_ref().ok_or("Сначала включите Умный дом")?;
+        let rows = feed.lock().map_err(err)?;
+        let row = rows
+            .iter()
+            .find(|row| row.id == key && row.ready)
+            .ok_or("Команда сейчас недоступна.")?;
+        let packet = home_packet(row, value).ok_or("Состояние изменилось. Обновите команду.")?;
+        self.channels
+            .get("home")
+            .ok_or("Сначала включите Умный дом")?
+            .tx
+            .try_send((packet, Instant::now()))
+            .map_err(|_| "Умный дом занят. Повторите действие.".to_string())
+    }
+
+    fn sync_home(&mut self, ui: &Hub) {
+        let Some(feed) = &self.home else { return };
+        let Ok(rows) = feed.lock() else { return };
+        if *rows == self.shown_home {
+            return;
+        }
+        let model = rows
+            .iter()
+            .map(|row| Device {
+                key: row.id.as_str().into(),
+                title: row.title.as_str().into(),
+                detail: row.location.as_str().into(),
+                level: i32::from(row.mode),
+                included: row.ready,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        self.shown_home = rows.clone();
+        drop(rows);
+        ui.set_home_favorites(std::rc::Rc::new(VecModel::from(model)).into());
     }
 
     fn info(&self) -> Status {
@@ -378,6 +518,9 @@ impl Panel {
     }
 
     pub(super) fn tick(&mut self, ui: &Hub, tick: u64) {
+        if ui.get_selection().id == "home" {
+            self.sync_home(ui);
+        }
         if !ui.window().is_visible() || ui.window().is_minimized() || !Self::camera_visible(ui) {
             if self.preview {
                 self.stop_preview(ui);
@@ -469,5 +612,24 @@ mod tests {
         assert_eq!(command("capture", "window"), Some(b'W'));
         assert_eq!(command("studio", "pause"), Some(b'P'));
         assert_eq!(command("voice", "cancel"), Some(b'X'));
+    }
+
+    #[test]
+    fn home_favorites_reject_invalid_rows_and_commands() {
+        let key = "A".repeat(64);
+        let row =
+            serde_json::json!({"id":key,"title":"Свет","location":"Кухня","mode":0,"ready":true});
+        let mut rows = home_snapshot(&serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        assert_eq!(
+            home_packet(&rows[0], 1).unwrap(),
+            format!("J1{key}\n").into_bytes()
+        );
+        assert!(home_packet(&rows[0], 2).is_none());
+        rows[0].ready = false;
+        assert!(home_packet(&rows[0], 1).is_none());
+        assert!(home_snapshot(&serde_json::to_vec(&[&row, &row]).unwrap()).is_none());
+        let mut invalid = row;
+        invalid["id"] = "K".repeat(64).into();
+        assert!(home_snapshot(&serde_json::to_vec(&[invalid]).unwrap()).is_none());
     }
 }

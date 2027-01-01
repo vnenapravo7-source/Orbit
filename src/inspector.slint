@@ -68,6 +68,7 @@ export component Inspector inherits Rectangle {
     in property<[Device]> audio;
     in property<[Device]> screens;
     in property<[Device]> batteries;
+    in property<[Device]> home-favorites;
     in property<bool> guarded;
     in property<int> ceiling;
     in property<bool> sync;
@@ -86,6 +87,8 @@ export component Inspector inherits Rectangle {
     callback nav(string);
     private property<bool> busy:card.stopping || card.installing;
     private property<string> key:card.id;
+    private property<string> home-confirm;
+    changed key => {root.home-confirm="";}
     private property<bool> live:card.active && !busy;
     private property<bool> special:key=="audio" || key=="brightness" || key=="battery" || key=="camera";
     private property<bool> confirming:removal==key;
@@ -157,7 +160,29 @@ export component Inspector inherits Rectangle {
                 FlatButton{height:32px;label:"Все мониторы";hit=>{root.action("quick-action","all",0);}}
                 FlatButton{height:32px;label:"Папка сохранения";hit=>{root.action("capture-folder","",0);}}
             }
-            if root.live && root.key=="home":FlatButton{label:"Избранные команды";hit=>{root.action("quick-action","favorites",0);}}
+            if root.live && root.key=="home":VerticalLayout{spacing:7px;
+                if root.home-favorites.length==0:Explanation{text:"Добавьте устройства и сценарии в избранное в окне «Умный дом».";}
+                for d in root.home-favorites:VerticalLayout{spacing:4px;
+                    HorizontalLayout{height:40px;spacing:8px;
+                        VerticalLayout{horizontal-stretch:1;spacing:1px;
+                            Txt{text:d.title;font-size:13px;font-weight:600;overflow:elide;}
+                            if d.detail!="":Txt{text:d.detail;font-size:11px;color:Theme.sub;overflow:elide;}
+                        }
+                        if d.included && d.level<2:Switch{label:d.title;on:d.level==1;hit=>{root.action("home-favorite",d.key,d.level==1 ? 0:1);}}
+                        if d.included && d.level==2:FlatButton{width:77px;label:"Запустить";hit=>{root.home-confirm=root.home-confirm==d.key ? "":d.key;}}
+                        if !d.included:Txt{text:"Недоступно";width:78px;font-size:11px;color:Theme.sub;horizontal-alignment:right;}
+                    }
+                    if d.included && d.level==3:HorizontalLayout{height:30px;spacing:6px;
+                        FlatButton{label:"Вкл";hit=>{root.action("home-favorite",d.key,1);}}
+                        FlatButton{label:"Выкл";hit=>{root.action("home-favorite",d.key,0);}}
+                    }
+                    if d.included && d.level==2 && root.home-confirm==d.key:HorizontalLayout{height:30px;spacing:6px;
+                        FlatButton{label:"Отмена";hit=>{root.home-confirm="";}}
+                        FlatButton{label:"Подтвердить";accent:true;hit=>{root.home-confirm="";root.action("home-favorite",d.key,2);}}
+                    }
+                }
+                FlatButton{label:"Все избранные команды";hit=>{root.action("quick-action","favorites",0);}}
+            }
             if root.live && root.key=="studio":VerticalLayout{spacing:7px;
                 HorizontalLayout{height:30px;spacing:6px;
                     FlatButton{label:"Экран";hit=>{root.action("quick-action","screen",0);}}

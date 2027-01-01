@@ -1164,13 +1164,14 @@ abstract class Orbit : Form
             case "capture":return "SWMF";
             case "clicker":return "PX";
             case "studio":return "RPXLFSWAQHCMU";
-            case "home":return "Q";
+            case "home":return "QJ";
             case "voice":return "XDLT";
             case "timer":return "TC";
             default:return "";
         }
     }
     long pendingAction;
+    string pendingHomeSelection;
     internal void EnqueueAction(string keys,int code,int now)
     {
         if((uint)code>127 || keys.IndexOf((char)code)<0)return;
@@ -1181,6 +1182,29 @@ abstract class Orbit : Form
     {
         long value=System.Threading.Interlocked.Exchange(ref pendingAction,0);
         return unchecked((uint)(now-(int)(value>>8)))<1500 ? (char)(value&255) : '\0';
+    }
+    protected string TakeHomeSelection()
+    {
+        return System.Threading.Interlocked.Exchange(ref pendingHomeSelection,null);
+    }
+    internal static string ReadHomeSelection(Stream input)
+    {
+        // The inherited pipe accepts only a verb and one hashed device ID.
+        var command=new char[65];
+        for(int i=0;i<command.Length;i++)
+        {
+            int value=input.ReadByte();
+            if(value<0)return null;
+            command[i]=(char)value;
+        }
+        if(input.ReadByte()!='\n' || "01S".IndexOf(command[0])<0)return null;
+        for(int i=1;i<command.Length;i++)
+            if(!(command[i]>='0' && command[i]<='9' || command[i]>='A' && command[i]<='F'))return null;
+        return new string(command);
+    }
+    protected static bool HomeSnapshotPipe()
+    {
+        return Environment.GetEnvironmentVariable("STOOLS_HOME_QUICK")=="1" && Windows && GetFileType(GetStdHandle(-11))==3;
     }
     void ListenCatalog()
     {
@@ -1194,7 +1218,16 @@ abstract class Orbit : Form
                 using(var input=Console.OpenStandardInput())
                 {
                     int code;
-                    while((code=input.ReadByte())>=0)EnqueueAction(keys,code,Environment.TickCount);
+                    while((code=input.ReadByte())>=0)
+                    {
+                        if(code=='J' && Id=="home")
+                        {
+                            string command=ReadHomeSelection(input);
+                            if(command==null)break;
+                            System.Threading.Interlocked.Exchange(ref pendingHomeSelection,command);
+                        }
+                        EnqueueAction(keys,code,Environment.TickCount);
+                    }
                 }
             }
             catch(IOException e){Console.Error.WriteLine(e.Message);}

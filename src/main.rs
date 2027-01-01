@@ -651,6 +651,9 @@ impl State {
             }
             "quick-camera" => self.panel.change(ui, key, value)?,
             "quick-action" => self.panel.send(ui, ui.get_selection().id.as_str(), key)?,
+            "home-favorite" if ui.get_selection().id == "home" => {
+                self.panel.home_command(key, value)?
+            }
             "quick-set" | "quick-mute" | "quick-screen" | "quick-widget" => {
                 self.quick_command(ui, action, key, value)?
             }
