@@ -17,6 +17,35 @@ try {
         & $compiler /nologo /noconfig $defines /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources
         if ($LASTEXITCODE) { throw "Compilation failed for $outFile" }
     }
+    function Get-CoolingRuntime {
+        $directory = Join-Path $PSScriptRoot 'target/cooling-provider'
+        New-Item -ItemType Directory -Force $directory | Out-Null
+        $archive = Join-Path $directory 'LibreHardwareMonitor-0.9.6.zip'
+        $digest = '086d9f1b5a99e643edc2cfaaac16051685b551e4c5ac0b32a57c58c0e529c001'
+        if (!(Test-Path -LiteralPath $archive) -or (Get-FileHash -LiteralPath $archive).Hash -ne $digest) {
+            $temporary = "$archive.part"
+            $url = 'https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip'
+            try {
+                curl.exe --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 6632626 $url -o $temporary
+                if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $temporary).Hash -ne $digest) {
+                    throw 'LibreHardwareMonitor runtime download or SHA-256 verification failed'
+                }
+                Move-Item -LiteralPath $temporary -Destination $archive -Force
+            } finally { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $library = 'LibreHardwareMonitorLib.dll'
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        try {
+            foreach ($entry in $zip.Entries) {
+                if ($entry.FullName -ne $entry.Name -or $entry.Name -notmatch '^(LibreHardwareMonitorLib|DiskInfoToolkit|HidSharp|RAMSPDToolkit-NDD|BlackSharp.Core|Microsoft.Bcl\..+|System\..+)\.dll$') { continue }
+                $file = Join-Path $directory $entry.Name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$file,$true)
+                "/resource:$file,sTools.Cooling.Runtime.$($entry.Name)"
+            }
+        } finally { $zip.Dispose() }
+        "/reference:$(Join-Path $directory $library)"
+    }
     function Build-TaskTimerFork {
         $directory = 'target/task-timer-fork'
         $archive = "$directory/TaskTimer-v1.0.0-win.zip"
@@ -97,7 +126,7 @@ try {
         if ($id -eq 'history') { $sources += @('/define:HISTORY_COMBINED','modules/tasks.cs','modules/tasks/Rules.cs') }
         if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
-        if ($id -eq 'cooling') { $sources += '/define:COOLING' }
+        if ($id -eq 'cooling') { $sources += @('/define:COOLING') + @(Get-CoolingRuntime) }
         if ($id -eq 'voice') {
             $sources += @('/define:VOICE','modules/layout.cs')
             $sources += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })

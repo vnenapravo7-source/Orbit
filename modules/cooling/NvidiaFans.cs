@@ -9,10 +9,11 @@ sealed class FanTarget
 {
     internal readonly string Gpu, Label;
     internal readonly int Fan;
+    internal bool Board { get {return BoardRuntime.ValidId(Gpu);} }
     internal FanTarget(string gpu, string label, int fan) { Gpu=gpu; Label=label; Fan=fan; }
     public override string ToString()
     {
-        return Fan < 0 ? Label+" · Все вентиляторы" : Label+" · Вентилятор "+(Fan+1);
+        return Board?Label:Fan < 0 ? Label+" · Все вентиляторы" : Label+" · Вентилятор "+(Fan+1);
     }
     internal bool Same(FanTarget other) { return other!=null && Gpu==other.Gpu && Fan==other.Fan; }
 }

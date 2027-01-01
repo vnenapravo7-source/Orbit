@@ -120,14 +120,31 @@ static class FanWorker
             {
                 int pid,index;
                 if (args.Length!=4 || !Int32.TryParse(args[1],out pid) ||
-                    !Int32.TryParse(args[3],out index) || index< -1 || index>15 || !NvidiaFans.ValidId(args[2]))
+                    !Int32.TryParse(args[3],out index) || index< -1 || index>15 ||
+                    (!NvidiaFans.ValidId(args[2]) && !(index==0 && BoardRuntime.ValidId(args[2]))))
                     throw new ArgumentException("Неверные параметры управления охлаждением.");
                 using (var parent=Process.GetProcessById(pid))
                 using (var input=new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false)))
-                using (var api=new NvidiaFans())
                 {
                     if (parent.HasExited) return 1;
-                    return RunLease(api.Open(args[2]),index,parent,input,output);
+                    if(BoardRuntime.ValidId(args[2]))
+                    {
+                        using(var ownership=new Mutex(false,@"Local\sTools-BoardCooling"))
+                        {
+                            try
+                            {
+                                if(!ownership.WaitOne(0))throw new IOException("Охлаждением платы уже управляет другая сессия sTools.");
+                            }
+                            catch(AbandonedMutexException)
+                            {
+                                ownership.ReleaseMutex();
+                                throw new IOException("Предыдущий сеанс охлаждения завершился аварийно. Проверьте прежний режим вентилятора.");
+                            }
+                            try{using(var board=new BoardFans())return RunLease(board.Open(args[2]),index,parent,input,output);}
+                            finally{ownership.ReleaseMutex();}
+                        }
+                    }
+                    using(var api=new NvidiaFans())return RunLease(api.Open(args[2]),index,parent,input,output);
                 }
             }
             catch (Exception e) { Write(output,"warning",e.Message); return 1; }
@@ -156,7 +173,7 @@ sealed class FanControlProcess : IDisposable
 
     internal FanControlProcess(FanTarget target)
     {
-        if (!NvidiaFans.ValidId(target.Gpu)) throw new ArgumentException("Видеокарта недоступна.");
+        if (!NvidiaFans.ValidId(target.Gpu) && !target.Board) throw new ArgumentException("Вентилятор недоступен.");
         using (var owner=Process.GetCurrentProcess())
         {
             var args="--fan-lease "+owner.Id.ToString(CultureInfo.InvariantCulture)+" "+target.Gpu+" "+
@@ -202,7 +219,7 @@ sealed class FanControlProcess : IDisposable
                 else if (line.StartsWith("error ",StringComparison.Ordinal)) warning=line.Substring(6);
             }
             if (!stopping && warning.Length==0)
-                warning="Контроллер охлаждения остановлен. Проверьте драйвер NVIDIA.";
+                warning="Контроллер охлаждения остановлен. Проверьте доступ к устройству.";
         }
         catch (Exception e) { if (!stopping) warning="Не удалось проверить состояние охлаждения. "+e.Message; }
         finally { tasks.ReadDone=true; }

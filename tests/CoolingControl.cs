@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -89,6 +90,10 @@ static class CoolingControlTests
 
     internal static void Run()
     {
+        Check(BoardRuntime.ValidId("board:/lpc/controller/control/2") &&
+            !BoardRuntime.ValidId("board:/x \"--other") && !BoardRuntime.ValidId("board:gpu"),
+            "only exact board channel identifiers are accepted");
+        VerifyBoardStartup();
         var fixture=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"Controls\":["+
             "{\"Identifier\":\"control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
             "\"SelectedFanCurve\":{\"Name\":\"Flat\"},\"Enable\":true}],"+
@@ -155,5 +160,17 @@ static class CoolingControlTests
         VerifyPipeRelease(true);
         VerifyPipeRelease(false);
         Console.WriteLine("CoolingControl tests passed");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void VerifyBoardStartup()
+    {
+        var settings=new BoardFans.Settings();
+        Check(settings.GetValue("/controller/control/3/control/mode","0")=="0" &&
+            settings.GetValue("/controller/control/3/control/value","0")=="100",
+            "leave hardware mode untouched on discovery and seed the software transition at full duty");
+        settings.SetValue("/controller/control/3/control/mode","2");
+        Check(settings.GetValue("/controller/control/3/control/mode","0")=="0",
+            "do not persist manual mode across runs");
     }
 }

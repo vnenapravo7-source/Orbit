@@ -105,8 +105,14 @@ sealed class SensorSample
     internal static Func<SensorSample>[] Providers()
     {
         return new Func<SensorSample>[] {
-            ()=>Monitor("LibreHardwareMonitor"), ()=>Monitor("OpenHardwareMonitor"), Zones, Disks, SystemFans, NvidiaReadings.Read
+            ()=>Monitor("LibreHardwareMonitor"), ()=>Monitor("OpenHardwareMonitor"), Zones, Disks, SystemFans,
+            NvidiaReadings.Read, ReadBoard
         };
+    }
+
+    static SensorSample ReadBoard()
+    {
+        using(var board=new BoardFans())return board.Read();
     }
 }
 

@@ -30,9 +30,9 @@ sealed class FanLease : IDisposable
         if (delay<0 || delay>180 || hysteresis<0 || hysteresis>15 ||
             targetTemperature.HasValue && (Double.IsNaN(targetTemperature.Value) || targetTemperature.Value< -50 || targetTemperature.Value>150))
             throw new InvalidDataException("Управление остановлено. Получено неверное показание или кривая.");
-        int gpu=hardware.Temperature();
-        if (gpu<1 || gpu>115)
-            throw new InvalidDataException("Управление остановлено. Температура GPU недоступна.");
+        int safetyTemperature=hardware.Temperature();
+        if (safetyTemperature<1 || safetyTemperature>115)
+            throw new InvalidDataException("Управление остановлено. Защитный датчик температуры недоступен.");
         if (graph==null || !graph.Pack().SequenceEqual(curve.Pack()) ||
             regulator.DelaySeconds!=delay || regulator.Hysteresis!=hysteresis)
         {
@@ -41,9 +41,10 @@ sealed class FanLease : IDisposable
             regulator.Hysteresis=hysteresis;
             regulator.Reset();
         }
-        double t=Math.Max(gpu,targetTemperature??gpu);
+        double t=Math.Max(safetyTemperature,targetTemperature??safetyTemperature);
         // Keep a conservative floor even when the profile uses a different sensor.
-        int safety=gpu>=85 ? 100 : gpu>=65 ? 50+(gpu-65)*5/2 : 35;
+        int safety=safetyTemperature>=85 ? 100 :
+            safetyTemperature>=65 ? 50+(safetyTemperature-65)*5/2 : 35;
         int speed=Math.Min(hardware.Maximum,Math.Max(Math.Max(hardware.Minimum,safety),regulator.Calculate(graph,t,now)));
         foreach (int slot in fans)
         {
@@ -90,6 +91,6 @@ sealed class FanLease : IDisposable
             if (failure!=null) errors.Add("Вентилятор "+(slot+1)+" · "+failure.Message);
         }
         if (errors.Count!=0)
-            throw new InvalidOperationException("Не удалось вернуть автоматику. Проверьте драйвер NVIDIA. "+String.Join(" ",errors));
+            throw new InvalidOperationException("Не удалось вернуть прежний режим. "+String.Join(" ",errors));
     }
 }

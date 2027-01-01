@@ -29,7 +29,12 @@ partial class Tool : Orbit
     FanControlProcess controls;
     LightingBridge lighting;
     LightingDialog lightingWindow;
-    Task<FanTarget[]> scan;
+    Task<OutputInventory> scan;
+    sealed class OutputInventory
+    {
+        internal readonly List<FanTarget> Targets=new List<FanTarget>();
+        internal readonly List<string> Notes=new List<string>();
+    }
     long nextWrite;
     readonly CoolingProfiles library = new CoolingProfiles(Root);
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -72,9 +77,9 @@ partial class Tool : Orbit
         var rescan=new MediaButton("Найти устройства",145,ScanOutputs);
         controlRow.Controls.AddRange(new Control[]{fanPicker,controlFan,rescan});
         fanPicker.Enabled=false;
-        tips.SetToolTip(fanPicker,"Управление доступно для вентиляторов, которые драйвер NVIDIA предоставляет через NVML.");
+        tips.SetToolTip(fanPicker,"Контроллеры платы и корпуса определяются аппаратным провайдером. Вентиляторы GPU определяются через NVML.");
         tips.SetToolTip(rescan,"Обновить список поддерживаемых устройств");
-        fanState.Text="Поиск управляемых вентиляторов NVIDIA…";
+        fanState.Text="Поиск управляемых вентиляторов…";
         fanState.ForeColor=Ink;
 
         var layout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
@@ -157,9 +162,23 @@ partial class Tool : Orbit
     void ScanOutputs()
     {
         if (stopped || controls!=null || scan!=null) return;
-        fanState.Text="Поиск управляемых вентиляторов NVIDIA…";
+        fanState.Text="Поиск управляемых вентиляторов…";
         fanPicker.Enabled=controlFan.Enabled=false;
-        scan=Task.Run(delegate { using (var nvml=new NvidiaFans()) return nvml.Targets(); });
+        scan=Task.Run(delegate {
+            var result=new OutputInventory();
+            try
+            {
+                using(var board=new BoardFans())
+                {
+                    result.Targets.AddRange(board.Targets());
+                    if(!board.BoardAccess)result.Notes.Add("Для каналов платы нужен подписанный PawnIO.");
+                }
+            }
+            catch(Exception e){result.Notes.Add(e.GetBaseException().Message);}
+            try{using(var gpu=new NvidiaFans())result.Targets.AddRange(gpu.Targets());}
+            catch(Exception e){result.Notes.Add(e.GetBaseException().Message);}
+            return result;
+        });
     }
 
     void CollectOutputs()
@@ -170,11 +189,14 @@ partial class Tool : Orbit
         try
         {
             var previous=fanPicker.SelectedItem as FanTarget;
-            var targets=done.GetAwaiter().GetResult();
+            var inventory=done.GetAwaiter().GetResult();
+            var targets=inventory.Targets.ToArray();
             fanPicker.Set(targets,Math.Max(0,Array.FindIndex(targets,fan=>fan.Same(previous))));
             fanState.Text=targets.Length>0 ?
                 "Выберите вентилятор и нажмите «Применить кривую»." :
-                "Управляемых вентиляторов NVML нет. Доступны показания и проверка кривой.";
+                "Управляемые вентиляторы не найдены.";
+            if(inventory.Notes.Count>0)fanState.Text+=" "+inventory.Notes[0];
+            tips.SetToolTip(fanState,fanState.Text+" "+String.Join(" ",inventory.Notes.Skip(1)));
         }
         catch (Exception e)
         {
@@ -200,8 +222,9 @@ partial class Tool : Orbit
             return;
         }
         string message=target+"\r\n\r\n"+
-            "sTools применит кривую и будет следить за температурой GPU. "+
-            "При остановке управления или потере связи вернётся штатная автоматика. "+
+            (target.Board?"sTools применит кривую и будет следить за температурой процессора. ":
+                "sTools применит кривую и будет следить за температурой GPU. ")+
+            "При остановке управления или потере связи sTools вернёт прежний режим работы. "+
             "Закройте другие программы управления вентиляторами.";
         if (MessageBox.Show(this,message,"Применить кривую охлаждения",MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
@@ -245,8 +268,8 @@ partial class Tool : Orbit
             return;
         }
         string speed=controls.Speed;
-        fanState.Text=speed.Length==0 ? "Проверка драйвера и температуры GPU…" :
-            "Кривая активна · цель "+speed+" % · защитный контроль температуры GPU";
+        fanState.Text=speed.Length==0 ? "Проверка контроллера и защитного датчика…" :
+            "Кривая активна · цель "+speed+" %";
         long now=clock.ElapsedMilliseconds;
         if (!send || now<nextWrite) return;
         nextWrite=now+400;
@@ -633,7 +656,9 @@ partial class Tool : Orbit
         if (changed)
         {
             var samples=feeds.Select(f=>f.Current).Where(s=>s!=null).ToArray();
-            var data=samples.SelectMany(s=>s.Data).OrderBy(s=>s.Fan).ThenBy(s=>s.Name).ToList();
+            var data=samples.SelectMany(s=>s.Data).GroupBy(s=>s.Id)
+                .Select(g=>g.OrderByDescending(s=>s.HasReading).First())
+                .OrderBy(s=>s.Fan).ThenBy(s=>s.Name).ToList();
             var ids=new HashSet<string>(data.Where(s=>s.HasReading).Select(s=>s.TrendKey));
             foreach (string key in trends.Keys.Where(k=>!ids.Contains(k)).ToArray()) trends.Remove(key);
             string note=samples.Length<feeds.Length ? "Поиск датчиков…" :
@@ -654,6 +679,7 @@ static class CoolingTest
     }
     public static void Main(string[] args)
     {
+        BoardRuntime.Register();
         for (int p = 0; p < 3; p++)
         {
             for (int t = -50; t <= 150; t++)

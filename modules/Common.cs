@@ -1378,6 +1378,7 @@ abstract class Orbit : Form
         try
         {
 #if COOLING
+            BoardRuntime.Register();
             if (args.Length>0 && args[0]=="--fan-lease") return FanWorker.Run(args);
 #endif
             ConfigureDpi();
