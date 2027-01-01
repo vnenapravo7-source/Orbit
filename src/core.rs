@@ -51,7 +51,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "cooling",
         "Охлаждение",
-        "Датчики и управление вентиляторами GPU NVIDIA",
+        "Датчики и кривые вентиляторов платы и GPU",
         "Fan Control",
     ),
     Module(
