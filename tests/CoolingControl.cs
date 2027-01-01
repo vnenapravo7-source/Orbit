@@ -139,6 +139,25 @@ static class CoolingControlTests
         }
     }
 
+    static void VerifyGroupReplacement()
+    {
+        var hardware=new Hardware();
+        var input=new PipeInput();
+        var output=new StringWriter();
+        using (var owner=Process.GetCurrentProcess())
+        {
+            var task=Task.Run(()=>FanWorker.RunLeases(_=>hardware,owner,input,output));
+            input.Send(FanWorker.Encode(new[]{Command(Gpu,-1,52)}));
+            WaitFor(output,"active "+Gpu+"|-1 52");
+            Check(hardware.Manual.All(value=>value),"whole GPU group is active");
+            input.Send(FanWorker.Encode(new[]{Command(Gpu,1,73)}));
+            WaitFor(output,"active "+Gpu+"|1 73");
+            Check(hardware.Manual.SequenceEqual(new[]{false,true,false}),"release the group before acquiring a member");
+            input.End();
+            Check(task.Wait(5000) && task.Result==0 && hardware.Manual.All(value=>!value),"restore the remaining GPU fan");
+        }
+    }
+
     internal static void Run()
     {
         Check(BoardRuntime.ValidId("board:/lpc/controller/control/2") &&
@@ -213,6 +232,7 @@ static class CoolingControlTests
         VerifyIndependentChannels();
         VerifyBatchFailure(true);
         VerifyBatchFailure(false);
+        VerifyGroupReplacement();
         Console.WriteLine("CoolingControl tests passed");
     }
 
