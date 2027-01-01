@@ -1409,6 +1409,22 @@ abstract class Orbit : Form
             }
 #endif
 #if CAMERA
+            if (args.Length==2 && args[1]=="--download")
+            {
+                using(var owner=Process.GetProcessById(Int32.Parse(args[0])))
+                using(var stop=new System.Threading.CancellationTokenSource())
+                {
+                    if(owner.HasExited)throw new OperationCanceledException("sTools закрыт.");
+                    var watch=new System.Threading.Timer(delegate{if(owner.HasExited)stop.Cancel();},null,0,500);
+                    try{CameraAssets.Preload(Path.Combine(Root,"camera-models"),stop.Token);}
+                    finally
+                    {
+                        using(var drained=new System.Threading.ManualResetEvent(false))
+                            if(watch.Dispose(drained))drained.WaitOne();
+                    }
+                }
+                return 0;
+            }
             if (args.Length==2 && args[1]=="--remove-content")
             {
                 using(var owner=Process.GetProcessById(Int32.Parse(args[0])))

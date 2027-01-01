@@ -191,7 +191,7 @@ pub fn install(id: &str) -> Result<(), String> {
     }
     result
 }
-/// Portable applications are downloaded with their catalog adapters.
+/// Download catalog adapters and any assets required at installation.
 pub fn install_from_catalog(id: &str) -> Result<(), String> {
     let was_installed = module(id).is_file();
     install(id)?;
@@ -208,7 +208,7 @@ pub fn install_from_catalog(id: &str) -> Result<(), String> {
     Ok(())
 }
 fn preload(id: &str) -> Result<(), String> {
-    if crate::storage::bundled_program(id) {
+    if id == "camera" || crate::storage::bundled_program(id) {
         let result = command(id)?
             .arg(std::process::id().to_string())
             .arg("--download")

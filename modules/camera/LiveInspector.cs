@@ -17,7 +17,7 @@ partial class Tool
     {
         internal MediaCheck Switch;
         internal MediaButton Install;
-        internal Label Status,Description;
+        internal Label Status;
         internal CameraTable.Entry Item;
     }
     // Draw the arrow with the button, independent of symbol font coverage.
@@ -70,7 +70,7 @@ partial class Tool
     void AddEffect(int group,Effect flag)
     {
         var item=CameraTable.Features.Single(x=>x.Flag==flag);
-        var on=new MediaCheck(ShortName(item),212){AccessibleName=item.Name};
+        var on=new MediaCheck(ShortName(item),212){AccessibleName=item.Name,AccessibleDescription=item.Description};
         var status=MediaStyle.Label("",119,34);
         status.TextAlign=ContentAlignment.MiddleRight;
         var get=new ModelButton(delegate{
@@ -82,9 +82,8 @@ partial class Tool
         hint.SetToolTip(get,
             "Скачать проверенные файлы для эффекта. Нажмите повторно для отмены загрузки.");
         on.CheckedChanged+=delegate{if(!showingEffects && !initial && !syncQuality)SetEffect(flag,on.Checked);};
-        var help=Help(item.Description);
-        pages[group].Body.Controls.AddRange(new Control[]{on,status,get,help});
-        items.Add(new InspectorItem{Switch=on,Status=status,Install=get,Item=item,Description=help});
+        pages[group].Body.Controls.AddRange(new Control[]{on,status,get});
+        items.Add(new InspectorItem{Switch=on,Status=status,Install=get,Item=item});
     }
     void CreateInspector()
     {
@@ -94,7 +93,7 @@ partial class Tool
         AddEffect(FrameSection,Effect.Lens);
         pages[FrameSection].Body.Controls.Add(barrel);
         foreach(var id in new[]{Effect.Motion,Effect.Detail,Effect.MultiFrame,Effect.Telemetry})
-            AddEffect(ProcessingSection,id);
+            AddEffect(ColorSection,id);
         hint.SetToolTip(frameSpeed,"Медленно для плавного плана, быстро для перемещений. 50% — обычная скорость.");
         frameSpeed.ValueChanged+=delegate{if(!initial && !syncQuality)Changed(false);};
         hint.SetToolTip(frameFace,"Желаемая высота лица в кадре. Выше — крупнее. Приближение ограничено размером исходного кадра.");
@@ -186,7 +185,7 @@ partial class Tool
                 // depth preference and keep any download cancellable.
                 if(id==Effect.Depth)
                 {
-                    entry.Switch.Visible=entry.Description.Visible=DepthApplies || fetch;
+                    entry.Switch.Visible=DepthApplies || fetch;
                     if(!DepthApplies && !fetch)
                     {
                         entry.Install.Visible=entry.Status.Visible=false;

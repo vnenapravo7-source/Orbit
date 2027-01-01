@@ -57,6 +57,13 @@ fn required_asset(asset: &Asset, id: &str) -> bool {
 }
 
 pub fn extra_size(id: &str) -> u64 {
+    if id == "camera" {
+        return index()
+            .iter()
+            .filter(|a| a.owner == id && a.bytes < 1_000_000)
+            .map(|a| a.bytes)
+            .sum();
+    }
     if id == "timer" {
         return 0; // The fork adapter already embeds its verified dependency archive.
     }
@@ -394,7 +401,7 @@ mod tests {
         assert_eq!(extra_size("wall"), 54_989_293);
         assert_eq!(extra_size("timer"), 0);
         assert_eq!(extra_size("pets"), 73_349_770);
-        assert_eq!(extra_size("camera"), 0);
+        assert_eq!(extra_size("camera"), 284_335);
         let voice = index()
             .iter()
             .filter(|a| a.owner == "voice" && a.key != "translation-ru-en")

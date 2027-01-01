@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 // Selection and runtime availability are different sets. Adaptive limiting
 // never changes a user's selection or the set of locally installed models.
@@ -28,6 +29,16 @@ static class CameraAssets
         "c7ef93fbdacbf07a6938c383c021ab4f202543b49a95d92d4a657f13bbd5514a",2);
     internal static readonly VisionModel Motion = Packed("stools-camera-motion-v1.onnx",25873,
         "1f5f95272b13ac96b4e2703b2b79c21ec2ceaae34aebcb8deaeeffce4e7eaabe",2);
+    internal static IEnumerable<VisionModel> InstallModels()
+    {
+        return new[]{Effect.Framing,Effect.Detail,Effect.Motion,Effect.Depth,Effect.Hair,Effect.VideoMatte}
+            .SelectMany(For).Concat(new[]{VisionModel.Palm,VisionModel.Hand})
+            .Distinct().Where(model=>model.SizeBytes<1000000);
+    }
+    internal static void Preload(string folder,CancellationToken cancel)
+    {
+        foreach(var model in InstallModels())model.Fetch(folder,cancel);
+    }
     internal static VisionModel[] For(Effect effect)
     {
         switch(effect)

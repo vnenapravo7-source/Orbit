@@ -195,13 +195,21 @@ partial class Tool
                 ui.items.Count(e=>e.Switch.Parent==framing && (e.Item.Flag==Effect.Framing ||
                 e.Item.Flag==Effect.Lens || e.Item.Flag==Effect.Stabilize))==3,"all framing controls grouped together");
             check(ui.items.All(x=>ui.items.Count(y=>y.Item.Flag==x.Item.Flag)==1) &&
-                ui.temporal.Parent==ui.pages[ProcessingSection].Body &&
-                ui.saturation.Parent==ui.pages[ColorSection].Body,"no duplicate effect controls");
+                ui.temporal.Parent==ui.pages[ColorSection].Body &&
+                ui.saturation.Parent==ui.temporal.Parent,"light, colour and detail share one settings group");
             var depth=ui.items.Single(x=>x.Item.Flag==Effect.Depth);
             var background=ui.pages[BackgroundSection].Body;
             check(background.Controls.OfType<MediaCheck>().Count(c=>c.Text.Contains("расстояни") ||
                   c.Text.Contains("Глубина"))==1 && depth.Switch.Parent==background &&
-                  depth.Description.TabIndex<ui.depthAmount.TabIndex,"one MiDaS control before its slider");
+                  depth.Switch.TabIndex<ui.depthAmount.TabIndex &&
+                  !String.IsNullOrEmpty(depth.Switch.AccessibleDescription),"one MiDaS row before its slider with accessible help");
+            check(new[]{Effect.VideoMatte,Effect.Hair}.All(effect=>{
+                var row=ui.items.Single(x=>x.Item.Flag==effect);
+                return row.Switch.Parent==background && !String.IsNullOrEmpty(row.Switch.AccessibleDescription);
+            }),"background masks share the group without inline descriptions");
+            check(CameraAssets.InstallModels().Select(model=>model.FileName).SequenceEqual(new[]{
+                PortraitEngine.FaceModel.FileName,CameraAssets.Detail.FileName,CameraAssets.Motion.FileName}),
+                "camera install selects all three compact models and no large models");
             var mirrorText=TextRenderer.MeasureText(ui.mirror.Text,ui.mirror.Font,Size.Empty,
                 TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
             check(mirrorText.Width<=ui.mirror.Width-2*Math.Max(14,ui.mirror.Height/2)-12 &&
@@ -320,8 +328,8 @@ partial class Tool
             check(!ui.publishDirect.Visible && !ui.offerDirect,"outdated source invalidates the probe");
             ui.component=actual;
             ui.outputFailure=null;ui.OutputControls();
-            ui.SelectTab(FrameSection);
-            check(ui.rail.Body.Top>=-6,"jump to top");
+            ui.SelectTab(BackgroundSection);
+            check(ui.rail.Body.Top>=-6,"jump to the first group");
             ui.InputFailure("Test device busy");
             Application.DoEvents();
             check(ui.recovery.Visible==(ui.DeviceId!=null) && ui.recovery.Controls.Count==1 && ui.session==null,"driver failure has a single recovery button");

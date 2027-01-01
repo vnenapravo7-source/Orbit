@@ -77,7 +77,7 @@ partial class Tool : Orbit
         stats=new Label{Dock=DockStyle.Fill,AutoSize=false,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,0,0),
             TextAlign=ContentAlignment.MiddleLeft};
     readonly Panel metrics=new Panel{Dock=DockStyle.Top,Height=32};
-    readonly CameraGroup[] pages=new CameraGroup[7];
+    readonly CameraGroup[] pages=new CameraGroup[6];
     readonly FlowLayoutPanel recovery=MediaStyle.Row();
     readonly MediaButton start,refresh,privacy,shot,compare,add,remove,handDownload,personDownload;
     readonly Stopwatch clock=new Stopwatch();
@@ -170,13 +170,14 @@ partial class Tool : Orbit
             highlights,contrast,protect,balance,warmth,saturation,protectSkin,
             Help("Дважды нажмите на шкалу, чтобы сбросить значение.")});
         pages[BackgroundSection].Body.Controls.AddRange(new Control[]{
-            personDownload=Button("Загрузить фон · 5,9 МБ",FieldWidth,()=>Fetch(false)),
-            mode,blur,boostBlur,diffusion,separation,edgeStability});
-        AddEffect(BackgroundSection,Effect.Depth);
-        pages[BackgroundSection].Body.Controls.AddRange(new Control[]{depthAmount,
-            blurHint=Help("Отделение убирает лишнее за спиной. Стабильность сглаживает край. На больших значениях он медленнее реагирует на движение."),
+            mode,personDownload=Button("Скачать модель фона · "+CameraAssets.Size(VisionModel.Person.SizeBytes),FieldWidth,()=>Fetch(false)),
             photos,add=Button("Добавить",126,AddPicture),remove=Button("Убрать",130,RemovePicture),
-            transparencyHint=Help("После удаления фона PNG сохраняет прозрачность. В звонке и на экране фон чёрный.")});
+            transparencyHint=Help("После удаления фона PNG сохраняет прозрачность. В звонке и на экране фон чёрный."),
+            blur,boostBlur,diffusion,separation,edgeStability,
+            blurHint=Help("Отделение убирает лишнее за спиной. Стабильность сглаживает край. На больших значениях он медленнее реагирует на движение."),
+            SettingsHeading("Глубина и маски")});
+        AddEffect(BackgroundSection,Effect.Depth);
+        pages[BackgroundSection].Body.Controls.Add(depthAmount);
         pages[GestureSection].Body.Controls.AddRange(new Control[]{
             Help("Время удержания настраивается отдельно для каждого жеста. Для повтора сначала уберите руку."),
             cover,waitCover,Help("Закройте объектив и уберите руку. Повторите, чтобы вернуть изображение."),
@@ -189,7 +190,7 @@ partial class Tool : Orbit
             new GesturePairGuide(FieldWidth)});
         CreateVirtualPanel(pages[OutputSection].Body);
         ClearHardware();
-        CreateResolutionPanel(pages[ProcessingSection].Body);
+        CreateResolutionPanel(pages[ColorSection].Body);
         hint.SetToolTip(ai,"Распознавание человека и руки выполняет Windows ML.");
         string timingHint="Если режим недоступен, приоритет «Кадры» сохраняет частоту, «Качество» — размер. Настройка устройства действует при подключении.";
         hint.SetToolTip(size,"Вход с камеры. Размер выхода выбирается над настройками. "+timingHint);

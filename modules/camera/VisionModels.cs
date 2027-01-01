@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 
-// Downloaded only when requested. All model sources are pinned to immutable
+// All model sources are pinned to immutable
 // revisions by name, exact length and SHA-256. See docs/media.md and docs/quality.md.
 sealed class VisionModel
 {

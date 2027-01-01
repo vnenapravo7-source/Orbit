@@ -34,14 +34,14 @@ partial class Tool
     void CreateResolutionPanel(FlowLayoutPanel page)
     {
         page.Controls.AddRange(new Control[]{
-            MediaStyle.Label("Коррекция",223),engine,
-            MediaStyle.Label("Фон и жесты",223),ai,
-            Button("Все эффекты",169,OpenTable),
-            qualityNote=Help(""),noise,temporal,detail,
-            Help("Регулировка шума или чёткости включает коррекцию. Её можно выключить в разделе «Свет и цвет»."),
+            SettingsHeading("Детализация и шум"),noise,temporal,detail,
             strength});
         CreateInspector();
-        page.Controls.AddRange(new Control[]{qualitySize=Help(""),qualityInfo=Help("")});
+        page.Controls.AddRange(new Control[]{SettingsHeading("Производительность"),
+            MediaStyle.Label("Коррекция",223),engine,
+            MediaStyle.Label("Фон и жесты",223),ai,
+            qualityNote=Help(""),qualitySize=Help(""),qualityInfo=Help(""),
+            Button("Все эффекты",169,OpenTable)});
         hint.SetToolTip(qualityMode,"«Качество» совмещает фон с движением. Задержка до одного кадра.\n«Кадры» показывает свежий кадр сразу и снижает нагрузку.");
         hint.SetToolTip(targetMode,"Выход в звонки и снимки. 1440p — 2K, 2160p — 4K.");
         qualityMode.SelectedIndexChanged+=delegate{SyncOutput();};

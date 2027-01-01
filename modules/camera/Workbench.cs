@@ -28,7 +28,7 @@ sealed class CameraGroup : Panel
     {
         Margin=new Padding(1,0,1,3);
         Width=width;
-        caption=new Button{Dock=DockStyle.Top,Height=44,ForeColor=MediaStyle.Text,
+        caption=new Button{Dock=DockStyle.Top,Height=55,ForeColor=MediaStyle.Text,
             Padding=new Padding(5,0,29,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,
             Cursor=Cursors.Hand,TabStop=true,FlatStyle=FlatStyle.Flat,AccessibleName=text,
             AccessibleDescription="Свернуто. "+summary,AccessibleRole=AccessibleRole.PushButton};
@@ -44,9 +44,13 @@ sealed class CameraGroup : Panel
             Color title=SystemInformation.HighContrast?SystemColors.ControlText:
                 MintTheme.Enabled && expanded?MediaStyle.Accent:MediaStyle.Text;
             Color hint=SystemInformation.HighContrast?SystemColors.ControlText:MediaStyle.Sub;
-            MediaStyle.Draw(g,text,caption.Font,new Rectangle(left,expanded?0:height/14,w,expanded?height:height/2),title);
+            int gap=Math.Max(5,height/9);
+            int top=Math.Max(2,(height-caption.Font.Height-Font.Height-gap)/2);
+            var titleBounds=expanded?new Rectangle(left,0,w,height):
+                new Rectangle(left,top,w,caption.Font.Height);
+            MediaStyle.Draw(g,text,caption.Font,titleBounds,title);
             if(!expanded)
-                MediaStyle.Draw(g,summary,Font,new Rectangle(left,height/2,w,height*2/5),hint);
+                MediaStyle.Draw(g,summary,Font,new Rectangle(left,titleBounds.Bottom+gap,w,Font.Height),hint);
             float x=caption.Width-height*.36f,y=height*.52f,r=height*.09f;
             float sign=expanded?-1:1;
             var old=g.SmoothingMode;
@@ -111,14 +115,13 @@ partial class Tool
 {
     readonly MediaPage rail=new MediaPage();
     const int ColorSection=0,BackgroundSection=1,GestureSection=2,OutputSection=3,
-        DeviceSection=4,ProcessingSection=5,FrameSection=6;
-    readonly int[] navigation={FrameSection,BackgroundSection,ColorSection,ProcessingSection,
-        OutputSection,DeviceSection,GestureSection};
-    readonly string[] headings={"Свет и цвет","Фон","Жесты","Передача видео","Устройство",
-        "Детализация и шум","Положение и движение"};
-    readonly string[] summaries={"Экспозиция, баланс белого, цвет","Размытие, замена и удаление",
+        DeviceSection=4,FrameSection=5;
+    readonly int[] navigation={BackgroundSection,FrameSection,ColorSection,OutputSection,DeviceSection,GestureSection};
+    readonly string[] headings={"Коррекция изображения","Фон","Жесты","Передача видео","Устройство",
+        "Положение и движение"};
+    readonly string[] summaries={"Свет, цвет, детализация и шум","Размытие, глубина и маски",
         "Действия и время удержания","Виртуальная камера и Студия","Фокус и настройки драйвера",
-        "Шум, чёткость, выбор GPU или CPU","Автокадрирование, зум, стабилизация"};
+        "Автокадрирование, зум, стабилизация"};
     readonly Label insight=new Label{Dock=DockStyle.Bottom,Height=34,ForeColor=MediaStyle.Sub,Padding=new Padding(5,0,3,0),
         TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly FlowLayoutPanel profileForm=MediaStyle.Row();
@@ -133,6 +136,12 @@ partial class Tool
         public string Name;
         public Settings Values;
         public override string ToString(){return Name;}
+    }
+    static Label SettingsHeading(string text)
+    {
+        var heading=MediaStyle.Label(text,FieldWidth-8,23);
+        heading.Margin=new Padding(5,9,2,2);
+        return heading;
     }
     void CreateWorkbench(Panel settings)
     {
