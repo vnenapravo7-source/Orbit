@@ -148,13 +148,13 @@ partial class Tool
             var previewHandle=ui.preview.Handle;
             var cameraBounds=ui.Bounds;
             var selected=ui.profiles.SelectedIndex;
-            check(ui.pages.All(group=>!group.Visible && !group.Expanded),
-                "camera opens without a settings panel");
+            var workbench=ui.rail.Parent;
+            check(workbench.Visible && ui.pages.All(group=>group.Visible && !group.Expanded),
+                "camera opens with the settings sections visible");
             ui.SelectTab(FrameSection);
             Application.DoEvents();
-            var workbench=ui.rail.Parent;
-            check(workbench.Visible && workbench.Bottom<=ui.start.Parent.Parent.Top &&
-                ui.pages[FrameSection].Body.Visible,"frame settings open above the toolbar");
+            check(workbench.Visible && workbench.Left>=ui.preview.Parent.Right &&
+                ui.pages[FrameSection].Body.Visible,"frame settings open beside the preview");
             foreach(byte value in new byte[]{0xa3,0xa2,0xa0,0xa1,originalTheme})
             {
                 ui.ApplyTheme(value);
@@ -165,14 +165,15 @@ partial class Tool
                 check(ui.start.Parent!=ui.refresh.Parent && ui.refresh.Parent==ui.devices.Parent &&
                     ui.saveView.Parent==ui.profiles.Parent && ui.targetMode.Parent.Parent==workbench &&
                     ui.qualityMode.Parent.Parent==workbench && workbench.Visible,
-                    "theme changes preserve the settings overlay and actions");
+                    "theme changes preserve the settings column and actions");
             }
             var key=new Message();
-            check(ui.ProcessCmdKey(ref key,Keys.Escape) && !workbench.Visible &&
-                ui.pages.All(group=>!group.Visible),"Escape closes the overlay");
+            ui.ProcessCmdKey(ref key,Keys.Escape);
+            check(workbench.Visible,"Escape keeps the settings column visible");
+            ui.pages[FrameSection].SetExpanded(false);
             ui.SelectTab(OutputSection);
             check(workbench.Visible && ui.pages[OutputSection].Body.Visible,
-                "a direct link opens its section from the closed overlay");
+                "a direct link opens its section in the settings column");
             ui.pages[OutputSection].SetExpanded(false);
             Application.DoEvents();
             check(ui.pages.All(group=>group.Visible && !group.Expanded && !group.Body.Visible),
@@ -263,17 +264,18 @@ partial class Tool
             ui.ApplyView(ui.views[0]);
             ui.Size=ui.MinimumSize;
             Application.DoEvents();
-            var overlayBounds=workbench.RectangleToScreen(workbench.ClientRectangle);
+            var settingsBounds=workbench.RectangleToScreen(workbench.ClientRectangle);
             var previewBounds=ui.preview.RectangleToScreen(ui.preview.ClientRectangle);
-            check(previewBounds.Contains(overlayBounds) && overlayBounds.Width<previewBounds.Width,
-                "settings float above the full-width preview at the minimum size");
+            check(settingsBounds.Left>=previewBounds.Right && settingsBounds.Bottom>=previewBounds.Bottom &&
+                settingsBounds.Right==workbench.Parent.PointToScreen(new Point(workbench.Parent.ClientSize.Width,0)).X,
+                "settings stay docked along the right edge beside the preview at minimum size");
             foreach(Control item in new Control[]{ui.start,ui.refresh,ui.devices,ui.rate,ui.size,
-                ui.targetMode,ui.qualityMode,ui.profiles,ui.saveView,ui.navigate})
+                ui.targetMode,ui.qualityMode,ui.profiles,ui.saveView})
                 check(item.Visible && item.Parent.ClientRectangle.Contains(item.Bounds),
                     "minimum width clips "+item.AccessibleName+" "+item.Text);
             ui.ShowTelemetry("1280 × 720 → 2560 × 1440","вход 59,8  ·  экран 59,1 к/с  ·  7,9 мс");
             Application.DoEvents();
-            check(ui.stats.Width==ui.preview.Width && ui.stats.Text.Contains("экран 59,1"),"full-width telemetry at minimum width");
+            check(ui.stats.Width==ui.preview.Width && ui.stats.Text.Contains("экран 59,1"),"telemetry follows the preview width");
             ui.Reflow();
             foreach(int index in ui.navigation)ui.pages[index].SetExpanded(true);
             ui.SelectTab(0);Application.DoEvents();ui.Reflow();
@@ -421,7 +423,7 @@ partial class Tool
                 if(args.Contains("--table"))ui.OpenTable();
                 if(args.Contains("--error"))ui.InputFailure("Камера недоступна · 0x80070020. Устройство занято.");
                 Application.DoEvents();
-                check(ui.stats.Width==ui.preview.Width,"restore telemetry width");
+                check(ui.stats.Width==ui.preview.Width,"restore preview telemetry width");
                 using(var timeout=new Timer{Interval=230000})
                 {
                     timeout.Tick+=delegate{Application.ExitThread();};

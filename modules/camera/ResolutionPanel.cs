@@ -36,6 +36,7 @@ partial class Tool
         page.Controls.AddRange(new Control[]{
             MediaStyle.Label("Коррекция",223),engine,
             MediaStyle.Label("Фон и жесты",223),ai,
+            Button("Все эффекты",169,OpenTable),
             qualityNote=Help(""),noise,temporal,detail,
             Help("Регулировка шума или чёткости включает коррекцию. Её можно выключить в разделе «Свет и цвет»."),
             strength});

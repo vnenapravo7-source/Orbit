@@ -94,8 +94,6 @@ partial class Tool : Orbit
     string empty="Камера выключена";
     string telemetryRate="",shownFormat="",shownRate="";
     int measuredWidth;
-    Action<int> revealSettings;
-    Func<bool> dismissSettings;
 
     public Tool():this(Root){}
     Tool(string root)
@@ -115,8 +113,8 @@ partial class Tool : Orbit
         sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
         var top=MediaStyle.Row();
         var body=new Panel{Dock=DockStyle.Fill};
-        var settings=new Panel{Visible=false,Padding=new Padding(10),BackColor=MintTheme.Card,
-            BorderStyle=BorderStyle.FixedSingle};
+        var settings=new Panel{Dock=DockStyle.Right,Width=ThemePixels(WidthSide),
+            Padding=new Padding(10,0,8,0),BackColor=MintTheme.Card,AccessibleName="Настройки камеры"};
         CreateWorkbench(settings);
         refresh=Button("Обновить",99,RefreshDevices);
         start=Button("Включить",112,Toggle,true);
@@ -143,57 +141,8 @@ partial class Tool : Orbit
         pictureTools.Anchor=AnchorStyles.Right;
         pictureTools.AutoSize=true;
         pictureTools.WrapContents=false;
-        int opened=-1;
-        Action placeSettings=delegate{
-            if(!settings.Visible)return;
-            int width=Math.Min(ThemePixels(WidthSide+22),body.ClientSize.Width);
-            int bottom=tools.Top-ThemePixels(6);
-            int height=Math.Min(ThemePixels(490),Math.Max(0,bottom-metrics.Bottom));
-            settings.SetBounds(body.ClientSize.Width-width,bottom-height,width,height);
-        };
-        var settingsHeader=MediaStyle.Row();
-        MediaButton frame=null,processing=null;
-        Action closeSettings=delegate{
-            var anchor=opened==FrameSection?frame:processing;
-            settings.Hide();
-            frame.Highlighted=processing.Highlighted=false;
-            opened=-1;
-            anchor.Focus();
-        };
-        var close=Button("Закрыть",97,closeSettings);
-        revealSettings=delegate(int index){
-            if(settings.Visible){Jump(index);return;}
-            opened=index;
-            frame.Highlighted=index==FrameSection;
-            processing.Highlighted=!frame.Highlighted;
-            foreach(var group in pages)group.SetExpanded(false);
-            settings.Show();
-            placeSettings();
-            settings.BringToFront();
-            close.Focus();
-            Jump(index);
-        };
-        Action<int> toggleSettings=delegate(int index){
-            if(settings.Visible && opened==index){closeSettings();return;}
-            if(settings.Visible)closeSettings();
-            revealSettings(index);
-        };
-        frame=Button("Кадр",86,()=>toggleSettings(FrameSection));
-        processing=Button("Обработка",122,()=>toggleSettings(BackgroundSection));
-        dismissSettings=delegate{
-            if(!settings.Visible)return false;
-            closeSettings();
-            return true;
-        };
-        settingsHeader.Controls.AddRange(new Control[]{MediaStyle.Label("Настройки камеры",255,34),close});
-        settings.Controls.Add(settingsHeader);
-        settingsHeader.SendToBack();
-        // Keep the frame settings over the preview while leaving the toolbar usable.
-        body.Layout+=delegate{placeSettings();};
-        tools.LocationChanged+=delegate{placeSettings();};
-        tools.SizeChanged+=delegate{placeSettings();};
         captureTools.Controls.AddRange(new Control[]{start,compare});
-        pictureTools.Controls.AddRange(new Control[]{frame,processing,shot});
+        pictureTools.Controls.Add(shot);
         tools.Controls.Add(captureTools,0,0);
         tools.Controls.Add(pictureTools,1,0);
         hint.SetToolTip(compare,"Перетягивайте границу на кадре. В звонок и запись идёт только результат.");
@@ -206,12 +155,13 @@ partial class Tool : Orbit
         var release=Button("Освободить камеру",191,ReleaseCamera,true);
         hint.SetToolTip(release,"Перезапустить только выбранную камеру в Windows. Видео в других программах временно прервётся. Потребуется подтверждение Windows.");
         recovery.Controls.Add(release);
-        body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight,top,settings});
-        settings.BringToFront();
-        Controls.AddRange(new Control[]{body,profileForm});
+        body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight});
+        var workspace=new Panel{Dock=DockStyle.Fill};
+        workspace.Controls.AddRange(new Control[]{body,settings,top});
+        Controls.AddRange(new Control[]{workspace,profileForm});
         AppearanceChanged+=delegate{
             foreach(var group in pages)group.RefreshColors();
-            placeSettings();
+            settings.Width=ThemePixels(WidthSide);
             Reflow();
         };
 
@@ -286,11 +236,6 @@ partial class Tool : Orbit
             else if(session!=null)Configure(false);
         };
     }
-    protected override bool ProcessCmdKey(ref Message message,Keys key)
-    {
-        if(key==Keys.Escape && dismissSettings!=null && dismissSettings())return true;
-        return base.ProcessCmdKey(ref message,key);
-    }
     static Label Help(string value)
     {
         var label=MediaStyle.Label(value,FieldWidth,64);
@@ -325,7 +270,7 @@ partial class Tool : Orbit
     }
     void SelectTab(int index)
     {
-        revealSettings(index);
+        Jump(index);
     }
     void LoadConfig()
     {

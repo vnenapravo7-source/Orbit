@@ -28,7 +28,7 @@ sealed class CameraGroup : Panel
     {
         Margin=new Padding(1,0,1,3);
         Width=width;
-        caption=new Button{Dock=DockStyle.Top,Height=56,ForeColor=MediaStyle.Text,
+        caption=new Button{Dock=DockStyle.Top,Height=44,ForeColor=MediaStyle.Text,
             Padding=new Padding(5,0,29,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,
             Cursor=Cursors.Hand,TabStop=true,FlatStyle=FlatStyle.Flat,AccessibleName=text,
             AccessibleDescription="Свернуто. "+summary,AccessibleRole=AccessibleRole.PushButton};
@@ -112,11 +112,10 @@ partial class Tool
     readonly MediaPage rail=new MediaPage();
     const int ColorSection=0,BackgroundSection=1,GestureSection=2,OutputSection=3,
         DeviceSection=4,ProcessingSection=5,FrameSection=6;
-    readonly MediaChoice navigate=new MediaChoice("К разделу",165);
-    readonly int[] navigation={FrameSection,ColorSection,BackgroundSection,ProcessingSection,
-        GestureSection,OutputSection,DeviceSection};
-    readonly string[] headings={"Свет и цвет","Фон","Жесты","Передача видео","Параметры устройства",
-        "Детали и обработка","Кадр и движение"};
+    readonly int[] navigation={FrameSection,BackgroundSection,ColorSection,ProcessingSection,
+        OutputSection,DeviceSection,GestureSection};
+    readonly string[] headings={"Свет и цвет","Фон","Жесты","Передача видео","Устройство",
+        "Детализация и шум","Положение и движение"};
     readonly string[] summaries={"Экспозиция, баланс белого, цвет","Размытие, замена и удаление",
         "Действия и время удержания","Виртуальная камера и Студия","Фокус и настройки драйвера",
         "Шум, чёткость, выбор GPU или CPU","Автокадрирование, зум, стабилизация"};
@@ -160,16 +159,9 @@ partial class Tool
                 };
             };
         }
-        var buttons=MediaStyle.Row();
-        buttons.Controls.AddRange(new Control[]{navigate,Button("Все эффекты",169,OpenTable)});
-        navigate.Set(new[]{"К разделу"}.Concat(navigation.Select(i=>headings[i])),0);
-        navigate.SelectedIndexChanged+=delegate{
-            if(jumping || navigate.SelectedIndex<1)return;
-            SelectTab(navigation[navigate.SelectedIndex-1]);
-        };
         var outputFormat=MediaStyle.Row();
         outputFormat.Controls.AddRange(new Control[]{targetMode,qualityMode});
-        settings.Controls.AddRange(new Control[]{rail,buttons,outputFormat});
+        settings.Controls.AddRange(new Control[]{rail,outputFormat});
         rail.VisibleChanged+=delegate{if(rail.Visible)Reflow();};
         Shown+=delegate{Reflow();};
         saveView=Button("Сохранить пресет",170,EditView);
@@ -208,7 +200,6 @@ partial class Tool
         jumping=true;
         try
         {
-            navigate.SelectedIndex=0;
             pages[index].SetExpanded(true);
             Reflow();
             rail.ScrollToChild(pages[index]);
