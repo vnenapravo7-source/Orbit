@@ -72,7 +72,7 @@ partial class Tool
         public int start, end, selection, selectionEnd;
         public object element;
         public Point position;
-        public bool plain, line, draft;
+        public bool plain, line, draft, writable;
     }
     static readonly int CurrentPid=Process.GetCurrentProcess().Id;
     static GuiState FocusInfo(IntPtr window,out uint process)
@@ -122,7 +122,7 @@ partial class Tool
             if(line && from>0) start=content.LastIndexOfAny(new[]{'\r','\n'},from-1)+1;
             else if(allowWord) start=WordStart(content,from);
         }
-        return new Target{window=window,handle=info.focus,plain=true,position=point,
+        return new Target{window=window,handle=info.focus,plain=true,writable=true,position=point,
             text=content.Substring(start,last-start),selection=from,selectionEnd=end,start=start,end=last,line=line,draft=draft};
     }
     // Keep UI Automation in separate methods. Native edit controls can be
@@ -140,7 +140,7 @@ partial class Tool
         var ranges=pattern.GetSelection();
         if(ranges.Length!=1) return null;
         var selection=ranges[0];
-        var range=draft ? pattern.DocumentRange : selection;
+        var range=draft ? pattern.DocumentRange : selection.Clone();
         string selected=range.GetText(32001);
         if(selected.Length>32000) return null;
         string original=selected;
@@ -153,11 +153,23 @@ partial class Tool
         }
         else if(!draft && allowWord && original.Length==0)
         {
-            range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Word,-1);
-            selected=range.GetText(81);
-            if(selected.Length>80 || selected.TrimEnd(' ').Any(Char.IsWhiteSpace)) return null;
+            // Word boundaries provided by UIA differ (Qt and WPF can put
+            // the delimiter in a separate word). Parse a bounded range locally.
+            range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,-82);
+            var prior=range.GetText(83);
+            if(prior.Length>82)return null;
+            int start=WordStart(prior,prior.Length);
+            if(prior.Length==82 && start==0)return null;
+            selected=prior.Substring(start);
+            if(range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,start)!=start ||
+                range.GetText(83)!=selected)return null;
+
         }
+        bool editable=Object.Equals(range.GetAttributeValue(TextPattern.IsReadOnlyAttribute),false);
+        if(!editable && kind==ControlType.Edit && current.TryGetCurrentPattern(ValuePattern.Pattern,out raw))
+            editable=!((ValuePattern)raw).Current.IsReadOnly;
         return new Target{window=window,handle=handle,element=new object[]{current,range,selection},text=selected,
+            writable=editable,
             end=selected.Length,selection=original.Length,selectionEnd=selected.Length,position=point,line=line,draft=draft};
     }
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

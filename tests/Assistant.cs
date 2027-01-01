@@ -108,7 +108,7 @@ partial class Tool
         }
     }
 
-    static void ReplyTest(string endpoint,bool changeDraft)
+    static void ReplyTest(bool changeDraft)
     {
         var marker="sTools-reply-"+Guid.NewGuid().ToString("N");
         using(var translated=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,marker+"-translated"))
@@ -120,7 +120,6 @@ partial class Tool
             {
                 app.StartModule();
                 System.Threading.SynchronizationContext.SetSynchronizationContext(new ReplyTestContext());
-                app.translation=new TranslationOptions{Endpoint=endpoint,Language="auto"};
                 var window=IntPtr.Zero;
                 PumpUntil(delegate {
                     uint pid;
@@ -196,16 +195,9 @@ partial class Tool
             return;
         }
         if(args.Length==2 && args[0]=="--reply-recipient") { ReplyRecipient(args[1]); return; }
-        if(args.Length>=2 && args[0]=="--reply") { ReplyTest(args[1],args.Contains("--change")); return; }
+        if(args.Length>=1 && args[0]=="--reply") { ReplyTest(args.Contains("--change")); return; }
         if(args.Contains("--target")) {RunTarget(args[1]); return;}
         if(args.Contains("--edits")) {NativeTest(); return;}
-        if(args.Length==2 && args[0]=="--translate-request")
-        {
-            var result=TranslateRequest(TranslationEndpoint(args[1]),"Привет, мир!","en");
-            Check(result=="Hello, world!","UTF-8 request and response");
-            Console.WriteLine("Translation request OK");
-            return;
-        }
         if(args.Contains("--settings"))
         {
             using(var app=new Tool())
@@ -238,14 +230,7 @@ partial class Tool
         Check(TargetLanguage("auto","привет world")=="en","auto RU→EN");
         Check(TargetLanguage("auto","hello!")=="ru","auto EN→RU");
         Check(TargetLanguage("de","привет")=="de","explicit language");
-        foreach(var url in new[]{"https://example.org/api/translate","http://127.0.0.1:5000/translate"})
-            Check(TranslationEndpoint(url).AbsoluteUri==url,"translation endpoint "+url);
-        foreach(var url in new[]{"http://example.org/translate","https://u@a.example/translate",
-                                  "https://a.example/translate?k=x","https://a.example/detect"})
-        {
-            try { TranslationEndpoint(url); throw new Exception("allowed unsafe address "+url); }
-            catch(FormatException) { Check(true,"reject translation endpoint "+url); }
-        }
+        Check(!new TranslationOptions().PreviewSelection,"selection is replaced by default");
         foreach (var value in new[]{"ghbdtn","ghbdtn ","ghbdtn   "})
         {
             string input="test "+value;

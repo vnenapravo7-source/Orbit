@@ -127,6 +127,42 @@ pub fn ready(id: &str) -> bool {
         .all(|a| matches!(regular(&root, a.path), Ok(Some((_, len))) if len == a.bytes))
 }
 
+pub(crate) fn materialize(relative: &str, hash: &str, bytes: &[u8]) -> Status {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let root = packages::root();
+    match regular(&root, relative).map_err(err)? {
+        Some((path, length)) if length == bytes.len() as u64 => {
+            let current = fs::read(path).map_err(err)?;
+            if format!("{:x}", Sha256::digest(current)) == hash {
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+    if format!("{:x}", Sha256::digest(bytes)) != hash {
+        return Err(format!("Не совпадает SHA-256 встроенного файла · {relative}"));
+    }
+    let dest = root.join(relative);
+    let parent = dest.parent().ok_or("Недопустимый путь компонента")?;
+    // regular() already checked all existing ancestors.
+    fs::create_dir_all(parent).map_err(err)?;
+    let mut nonce = [0; 8];
+    getrandom::fill(&mut nonce).map_err(err)?;
+    let temporary = dest.with_extension(format!("{:016x}.part", u64::from_le_bytes(nonce)));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &dest)
+    })();
+    if result.is_err() && temporary.is_file() {
+        let _ = fs::remove_file(temporary);
+    }
+    result.map_err(err)
+}
+
 fn remove_file(root: &Path, a: Asset) -> Status {
     profiles::checked(root, a.path, Some(a.bytes), a.hash, true)
         .map(|_| ())

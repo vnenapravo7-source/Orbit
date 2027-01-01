@@ -27,7 +27,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "cat",
         "Сфинкс",
-        "Портрет в 2D и 3D, сидячий вариант в 2D",
+        "Сидячий и мультяшный варианты в 2D",
         "KuroCat Sphynx Sphinx",
     ),
     Module(
@@ -50,7 +50,7 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "cooling",
-        "Охлаждение",
+        "Охлаждение и подсветка",
         "Датчики и кривые вентиляторов платы и GPU",
         "Fan Control",
     ),

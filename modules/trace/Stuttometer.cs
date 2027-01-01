@@ -11,14 +11,14 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 // The UAC helper can only open the pinned GUI. It accepts a parent identity
-// and private event names, never a path, executable arguments or shell text.
+// a private session nonce and a palette, never a path or shell text.
 sealed class Stuttometer : IDisposable
 {
     internal const string Mode="--stuttometer-gui";
-    internal const string Release="https://github.com/xdr0p/stuttometer/releases/download/v0.16.2/stuttometer-v0.16.2-windows-x64.zip";
-    internal const string ArchiveDigest="34dbe5ce0130618394561fbbb873aed72a535a2e79468e412190f659877836d0";
-    internal const string GuiDigest="0cddcc120095e3f7b9997f7a1b5248113503bf056470de273974f41525d8f8e0";
-    internal const int Bytes=1373504,GuiBytes=1832448;
+    internal const string Release="https://raw.githubusercontent.com/vnenapravo7-source/Orbit/7022e5aafd3581039757f041685dbfb2fc69c9cf/stuttometer-stools-0.16.2-windows-x64.zip";
+    internal const string ArchiveDigest="6ccf3ff0fec525222d9d533862629ddcba655c9280bb5adfeff07faa37bcafd3";
+    internal const string GuiDigest="e6be91a160994c9974f2b0cf137d82ba11b063d7e25c5867e9cc7b6b0c1d3eaf";
+    internal const int Bytes=1186413,GuiBytes=3300948;
     const string Image="stuttometer_gui.exe";
     internal enum Stage { Parent=0x535401, Elevation, Channel, ProgramFiles, Package, Start }
     sealed class LaunchFailure : IOException
@@ -59,7 +59,7 @@ sealed class Stuttometer : IDisposable
             return f.Exists && f.Length==Bytes && (f.Attributes&FileAttributes.ReparsePoint)==0;
         }
     }
-    internal string Title { get { return Running?"К Stuttometer":Cached?"Открыть Stuttometer":"Stuttometer · 1,3 МиБ"; } }
+    internal string Title { get { return Running?"К Stuttometer":Cached?"Открыть Stuttometer":"Stuttometer · 1,1 МиБ"; } }
     internal Stuttometer(string root)
     {
         folder=Path.Combine(root,"Stuttometer","0.16.2");
@@ -112,7 +112,7 @@ sealed class Stuttometer : IDisposable
         using(var locked=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
         using(var self=Process.GetCurrentProcess())
         {
-            string args=self.Id+" "+Mode+" "+self.StartTime.ToFileTimeUtc()+" "+key.ToString("N");
+            string args=self.Id+" "+Mode+" "+self.StartTime.ToFileTimeUtc()+" "+key.ToString("N")+(MintTheme.Dark?" dark":" light");
             return Process.Start(new ProcessStartInfo(path,args) {
                 UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory,ErrorDialog=false
             });
@@ -201,7 +201,7 @@ sealed class Stuttometer : IDisposable
         internal static bool ValidArguments(string[] args,out int pid,out long started,out Guid key)
         {
             pid=0; started=0; key=Guid.Empty;
-            return args!=null && args.Length==5 && args[2]==Mode && Int32.TryParse(args[1],out pid) &&
+            return args!=null && args.Length==6 && (args[5]=="dark" || args[5]=="light") && args[2]==Mode && Int32.TryParse(args[1],out pid) &&
                 pid>0 && Int64.TryParse(args[3],out started) && started>0 && started<=DateTime.UtcNow.ToFileTimeUtc() &&
                 Guid.TryParseExact(args[4],"N",out key) && key!=Guid.Empty;
         }
@@ -253,7 +253,9 @@ sealed class Stuttometer : IDisposable
                         using(var output=File.Open(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))source.CopyTo(output);
                         if(parent.HasExited || exit.WaitOne(0))return;
                         stage=Stage.Start;
-                        child=Portable.Start(new ProcessStartInfo(file){UseShellExecute=false,WorkingDirectory=dir},GuiDigest);
+                        var process=new ProcessStartInfo(file){UseShellExecute=false,WorkingDirectory=dir};
+                        process.EnvironmentVariables["STOOLS_STUTTOMETER_THEME"]=args[5]=="dark"?"d":"l";
+                        child=Portable.Start(process,GuiDigest);
                     }
                 }
             }

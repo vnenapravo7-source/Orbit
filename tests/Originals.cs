@@ -88,7 +88,8 @@ sealed class OriginalTests : Orbit
                         Stage(Path.Combine(args[0],Setting(part)),Path.Combine(home,Setting(part)),
                               part=="App"?Tool.AppSize:Tool.ThemesSize,part+"Hash");
                 Tool.Preload(package);
-                Tool.Unpack(package,home);
+                Tool.Unpack(package,home,args[2]);
+                Check(!File.Exists(Path.Combine(home,"resources","node.exe.xz")),"discard the temporary runtime payload");
                 string pets=Path.Combine(home,"resources","pets");
                 Check(Digest(Path.Combine(home,"Codex Pets.exe"))==Setting("BinaryHash"),"Codex Pets.exe");
                 Check(Manifest(args[1],"app",home)>0 && Manifest(args[1],"themes",pets)==4,
@@ -96,9 +97,12 @@ sealed class OriginalTests : Orbit
                 Check(Directory.GetFiles(pets,"pet.json",SearchOption.AllDirectories).Length==3,"three pet definitions");
                 string test=Path.Combine(pets,"reze-set-plus","pet.json");
                 string expected=Digest(test);
+                string runtime=Path.Combine(home,"resources","node.exe");
+                var runtimeTime=File.GetLastWriteTimeUtc(runtime);
                 File.WriteAllText(test,"invalid");
-                Tool.Unpack(package,home);
+                Tool.Unpack(package,home,args[2]);
                 Check(Digest(test)==expected,"repair theme on second extraction");
+                Check(File.GetLastWriteTimeUtc(runtime)==runtimeTime,"reuse the verified runtime");
 #else
                 throw new InvalidOperationException("Choose TIMER_TEST, DESKTOP_TEST or PETS_TEST.");
 #endif

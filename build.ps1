@@ -140,7 +140,7 @@ try {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
         if ($id -in @('camera','studio')) { $sources += '/unsafe' }
-        if ($id -in @('home','voice','tasks','history','cooling','trace','layout','timer')) { $sources += 'modules/camera/MediaUi.cs' }
+        if ($id -in @('home','voice','tasks','history','cooling','trace','layout','timer','clicker')) { $sources += 'modules/camera/MediaUi.cs' }
         if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         if ($id -eq 'timer') { $sources += @(Build-TaskTimerFork) }
@@ -212,13 +212,37 @@ try {
         "$hash  $id.exe"
     }
     Set-Content -Path packages.sha256 -Value $manifest -Encoding Ascii
+    $componentIndex = @{}
+    foreach ($line in Get-Content 'modules/shared/components.tsv') {
+        $fields = $line -split "`t"
+        $componentIndex[$fields[3]] = $fields
+    }
+    foreach ($line in Get-Content 'assets/bundled-components.tsv') {
+        $path, $url = $line -split "`t",2
+        $entry = $componentIndex[$path]
+        if ($null -eq $entry) { throw "Missing catalogue entry for $path" }
+        $destination = Join-Path (Resolve-Path 'dist/compressed').Path $path
+        New-Item -ItemType Directory -Force (Split-Path -Parent $destination) | Out-Null
+        if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination).Hash -eq $entry[5]) { continue }
+        $temporary = "$destination.part"
+        try {
+            curl.exe -q --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $entry[4] $url -o $temporary
+            if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $temporary).Hash -ne $entry[5]) { throw "Invalid bundled component $path" }
+            Move-Item -LiteralPath $temporary -Destination $destination -Force
+        } finally { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
+    }
     $previousCatalogManifest = $env:STOOLS_CATALOG_MANIFEST_DIR
+    $previousBundleDirectory = $env:STOOLS_BUNDLED_DIR
     try {
+        $env:STOOLS_BUNDLED_DIR = (Resolve-Path 'dist/compressed').Path
         if ($Release) { Remove-Item Env:STOOLS_CATALOG_MANIFEST_DIR -ErrorAction SilentlyContinue }
         else { $env:STOOLS_CATALOG_MANIFEST_DIR = $PSScriptRoot }
         cargo build --locked --target $target --target-dir target --release --bin hub
         if ($LASTEXITCODE) { throw 'sTools build failed' }
-    } finally { $env:STOOLS_CATALOG_MANIFEST_DIR = $previousCatalogManifest }
+    } finally {
+        $env:STOOLS_CATALOG_MANIFEST_DIR = $previousCatalogManifest
+        $env:STOOLS_BUNDLED_DIR = $previousBundleDirectory
+    }
     Copy-Item "$bin\hub.exe" dist\sTools.exe
     Copy-Item packages.sha256 dist\packages.sha256
     $archives = foreach ($id in ($ids | Sort-Object)) {
@@ -289,7 +313,7 @@ try {
         Build-ManagedModule exe 'target/Shortcuts.exe' @('tests/Shortcuts.cs')
         & ./target/Shortcuts.exe 'dist/packages/voice.exe'
         if ($LASTEXITCODE) { throw 'Shortcut checks failed' }
-        Build-ManagedModule exe 'target/ClickTests.exe' @('/main:ClickTests','tests/Clicks.cs','modules/Common.cs','modules/clicker.cs')
+        Build-ManagedModule exe 'target/ClickTests.exe' @('/main:ClickTests','tests/Clicks.cs','modules/Common.cs','modules/clicker.cs','modules/camera/MediaUi.cs')
         & ./target/ClickTests.exe
         if ($LASTEXITCODE) { throw 'Click checks failed' }
     }

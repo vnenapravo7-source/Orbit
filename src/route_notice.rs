@@ -4,7 +4,7 @@ use windows::{
     core::{w, Error, Result},
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
@@ -221,10 +221,18 @@ pub fn show(channel: &str, device: &str, dark: bool, mint: bool) -> Result<()> {
                 mint,
             });
         });
-        let radius = scale(25, dpi);
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
-        if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
-            let _ = DeleteObject(region.into());
+        let preference = DWMWCP_ROUND;
+        if DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::addr_of!(preference).cast(),
+            std::mem::size_of_val(&preference) as u32,
+        ).is_err() {
+            let radius = scale(25, dpi);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+            if !region.is_invalid() && SetWindowRgn(hwnd, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
         }
         if let Err(error) = SetWindowPos(
             hwnd,

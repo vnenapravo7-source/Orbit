@@ -5,6 +5,7 @@ in the two checked-in inventories are allowed to leave the source directories.
 import argparse
 from pathlib import Path
 import hashlib
+import lzma
 import zipfile
 
 BASE = Path(__file__).resolve().parents[1]
@@ -14,11 +15,16 @@ parser.add_argument("app", type=Path)
 parser.add_argument("themes", type=Path)
 parser.add_argument("--out", type=Path, default=BASE / "dist")
 parser.add_argument("--selected-models", action="store_true")
+parser.add_argument("--compact", action="store_true", help="Store Node.js as XZ and retain the original sprite files")
 args = parser.parse_args()
+if args.compact and not args.selected_models:
+    parser.error("--compact requires --selected-models")
+
 OUT = args.out
 OUT.mkdir(exist_ok=True)
 for variant, folder in (("app", args.app), ("themes", args.themes)):
-    archive = OUT / f"CodexPets-0.13.1-{variant}.zip"
+    suffix = ("-original" if variant == "app" else "-selected") if args.compact else ""
+    archive = OUT / f"CodexPets-0.13.1-{variant}{suffix}.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         for record in (BASE / "assets" / f"codex-pets-{variant}.sha256").read_text().splitlines():
             sha, name = record.split("  ", 1)
@@ -32,9 +38,15 @@ for variant, folder in (("app", args.app), ("themes", args.themes)):
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != sha:
                 raise SystemExit(f"Unexpected contents for {name}")
+            if args.compact and member == "resources/node.exe":
+                member += ".xz"
+                data = lzma.compress(data, format=lzma.FORMAT_XZ, filters=[
+                    {"id": lzma.FILTER_X86},
+                    {"id": lzma.FILTER_LZMA2, "preset": 6},
+                ])
             info = zipfile.ZipInfo(member,(2026,12,25,0,0,0))
             info.create_system = 0
             info.external_attr = 32
-            compressed = zipfile.ZIP_STORED if path.suffix in (".webp",".png") else zipfile.ZIP_DEFLATED
+            compressed = zipfile.ZIP_STORED if Path(member).suffix in (".webp",".png",".xz") else zipfile.ZIP_DEFLATED
             bundle.writestr(info, data, compress_type=compressed, compresslevel=9)
     print(archive.name, archive.stat().st_size, hashlib.sha256(archive.read_bytes()).hexdigest())

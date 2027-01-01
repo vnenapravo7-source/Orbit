@@ -141,8 +141,8 @@ pub(super) fn choices(source: &str) -> Vec<u32> {
     DEPTHS
         .iter()
         .filter_map(|&(displayed, code)| {
-            (code != original.bpc
-                && device
+            (code == original.bpc
+                || device
                     .invoke(IS_SUPPORTED, selected_depth(original, code))
                     .is_ok())
             .then_some(displayed)

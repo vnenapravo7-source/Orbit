@@ -491,7 +491,8 @@ impl State {
         Ok(())
     }
     pub fn display_settings(&mut self, ui: &Hub, key: &str) -> Status {
-        if !ui.get_devices().iter().any(|d| d.key == key) {
+        if !ui.get_quick_brightness().iter().any(|d| d.key == key)
+            && !ui.get_display_tiles().iter().any(|tile| tile.key==key) {
             return Err("Монитор отключён".into());
         }
         // Never save an automatically generated EDID/connector label as an
@@ -505,22 +506,13 @@ impl State {
             .find(|tile| tile.key == key)
             .map(|tile| tile.source)
             .unwrap_or_default();
-        let options: Vec<slint::SharedString> = display_modes(&source)
-            .iter()
-            .map(|mode| mode_label(mode).into())
-            .collect();
-        ui.set_display_signal(signal_depth(&source).into());
-        let depths = nvidia::choices(&source)
-            .into_iter()
-            .map(|bits| format!("{bits} бит/канал").into())
-            .collect::<Vec<slint::SharedString>>();
-        ui.set_display_depths(Rc::new(VecModel::from(depths)).into());
+        display_options(ui,&source);
         ui.set_display_source(source);
-        ui.set_display_modes(Rc::new(VecModel::from(options)).into());
 
         ui.set_minimum(self.pref(&format!("lo/{key}"), 0));
         ui.set_maximum(self.pref(&format!("hi/{key}"), 100));
-        self.go(ui, "display")
+        ui.set_display_edit_open(true);
+        Ok(())
     }
     pub fn apply_display(&mut self, ui: &Hub) -> Status {
         let name = ui.get_display_name();
@@ -558,7 +550,9 @@ impl State {
         }
         tx.commit().map_err(err)?;
         self.fly.set_step(ui.get_step());
-        self.go(ui, "brightness")
+        ui.set_display_edit_open(false);
+        self.request(ui,"brightness",Request::default());
+        Ok(())
     }
 }
 pub fn connect(ui: &Hub, panel: &BrightPanel) {
@@ -736,6 +730,41 @@ fn mode_label(mode: &DEVMODEW) -> String {
     format!("{w} × {h} · {hz} Гц · {bpp} бит/пиксель")
 }
 
+fn current_mode(source: &str) -> Option<DEVMODEW> {
+    let mut mode=DEVMODEW{dmSize:std::mem::size_of::<DEVMODEW>() as u16,..Default::default()};
+    let name=windows::core::HSTRING::from(source);
+    unsafe { EnumDisplaySettingsW(&name,ENUM_CURRENT_SETTINGS,&mut mode) }.as_bool().then_some(mode)
+}
+
+fn resolution(mode: &DEVMODEW) -> String {
+    format!("{} × {}",mode.dmPelsWidth,mode.dmPelsHeight)
+}
+
+fn refresh(mode: &DEVMODEW) -> String {
+    format!("{} Гц",mode.dmDisplayFrequency)
+}
+
+fn display_options(ui: &Hub,source: &str) {
+    let current=current_mode(source);
+    let mut resolutions=Vec::new();
+    let mut rates=Vec::new();
+    for mode in display_modes(source) {
+        let label=resolution(&mode);
+        if !resolutions.contains(&label) {resolutions.push(label);}
+        if current.as_ref().is_some_and(|c|c.dmPelsWidth==mode.dmPelsWidth && c.dmPelsHeight==mode.dmPelsHeight) {
+            let rate=refresh(&mode);
+            if !rates.contains(&rate) {rates.push(rate);}
+        }
+    }
+    let list=|values: Vec<String>|Rc::new(VecModel::from(values.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())).into();
+    ui.set_display_modes(list(resolutions));
+    ui.set_display_refresh(list(rates));
+    ui.set_current_resolution(current.as_ref().map(resolution).unwrap_or_else(||"Недоступно".into()).into());
+    ui.set_current_refresh(current.as_ref().map(refresh).unwrap_or_else(||"Недоступно".into()).into());
+    ui.set_display_signal(signal_depth(source).into());
+    ui.set_display_depths(list(nvidia::choices(source).into_iter().map(|bits|format!("{bits} бит/канал")).collect()));
+}
+
 fn signal_depth(source: &str) -> String {
     let mut depths = hub::display_paths::active()
         .iter()
@@ -795,8 +824,55 @@ fn set_mode(source: &str, mode: &DEVMODEW, flags: CDS_TYPE) -> Status {
 }
 
 impl State {
+    pub(super) fn select_display_mode(&mut self,ui: &Hub,label: &str,change_resolution: bool) -> Status {
+        let source=ui.get_display_source();
+        let current=current_mode(&source).ok_or("Текущий режим недоступен")?;
+        let next=display_modes(&source).into_iter().filter(|mode| {
+            if change_resolution { resolution(mode)==label }
+            else {mode.dmPelsWidth==current.dmPelsWidth && mode.dmPelsHeight==current.dmPelsHeight && refresh(mode)==label}
+        }).min_by_key(|mode| (mode.dmBitsPerPel!=current.dmBitsPerPel,mode.dmDisplayFrequency.abs_diff(current.dmDisplayFrequency)))
+           .ok_or("Режим недоступен")?;
+        if mode_key(&next)==mode_key(&current) {return Ok(());}
+        self.test_display_mode(ui,&mode_label(&next))
+    }
+
+    pub(super) fn move_display(&mut self,ui: &Hub,position: &str,dy: i32) -> Status {
+        if self.display_mode.is_some(){return Err("Завершите проверку режима.".into());}
+        let (source,dx)=position.split_once('|').ok_or("Недопустимое положение монитора")?;
+        let dx=dx.parse::<i32>().map_err(err)?;
+        if dx.unsigned_abs()>32000 || dy.unsigned_abs()>32000 {return Err("Недопустимое положение монитора".into());}
+        let screens=shade::desktop();
+        let (_,rect)=screens.iter().find(|(name,_)|name==source).ok_or("Монитор отключён")?;
+        if rect.left==0 && rect.top==0 {return Err("Перетащите дополнительный монитор относительно основного.".into());}
+        let mut original=current_mode(source).ok_or("Текущая конфигурация недоступна")?;
+        original.dmFields=DM_POSITION;
+        let mut new=original;
+        let width=rect.right-rect.left;
+        let height=rect.bottom-rect.top;
+        let x=rect.left+dx;
+        let y=rect.top+dy;
+        let others:Vec<_>=screens.iter().filter(|(name,_)|name!=source).map(|(_,bounds)|*bounds).collect();
+        let positions=others.iter().flat_map(|b| {
+            let near_y=y.clamp(b.top-height+1,b.bottom-1);
+            let near_x=x.clamp(b.left-width+1,b.right-1);
+            [(b.left-width,near_y),(b.right,near_y),(near_x,b.top-height),(near_x,b.bottom)]
+        });
+        let (x,y)=positions.filter(|&(left,top)|!others.iter().any(|b|
+            left<b.right && left+width>b.left && top<b.bottom && top+height>b.top))
+            .min_by_key(|&(left,top)|left.abs_diff(x)+top.abs_diff(y))
+            .ok_or("Не удалось расположить монитор рядом с остальными")?;
+        new.Anonymous1.Anonymous2.dmPosition=windows::Win32::Foundation::POINTL{x,y};
+        set_mode(source,&new,CDS_TEST)?;
+        set_mode(source,&new,CDS_TYPE(0))?;
+        self.display_mode=Some(ModeChange{change:DisplayChange::Resolution(ResolutionChange{
+            source:source.to_owned(),original,new,pending:true}),started:std::time::Instant::now()});
+        topology(ui,self.cache.get("brightness").map_or(&[],Vec::as_slice));
+        ui.set_display_seconds(15);
+        Ok(())
+    }
+
     pub(super) fn test_display_mode(&mut self, ui: &Hub, label: &str) -> Status {
-        if ui.get_page() != "display" || self.display_mode.is_some() {
+        if !ui.get_display_edit_open() || self.display_mode.is_some() {
             return Err("Сначала завершите предыдущую проверку.".into());
         }
         let source = ui.get_display_source().to_string();
@@ -829,7 +905,7 @@ impl State {
     }
 
     pub(super) fn test_display_depth(&mut self, ui: &Hub, label: &str) -> Status {
-        if ui.get_page() != "display" || self.display_mode.is_some() {
+        if !ui.get_display_edit_open() || self.display_mode.is_some() {
             return Err("Сначала завершите предыдущую проверку.".into());
         }
         let bits = label
@@ -862,7 +938,10 @@ impl State {
             }
             DisplayChange::Color(change) => change.finish(keep)?,
         }
-        self.go(ui, "brightness")
+        topology(ui,self.cache.get("brightness").map_or(&[],Vec::as_slice));
+        if ui.get_display_edit_open() { display_options(ui,&ui.get_display_source()); }
+        self.request(ui,"brightness",Request::default());
+        Ok(())
     }
 }
 

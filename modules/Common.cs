@@ -143,12 +143,12 @@ static class AppTypeface
         int index=MintTheme.Matrix ? 1 : 0;
         if(view==null || attempted[index]) return families[index];
         attempted[index]=true;
-        int offset=index==0 ? 1 : 121333;
-        int length=index==0 ? 121332 : 282360;
+        int offset=index==0 ? 1 : 98749;
+        int length=index==0 ? 98748 : 282300;
         if(view.Capacity<offset+length) return null;
         string digest=index==0 ?
-            "b008231683f74bb1b1e2e57f9b18aa4e022f7fd8a32371efd2d9ef3ee97ec260" :
-            "4e94874633cef492c977ef0f4571e259110bd15179cecbcce757da49d43404bf";
+            "55c2a9e265a20b5a91bba4b4e0a0dae42c181b2cbf84884228023ed45d2af1c7" :
+            "0f0c8089bec01f9c78dd77614996807454ffe4ac5aa5bd4f1cff8f734f60d948";
         var data=new byte[length];
         view.ReadArray(offset,data,0,length);
         using(var sha=System.Security.Cryptography.SHA256.Create())
@@ -610,7 +610,7 @@ abstract class Orbit : Form
         }
     }
 
-    enum CaptionCommand { Minimize, Maximize, Close }
+    enum CaptionCommand { Minimize, Maximize, Close, Back }
     sealed class TitleAction : Button
     {
         readonly CaptionCommand command;
@@ -618,7 +618,7 @@ abstract class Orbit : Form
         internal TitleAction(CaptionCommand action)
         {
             command = action;
-            AccessibleName = action == CaptionCommand.Close ? "Закрыть" :
+            AccessibleName = action == CaptionCommand.Back ? "В каталог sTools" : action == CaptionCommand.Close ? "Закрыть" :
                 action == CaptionCommand.Maximize ? "Развернуть" : "Свернуть";
             AccessibleRole = AccessibleRole.PushButton;
             DoubleBuffered = true;
@@ -660,6 +660,11 @@ abstract class Orbit : Form
                 {
                     g.DrawLine(pen,x-r,y-r,x+r,y+r);
                     g.DrawLine(pen,x-r,y+r,x+r,y-r);
+                }
+                else if(command==CaptionCommand.Back)
+                {
+                    g.DrawLine(pen,x-r,y,x+r,y);
+                    g.DrawLines(pen,new[]{new Point(x,y-r),new Point(x-r,y),new Point(x,y+r)});
                 }
                 else if (command == CaptionCommand.Maximize)
                 {
@@ -779,6 +784,12 @@ abstract class Orbit : Form
             title.Controls.Add(maximize);
         }
         title.Controls.Add(close);
+        if(cataloguePid>0)
+        {
+            var back=new TitleAction(CaptionCommand.Back){Dock=DockStyle.Left};
+            back.Click+=delegate {ReturnToCatalogue();};
+            title.Controls.Add(back);
+        }
         title.MouseDown += delegate(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
@@ -793,7 +804,9 @@ abstract class Orbit : Form
         {
             int inset = Math.Max(4, title.Height / 5);
             int right = title.Width;
-            foreach (Control button in title.Controls) right -= button.Width;
+            int left=0;
+            foreach (Control button in title.Controls)
+                if(button.Dock==DockStyle.Left)left+=button.Width;else right-=button.Width;
             bool high = SystemInformation.HighContrast;
             var g = e.Graphics;
             g.Clear(high ? SystemColors.Control : BackColor);
@@ -802,19 +815,35 @@ abstract class Orbit : Form
             string label = Text.StartsWith(prefix, StringComparison.Ordinal) ? Text.Substring(prefix.Length) : Text;
             if(CaptionTools!=null)
             {
-                var area=new Rectangle(inset,0,Math.Max(0,right-2*inset),title.Height);
+                var area=new Rectangle(left+inset,0,Math.Max(0,right-left-2*inset),title.Height);
                 using(var face=new Font(Font.FontFamily,title.Height*.46f,FontStyle.Bold,GraphicsUnit.Pixel))
                     TextRenderer.DrawText(g,label,face,area,high?SystemColors.ControlText:Ink,CaptionFlags);
                 return;
             }
             using (var fill = new SolidBrush(high ? SystemColors.ControlText : Accent))
                 g.FillEllipse(fill,inset,(title.Height-inset)/2,inset,inset);
-            var bounds = new Rectangle(3*inset,0,Math.Max(0,right - 4*inset),title.Height);
+            var bounds = new Rectangle(left+3*inset,0,Math.Max(0,right-left-4*inset),title.Height);
             if (bounds.Width != 0)
                 TextRenderer.DrawText(g,label,Font,bounds,high ? SystemColors.ControlText : Ink,CaptionFlags);
         };
         TextChanged += delegate { title.AccessibleName = Text; title.Invalidate(); };
         Controls.Add(title);
+    }
+
+    int cataloguePid;
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className,string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr window,uint command,IntPtr wparam,IntPtr lparam);
+    void ReturnToCatalogue()
+    {
+        var tray=FindWindow("sTools_Tray_v031",null);
+        uint owner;
+        if(tray==IntPtr.Zero || GetWindowThreadProcessId(tray,out owner)==0 || owner!=cataloguePid)return;
+        AllowSetForegroundWindow(owner);
+        PostMessage(tray,0x8001,new IntPtr(5),IntPtr.Zero);
     }
 
     void FrameResized(object sender, EventArgs e)
@@ -860,31 +889,41 @@ abstract class Orbit : Form
             using(var pen=new Pen(edge,line)) g.DrawPath(pen,path);
         } finally { g.Restore(state); }
     }
+    internal static bool NativeCorners(Form window,bool rounded)
+    {
+        if(!Windows || !window.IsHandleCreated)return false;
+        int preference=rounded?2:1;
+        try { return DwmSetWindowAttribute(window.Handle,33,ref preference,sizeof(int))==0; }
+        catch(DllNotFoundException){return false;}
+        catch(EntryPointNotFoundException){return false;}
+    }
     void UpdateCorners()
     {
         if(!framed || preparing || changingDpi || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
-        if(fullscreen || WindowState==FormWindowState.Maximized)
+        // A window region is binary and disables the compositor's corner smoothing.
+        bool rounded=!fullscreen && WindowState!=FormWindowState.Maximized;
+        if(!rounded || NativeCorners(this,true))
         {
+            if(!rounded)NativeCorners(this,false);
             roundedSize=Size.Empty;
-            if(Region!=null)Region=null;
+            var old=Region;
+            if(old!=null){Region=null;old.Dispose();}
             return;
         }
         int w=ClientSize.Width,h=ClientSize.Height;
         if(w<32 || h<32 || (roundedSize==ClientSize && roundedDpi==windowDpi && Region!=null))return;
         roundedSize=ClientSize;roundedDpi=windowDpi;
+        var prior=Region;
         using(var path=WindowOutline(0)) Region=new Region(path);
+        if(prior!=null)prior.Dispose();
     }
     void RoundWindow()
     {
         if (!Windows) return;
-        int round = 2, dark = Dark ? 1 : 0;
-        // Windows 11 can add a one-pixel accent border to a borderless
-        // resize frame. Older DWM versions ignore unsupported attributes.
+        int dark = Dark ? 1 : 0;
         int border = SystemInformation.HighContrast ? -1 : -2;
         DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
-        DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
-        // Borderless forms may not receive DWM rounding in remote sessions.
         UpdateCorners();
     }
     protected event Action<bool> AppearanceChanged;
@@ -1496,6 +1535,7 @@ abstract class Orbit : Form
                 using (var theme=MintTheme.Open(parent!=null))
                 using (Orbit app = new Tool())
                 {
+                    app.cataloguePid=pid;
 #if CAMERA
                     CameraIdentity.Attach(app, Root, pid, HostPath);
 #endif

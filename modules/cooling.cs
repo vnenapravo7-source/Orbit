@@ -74,7 +74,7 @@ partial class Tool : Orbit
 
     protected override void StartModule()
     {
-        Text = "Охлаждение";
+        Text = "Охлаждение и подсветка";
         Padding = new Padding(16);
         MinimumSize = new Size(848,508);
         Size = new Size(982,604);

@@ -50,6 +50,17 @@ unsafe fn outline(h: HWND, options: usize) {
         SetWindowRgn(h, None, true);
         return;
     }
+    // A custom region overrides the compositor and exposes hard pixel edges.
+    let preference = DWMWCP_ROUND;
+    if DwmSetWindowAttribute(
+        h,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        std::ptr::addr_of!(preference).cast(),
+        std::mem::size_of_val(&preference) as u32,
+    ).is_ok() {
+        SetWindowRgn(h, None, true);
+        return;
+    }
     let mut bounds = RECT::default();
     if GetWindowRect(h, &mut bounds).is_err() {
         return;
@@ -163,13 +174,6 @@ fn apply(window: &slint::Window, popup: bool, radius: usize) {
                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
                 );
             }
-            let preference = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                std::ptr::addr_of!(preference).cast(),
-                std::mem::size_of_val(&preference) as u32,
-            );
             outline(h, options);
         }
     });

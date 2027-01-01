@@ -57,6 +57,20 @@ static class ProcessWorkspaceTests
             "unknown signature is distinct from unsigned or untrusted");
         filter.Add("tool.exe");
         Check(!filter.Accept("Запуск","TOOL.EXE"),"muted executable name suppresses later popups");
+        string path=Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path,"1\r\neditor.exe\r\n");
+            var old=LaunchFilter.Read(path);
+            Check(old.Monitor=="" && old.Muted.Contains("editor"),"existing settings default to the primary display");
+            filter.Monitor=@"\\.\DISPLAY2";
+            filter.Save(path);
+            var saved=LaunchFilter.Read(path);
+            Check(saved.Monitor==filter.Monitor && saved.Mode==filter.Mode && saved.Muted.SetEquals(filter.Muted),
+                "monitor preference survives save and restart");
+        }
+        finally { File.Delete(path); }
+
     }
 
     static void CheckStartupSources()
@@ -216,7 +230,7 @@ sealed partial class TasksWorkspace
                 ProcessWorkspaceTests.Check(LoadedItems(child.Id,started,false).Contains("TID "),"read the fixture's live threads");
                 using(var current=Process.GetCurrentProcess())
                     ProcessWorkspaceTests.Check(LoadedItems(current.Id,current.StartTime.ToFileTimeUtc(),true)
-                        .IndexOf("ProcessWorkspace.exe",StringComparison.OrdinalIgnoreCase)>=0,"read live module names");
+                        .IndexOf(Path.GetFileName(Application.ExecutablePath),StringComparison.OrdinalIgnoreCase)>=0,"read live module names");
                 IntPtr handle=OpenProcess(0x1200,false,child.Id);
                 ProcessWorkspaceTests.Check(handle!=IntPtr.Zero,"accessible independent test process");
                 try

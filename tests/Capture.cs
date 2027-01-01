@@ -305,6 +305,9 @@ class CaptureChecks
                         output.GetPixel(100,47).B==(round?255:0) && output.GetPixel(94,71).B==255,
                         "preview, export and clipped corners, round="+round);
                 }
+                var resized=lens.ResizePlacedLens(lens.Box.Location,new Point(lens.Box.Left+16,lens.Box.Top+16),doc.View);
+                Check(resized.Sample==lens.Sample && resized.Box.Size==new Size(16,16) && resized.Power==1,
+                    "resize an existing magnifier below 2× without changing the source");
                 var view=new Rectangle(10,5,90,60);
                 lens.SetLens(new Point(10,5),new Point(99,64),view);
                 lens.PlaceLens(new Point(98,63),new Point(200,150),view);

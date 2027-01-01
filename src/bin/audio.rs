@@ -114,7 +114,7 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
             };
             rows.push(Item(key.clone(), title, level, muted));
             let endpoint = key;
-            let Ok(sessions) = sessions(&d) else { continue };
+            let Ok(sessions) = sessions(&d, &endpoint) else { continue };
             for (key, vol, _, pid) in sessions {
                 if our_stream(pid) {
                     continue;
@@ -150,7 +150,11 @@ type Session = (
     Option<IAudioMeterInformation>,
     u32,
 );
-unsafe fn sessions(d: &IMMDevice) -> Win<Vec<Session>> {
+fn session_key(endpoint: &str, instance: &str, pid: u32) -> String {
+    format!("app:{}:{endpoint}{instance}|{pid}", endpoint.len())
+}
+
+unsafe fn sessions(d: &IMMDevice, endpoint: &str) -> Win<Vec<Session>> {
     let mgr: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
     let all = mgr.GetSessionEnumerator()?;
     let mut list = vec![];
@@ -168,7 +172,10 @@ unsafe fn sessions(d: &IMMDevice) -> Win<Vec<Session>> {
             c.cast::<IAudioMeterInformation>().ok(),
             c.GetProcessId(),
         ) {
-            list.push((format!("app:{id}|{pid}"), v, m, pid))
+            let key = session_key(endpoint, &id, pid);
+            if !list.iter().any(|entry: &Session| entry.0 == key) {
+                list.push((key, v, m, pid));
+            }
         }
     }
     Ok(list)
@@ -248,7 +255,9 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
                     meter: d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok(),
                     peak: 0.,
                 });
-                let Ok(list) = sessions(&d) else { continue };
+                let Ok(id) = d.GetId() else { continue };
+                let endpoint = format!("out:{}", owned(id));
+                let Ok(list) = sessions(&d, &endpoint) else { continue };
                 for (key, vol, meter, pid) in list {
                     // A missing meter only disables automatic limiting.
                     // Such sessions are still adjustable in the mixer.
@@ -306,6 +315,13 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn session_controls_do_not_share_keys_between_endpoints() {
+    assert_ne!(session_key("out:gaming", "session", 18), session_key("in:mic", "session", 18));
+    assert_ne!(session_key("out:gaming", "session", 18), session_key("out:chat", "session", 18));
+    assert!(session_key("out:game", "session", 18).ends_with("|18"));
 }
 unsafe fn run(r: Request) -> Win<Vec<Item>> {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

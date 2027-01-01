@@ -394,9 +394,9 @@ partial class Tool : MonitorWorkspace
                 var accepted=items.Select((item,index)=>new {Item=item,Signature=status[index]})
                     .Where(entry=>noticeRules.AcceptSignature(entry.Signature))
                     .Select(entry=>new ActivityBanner.Notice(
-                        entry.Item.kind+"   ·   "+entry.Item.name+"   ·   PID "+entry.Item.pid,entry.Item.kind=="Запуск",
+                        entry.Item.name,entry.Item.kind=="Запуск",
                         entry.Item.start>0?(Action)(()=>FocusRun(entry.Item)):Activity,entry.Signature,
-                        ()=>MuteLaunch(entry.Item.name))).ToArray();
+                        ()=>MuteLaunch(entry.Item.name), "PID "+entry.Item.pid)).ToArray();
                 if(accepted.Length>0)activity.OfferProcesses(accepted);
             }
         }
@@ -547,7 +547,7 @@ partial class Tool : MonitorWorkspace
                 launchAlerts=preferences[1]=='1';
             }
         }
-        try { noticeRules=LaunchFilter.Read(filterFile); }
+        try { noticeRules=LaunchFilter.Read(filterFile); activity.DisplayName=noticeRules.Monitor; }
         catch(Exception e)
         {
             launchAlerts=false;
@@ -584,9 +584,20 @@ partial class Tool : MonitorWorkspace
         var resources=Command("Нагрузка",102,Resources);
         notices=Command("Оповещения",135,ConfigureLaunches);
         Connect("history");
-        buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,
-            info,only,Command("CSV",73,delegate { log.Export(this,"history"); }),
-            jump,resources,Command("Очистить",99,ClearHistory),notices,alerts});
+        buttons.Controls.AddRange(new Control[]{search,kind,period,reset});
+        var journal=MediaStyle.Row();
+        var more=new MediaChoice("Действия журнала",155,
+            "Действия журнала","Экспорт CSV","Очистить историю");
+        more.SelectedIndexChanged+=delegate {
+            int choice=more.SelectedIndex;
+            if(choice<=0)return;
+            more.SelectedIndex=0;
+            if(choice==1)log.Export(this,"history");
+            else ClearHistory();
+        };
+        journal.Controls.AddRange(new Control[]{toggle,notices,alerts,resources,more});
+        var selectedActions=MediaStyle.Row();
+        selectedActions.Controls.AddRange(new Control[]{info,only,jump});
         explanations.SetToolTip(notices,"Выбрать события для уведомлений и исключить отдельные приложения.");
         explanations.SetToolTip(alerts,"Показывать доступ к устройствам. При включённой записи события сохраняются в журнале. Видео и звук не считываются.");
         explanations.SetToolTip(only,"Показать этот запуск. Если программа работает, в журнал добавляются замеры ЦП и памяти, пока открыто окно.");
@@ -634,7 +645,11 @@ partial class Tool : MonitorWorkspace
             label.UseMnemonic=false;
         }
         var body=new Panel { Dock=DockStyle.Fill };
-        body.Controls.AddRange(new Control[]{log,summary,timeline,caption,graph});
+        summary.Dock=DockStyle.Bottom;
+        timeline.Dock=DockStyle.Bottom;
+        caption.Dock=DockStyle.Bottom;
+        graph.Dock=DockStyle.Bottom;
+        body.Controls.AddRange(new Control[]{log,selectedActions,summary,caption,timeline,graph});
         // The toolbar can wrap to three lines on a small monitor. Leave room
         // for the column header and five events before growing both charts.
         EventHandler resize=delegate {
@@ -646,7 +661,7 @@ partial class Tool : MonitorWorkspace
         body.SizeChanged+=resize;
         body.FontChanged+=resize;
 #if HISTORY_COMBINED
-        historyPage.Controls.AddRange(new Control[]{body,metrics,devices,buttons});
+        historyPage.Controls.AddRange(new Control[]{body,metrics,devices,buttons,journal});
         tasksPage=new TasksWorkspace(ReceiveProcess) { Visible=false };
         var tabs=MediaStyle.Row();
         historyTab=Command("История",148,OpenHistoryTab);
@@ -657,7 +672,7 @@ partial class Tool : MonitorWorkspace
         tabs.Controls.AddRange(new Control[]{historyTab,tasksTab});
         Controls.AddRange(new Control[]{historyPage,tasksPage,tabs});
 #else
-        Controls.AddRange(new Control[]{body,metrics,devices,buttons});
+        Controls.AddRange(new Control[]{body,metrics,devices,buttons,journal});
 #endif
         KeyPreview=true;
         KeyDown+=(s,e)=> {
@@ -1703,11 +1718,12 @@ sealed class ActivityBanner : Form
         internal readonly string Text;
         internal readonly bool? Start;
         internal readonly Action Open;
+        internal readonly string Details;
         internal readonly Action Mute;
         internal readonly SignatureStatus? Signature;
-        internal Notice(string text,bool? start,Action open,SignatureStatus? signature=null,Action mute=null)
+        internal Notice(string text,bool? start,Action open,SignatureStatus? signature=null,Action mute=null,string details="")
         {
-            Text=text; Start=start; Open=open; Signature=signature;Mute=mute;
+            Details=details;Text=text; Start=start; Open=open; Signature=signature;Mute=mute;
         }
         internal string Badge
         {
@@ -1729,12 +1745,13 @@ sealed class ActivityBanner : Form
     readonly Stopwatch shown=new Stopwatch();
     readonly List<Notice> lines=new List<Notice>();
     Font noticeFont;
+    internal string DisplayName="";
     Notice pressed;
     bool pressedMute;
     bool hoverMute;
     int hover=-1;
     int total,em;
-    int RowHeight { get { return em*5/2; } }
+    int RowHeight { get { return em*3; } }
     Rectangle close;
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     internal static bool Allowed()
@@ -1800,25 +1817,26 @@ sealed class ActivityBanner : Form
             total++;
         }
         if(total==0)return;
-        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        var area=(Screen.AllScreens.FirstOrDefault(screen=>String.Equals(screen.DeviceName,DisplayName,StringComparison.OrdinalIgnoreCase)) ??
+            Screen.PrimaryScreen).WorkingArea;
         if(em==0)
         {
             using(var g=CreateGraphics()) noticeFont=AppTypeface.Create((int)Math.Round(14f*g.DpiX/96f));
             Font=noticeFont;
             em=Math.Max(13,Font.Height);
         }
-        int width=Math.Min((lines.Any(item=>item.Signature.HasValue)?28:24)*em,area.Width-2*em);
+        int width=Math.Min(29*em,area.Width-2*em);
         int height=4*em+lines.Count*RowHeight;
         var bounds=new Rectangle(area.Right-width-em,area.Bottom-height-em,width,height);
         if(Bounds!=bounds)
         {
             Bounds=bounds;
-            MediaStyle.ShapeWindow(this,em);
+            if(Visible)MediaStyle.ShapeWindow(this,em);
             close=new Rectangle(width-2*em,0,2*em,2*em);
         }
         AccessibleDescription=String.Join(". ",lines.Select(item=>item.Text+
             (item.Signature.HasValue?" · Подпись "+item.Badge:"")));
-        if(!Visible) { Show(); shown.Restart(); }
+        if(!Visible) { Show(); MediaStyle.ShapeWindow(this,em); shown.Restart(); }
         // A newly arrived message should be readable, but even a sustained
         // burst must not pin the banner to the desktop indefinitely.
         if(shown.ElapsedMilliseconds<10000)
@@ -1837,7 +1855,7 @@ sealed class ActivityBanner : Form
     }
     Rectangle MuteBounds(int row)
     {
-        return new Rectangle(Width-5*em/2,2*em+row*RowHeight+em/3,3*em/2,3*em/2);
+        return new Rectangle(Width-5*em/2,2*em+row*RowHeight+em*3/4,3*em/2,3*em/2);
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -1862,7 +1880,7 @@ sealed class ActivityBanner : Form
         g.Clear(BackColor);
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         MediaStyle.Pill(g,new Rectangle(0,0,Width-1,Height-1),em,MediaStyle.Surface,MediaStyle.Edge);
-        var title=total==1?"Событие sTools":"События sTools   ·   "+total;
+        var title=total==1?"Процессы и история":"Процессы и история  ·  "+total;
         MediaStyle.Draw(g,title,Font,new Rectangle(em,0,Width-3*em,2*em),MediaStyle.Sub);
         int x=close.Left+em,y=em,r=em/4;
         using(var line=new Pen(MediaStyle.Sub,Math.Max(1f,em/10f)))
@@ -1877,10 +1895,19 @@ sealed class ActivityBanner : Form
             Color color=!item.Start.HasValue?MediaStyle.Sub:item.Start.Value?
                 (MediaStyle.Dark?Color.Turquoise:Color.Teal):(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick);
             var row=new Rectangle(em/2,top,Width-em,RowHeight-em/3);
-            MediaStyle.Pill(g,row,em/2,i==hover?MediaStyle.Field:MediaStyle.Surface,MediaStyle.Edge);
-            var icon=new Rectangle(em,top+em/3,em*3/2,em*3/2);
-            MediaStyle.Pill(g,icon,icon.Width/2,Color.FromArgb(45,color),Color.FromArgb(130,color));
-            MediaStyle.Draw(g,!item.Start.HasValue?"•":item.Start.Value?"▶":"■",Font,icon,color,TextFormatFlags.HorizontalCenter);
+            if(i==hover)MediaStyle.Pill(g,row,em/3,MediaStyle.Field,MediaStyle.Field);
+            if(i>0)
+                using(var divider=new Pen(MediaStyle.Edge))g.DrawLine(divider,em,top-2,Width-em,top-2);
+            var icon=new Rectangle(em,top+em/3,em*2,em*2);
+            MediaStyle.Pill(g,icon,em/2,Color.FromArgb(40,color),Color.FromArgb(40,color));
+            int iconX=icon.Left+icon.Width/2,iconY=icon.Top+icon.Height/2,mark=Math.Max(3,em/4);
+            using(var fill=new SolidBrush(color))
+            {
+                if(!item.Start.HasValue)g.FillEllipse(fill,iconX-mark,iconY-mark,2*mark,2*mark);
+                else if(item.Start.Value)g.FillPolygon(fill,new[]{
+                    new Point(iconX-mark,iconY-mark),new Point(iconX+mark,iconY),new Point(iconX-mark,iconY+mark)});
+                else g.FillRectangle(fill,iconX-mark,iconY-mark,2*mark,2*mark);
+            }
             int end=Width-em;
             if(item.Mute!=null)
             {
@@ -1896,12 +1923,13 @@ sealed class ActivityBanner : Form
                 }
                 end=button.Left;
             }
-            const int textInset=3;
+            int textInset=em*7/2;
+            int rowEnd=end;
             if(item.Signature.HasValue && Width>=16*em)
             {
                 string text=item.Badge;
                 int badgeWidth=TextRenderer.MeasureText(g,text,Font).Width+em;
-                var badge=new Rectangle(end-badgeWidth-em/3,top+em/2,badgeWidth,em*6/5);
+                var badge=new Rectangle(end-badgeWidth-em/3,top+em/6,badgeWidth,em*13/10);
                 Color shade=item.Signature==SignatureStatus.Trusted?color:
                     item.Signature==SignatureStatus.Untrusted?(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick):
                     item.Signature==SignatureStatus.Unsigned?(MediaStyle.Dark?Color.Khaki:Color.SaddleBrown):
@@ -1910,9 +1938,25 @@ sealed class ActivityBanner : Form
                 MediaStyle.Draw(g,text,Font,Rectangle.Inflate(badge,-em/3,0),shade,TextFormatFlags.HorizontalCenter);
                 end=badge.Left-em/2;
             }
-            MediaStyle.Draw(g,item.Text,Font,new Rectangle(textInset*em,top,Math.Max(0,end-textInset*em),row.Height),ForeColor);
+            MediaStyle.Draw(g,item.Text,Font,new Rectangle(textInset,top,Math.Max(0,end-textInset),item.Start.HasValue?em*3/2:row.Height),ForeColor);
+            if(item.Start.HasValue)
+            {
+                string description=item.Start.Value?"Приложение запущено":"Приложение завершено";
+                if(item.Details.Length!=0)description+="  ·  "+item.Details;
+                MediaStyle.Draw(g,description,Font,
+                    new Rectangle(textInset,top+em*3/2,Math.Max(0,rowEnd-textInset),em),MediaStyle.Sub);
+            }
         }
-        MediaStyle.Draw(g,"Открыть журнал  →",Font,new Rectangle(em,Height-2*em,Width-2*em,2*em),MediaStyle.Accent);
+        using(var line=new Pen(MediaStyle.Edge))g.DrawLine(line,0,Height-2*em,Width,Height-2*em);
+        int arrowLeft=em;
+        int arrowY=Height-em;
+        int arrowSize=Math.Max(3,em/5);
+        using(var line=new Pen(MediaStyle.Accent,Math.Max(1f,em/10f)))
+        {
+            g.DrawLine(line,arrowLeft,arrowY-arrowSize,arrowLeft+arrowSize,arrowY);
+            g.DrawLine(line,arrowLeft+arrowSize,arrowY,arrowLeft,arrowY+arrowSize);
+        }
+        MediaStyle.Draw(g,"Подробнее",Font,new Rectangle(em*2,Height-2*em,Width-3*em,2*em),MediaStyle.Accent);
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {

@@ -225,6 +225,10 @@ static class CoolingControlTests
         Check(BoardRuntime.ValidId("board:/lpc/controller/control/2") &&
             !BoardRuntime.ValidId("board:/x \"--other") && !BoardRuntime.ValidId("board:gpu"),
             "only exact board channel identifiers are accepted");
+        BoardRuntime.Register();
+        foreach(string assembly in new[]{"LibreHardwareMonitorLib, Version=0.9.6.0, Culture=neutral, PublicKeyToken=null",
+            "HidSharp, Version=2.6.4.0, Culture=neutral, PublicKeyToken=null"})
+            Check(String.IsNullOrEmpty(System.Reflection.Assembly.Load(assembly).Location),"hardware provider loads from the module");
         VerifyBoardStartup();
         VerifyUsbLightingReports();
         VerifyLightingPalette();

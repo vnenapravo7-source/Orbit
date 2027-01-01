@@ -15,6 +15,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             2 => "battery",
             3 => "brightness",
             4 => "camera",
+            5 => "",
             _ => return LRESULT(0),
         };
         ROOT.with(|r| {

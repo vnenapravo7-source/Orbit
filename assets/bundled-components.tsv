@@ -1,0 +1,4 @@
+camera-models/portrait-yunet-2023mar.onnx	https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+camera-models/stools-camera-detail-v1.onnx	https://raw.githubusercontent.com/vnenapravo7-source/Orbit/83f41437c9324937c0ddaa823603a437400fae4c/stools-camera-detail-v1.onnx
+camera-models/stools-camera-motion-v1.onnx	https://raw.githubusercontent.com/vnenapravo7-source/Orbit/83f41437c9324937c0ddaa823603a437400fae4c/stools-camera-motion-v1.onnx
+Stuttometer/0.16.2/windows-x64.zip	https://raw.githubusercontent.com/vnenapravo7-source/Orbit/7022e5aafd3581039757f041685dbfb2fc69c9cf/stuttometer-stools-0.16.2-windows-x64.zip

@@ -12,6 +12,7 @@ sealed class CameraGroup : Panel
 {
     internal readonly FlowLayoutPanel Body=new FlowLayoutPanel{Dock=DockStyle.Fill,Padding=Padding.Empty};
     readonly Button caption;
+    readonly bool pinned;
     bool expanded;
     internal bool Expanded {get{return expanded;}}
     internal event Action<bool> ExpansionChanged;
@@ -24,14 +25,15 @@ sealed class CameraGroup : Panel
         caption.FlatAppearance.MouseOverBackColor=MintTheme.Enabled?MintTheme.Hover:MediaStyle.Field;
         caption.FlatAppearance.MouseDownBackColor=MediaStyle.Edge;
     }
-    internal CameraGroup(string text,string summary,int width)
+    internal CameraGroup(string text,string summary,int width,bool pinned=false)
     {
+        this.pinned=pinned;
         Margin=new Padding(1,0,1,3);
         Width=width;
-        caption=new Button{Dock=DockStyle.Top,Height=55,ForeColor=MediaStyle.Text,
+        caption=new Button{Dock=DockStyle.Top,Height=pinned?34:55,ForeColor=MediaStyle.Text,
             Padding=new Padding(5,0,29,0),TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false,
-            Cursor=Cursors.Hand,TabStop=true,FlatStyle=FlatStyle.Flat,AccessibleName=text,
-            AccessibleDescription="Свернуто. "+summary,AccessibleRole=AccessibleRole.PushButton};
+            Cursor=pinned?Cursors.Default:Cursors.Hand,TabStop=!pinned,FlatStyle=FlatStyle.Flat,AccessibleName=text,
+            AccessibleDescription=pinned?summary:"Свернуто. "+summary,AccessibleRole=pinned?AccessibleRole.StaticText:AccessibleRole.PushButton};
         AccessibleName=text;
         AccessibleDescription=summary;
         caption.FlatAppearance.BorderSize=0;
@@ -49,6 +51,7 @@ sealed class CameraGroup : Panel
             var titleBounds=expanded?new Rectangle(left,0,w,height):
                 new Rectangle(left,top,w,caption.Font.Height);
             MediaStyle.Draw(g,text,caption.Font,titleBounds,title);
+            if(pinned)return;
             if(!expanded)
                 MediaStyle.Draw(g,summary,Font,new Rectangle(left,titleBounds.Bottom+gap,w,Font.Height),hint);
             float x=caption.Width-height*.36f,y=height*.52f,r=height*.09f;
@@ -80,6 +83,7 @@ sealed class CameraGroup : Panel
             caption.Font=emphasis;
             if(old!=null && !ReferenceEquals(caption.Font,old))old.Dispose();
         };
+        if(pinned)SetExpanded(true);
     }
     Font emphasis;
     protected override void Dispose(bool disposing)
@@ -89,7 +93,7 @@ sealed class CameraGroup : Panel
     }
     internal void SetExpanded(bool value)
     {
-        if(expanded==value)return;
+        if(expanded==value || pinned && !value)return;
         expanded=value;
         if(!value && Body.ContainsFocus)caption.Focus();
         Body.Visible=value;
@@ -116,9 +120,9 @@ partial class Tool
     readonly MediaPage rail=new MediaPage();
     const int ColorSection=0,BackgroundSection=1,GestureSection=2,OutputSection=3,
         DeviceSection=4,FrameSection=5;
-    readonly int[] navigation={BackgroundSection,FrameSection,ColorSection,OutputSection,DeviceSection,GestureSection};
+    readonly int[] navigation={FrameSection,BackgroundSection,OutputSection,ColorSection,DeviceSection,GestureSection};
     readonly string[] headings={"Коррекция изображения","Фон","Жесты","Передача видео","Устройство",
-        "Положение и движение"};
+        "Кадр и автокадрирование"};
     readonly string[] summaries={"Свет, цвет, детализация и шум","Размытие, глубина и маски",
         "Действия и время удержания","Виртуальная камера и Студия","Фокус и настройки драйвера",
         "Автокадрирование, зум, стабилизация"};
@@ -147,14 +151,15 @@ partial class Tool
     {
         foreach(int i in navigation)
         {
-            pages[i]=new CameraGroup(headings[i],summaries[i],FieldWidth+13);
+            bool pinned=i==FrameSection || i==BackgroundSection || i==OutputSection;
+            pages[i]=new CameraGroup(headings[i],summaries[i],FieldWidth+13,pinned);
             rail.Body.Controls.Add(pages[i]);
             var section=pages[i];
             section.ExpansionChanged+=delegate(bool open){
                 // The sensor and software corrections can expose the same controls.
                 // Keep both headings reachable without showing duplicate sliders.
                 if(open && i==ColorSection)pages[DeviceSection].SetExpanded(false);
-                if(open && i==DeviceSection){pages[ColorSection].SetExpanded(false);ReadHardware();}
+                if(open && i==DeviceSection)pages[ColorSection].SetExpanded(false);
                 if(open && i==OutputSection && !changing)InspectComponent();
                 Reflow();
                 if(open && !jumping && section.Bottom+rail.Body.Top>rail.Height)rail.ScrollToChild(section);

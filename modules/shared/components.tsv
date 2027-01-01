@@ -37,15 +37,22 @@ voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4
 voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/LICENSE-Bergamot	16725	1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5	-
 desktop	smooth	Smooth 0.6.0	Smooth/0.6.0/smooth.exe	4145664	bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8	-
 cat	sphynx-legacy	KuroCat Sphynx r5 · прежний архив	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64.zip	12457493	be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd	KuroCat/sphynx-5.2.5-r5/app
-cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-selected.zip	10446485	edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564	KuroCat/sphynx-5.2.5-r5/app
+cat	sphynx-legacy	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-selected.zip	10446485	edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564	KuroCat/sphynx-5.2.5-r5/app
+cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-2d.zip	8529535	207201ad594e9da415e113108616c8505ebc449f9b73de7c5ad548e247d912b6	KuroCat/sphynx-5.2.5-r5/app
 wall	asciilive	AsciiLive 1.7.1	AsciiLive/1.7.1.zip	54989293	a6afaa2e4b6cbf2d544c9836a10adc77c7c14ab24104f9b915e0c7a2d9f9c1e3	AsciiLive/1.7.1
 timer	timer	Task Timer 1.0.0	TaskTimer/1.0.0.zip	298223	02ae5eabd14b405ee372304ef290b6e1d2e5c3e558151b5d75011c4aca6ee40e	TaskTimer
 pets	codexpets-legacy	Codex Pets · прежние архивы	CodexPets/0.13.1/CodexPets-0.13.1-app.zip	62243681	38222c2349525f23975406fde814f5d8aacb6d4887e1ba6c8d725d0e5abec053	CodexPets/0.13.1
-pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-selected.zip	42311396	a7c7a83149463332bea2ccaa1a0ea7a41eda3d4622ca5aaec1dea0fefc0db741	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-selected.zip	42311396	a7c7a83149463332bea2ccaa1a0ea7a41eda3d4622ca5aaec1dea0fefc0db741	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-optimized.zip	38660826	714d91db0cdc57f17823dd79a976110624caf5d2db26e69ceab4e4b9e21f63fb	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-compact.zip	27483562	7083a5f3d0669c23d38b64df20e4c57ed1166490c5fcc211aa665da3255325ab	CodexPets/0.13.1
 pets	codexpets-legacy	Codex Pets · прежние архивы	CodexPets/0.13.1/CodexPets-0.13.1-themes.zip	59118123	0f275546c8f100716e2702b273f482caee65702f7ae92ff4374349858cdf2719	CodexPets/0.13.1
 pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes-selected.zip	31038374	8ac500bc61dd2c5b77cacf712b44905db89da13bd608b5a0269797ad67180c8c	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes-optimized.zip	19178780	c2c32dba45ed42a80cea4096bb2ad456bd89345305139db941e700db0d706b54	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes-compact.zip	12864378	93a5a9ee291b29f18af3daa5738d97c419b609d6bcb337e44830a1a8619bbd7a	CodexPets/0.13.1
+pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-original.zip	30387876	2335b40da72a04b29c2c141d0314de7f42bd593accc3bd656d8bf6903a0e0024	CodexPets/0.13.1
+pets	codexpets-runtime-legacy	Codex Pets · среда Node.js	CodexPets/0.13.1/resources/node.exe	91081032	48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e	-
 history	argus	Argus · расширенный монитор процессов	Argus/0.9.2/Argus_0.9.2_x64.exe	63747464	839be7cef06f5ce3321eb036329ff177396bd10995528fd63c2571c21d61eb1f	-
-trace	stuttometer	Stuttometer 0.16.2	Stuttometer/0.16.2/windows-x64.zip	1373504	34dbe5ce0130618394561fbbb873aed72a535a2e79468e412190f659877836d0	Stuttometer/0.16.2/app
+trace	stuttometer	Stuttometer 0.16.2	Stuttometer/0.16.2/windows-x64.zip	1186413	6ccf3ff0fec525222d9d533862629ddcba655c9280bb5adfeff07faa37bcafd3	Stuttometer/0.16.2/app
 cooling	fancontrol	FanControl 291	FanControl/291/FanControl_291_net_4_8.zip	13484881	718af5b7424be90a69b13af0a7977eff333467b14b002d7c21fdaa845fecb4be	FanControl/291/app
 convert	ffmpeg	FFmpeg 9.1	convert/ffmpeg-9.1/ffmpeg.exe	110590976	ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07	-
 convert	ffmpeg	FFmpeg 9.1	convert/ffmpeg-9.1/LICENSE	35147	8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903	-

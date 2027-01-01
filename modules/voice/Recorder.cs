@@ -170,6 +170,27 @@ sealed class VoiceRecorder
         if(first>0)Buffer.BlockCopy(pcm,first,pcm,0,last-first);
         return LocalSpeech.Wave(pcm,last-first,rate,token);
     }
+    readonly object audioGate=new object();
+    MemoryStream activeAudio;
+
+    internal byte[] RecentAudio(CancellationToken token)
+    {
+        byte[] pcm;
+        int rate;
+        lock(audioGate)
+        {
+            if(ending || activeAudio==null)return null;
+            rate=capturedRate;
+            int length=(int)activeAudio.Length;
+            if(length<rate*4)return null;
+            int size=Math.Min(length,rate*2*12);
+            pcm=new byte[size];
+            Buffer.BlockCopy(activeAudio.GetBuffer(),length-size,pcm,0,size);
+        }
+        try {return Prepare(pcm,pcm.Length,trim,rate,token);}
+        catch(InvalidDataException){return null;}
+        finally {Array.Clear(pcm,0,pcm.Length);}
+    }
     void Append(MemoryStream data,byte[] buffer,int count)
     {
         int n=(int)Math.Min(count,2*capturedRate*Limit-data.Length);
@@ -178,7 +199,7 @@ sealed class VoiceRecorder
         int max=0;
         for(int i=0;i<n;i+=2)max=Math.Max(max,Math.Abs((int)BitConverter.ToInt16(buffer,i)));
         Peak=Math.Min(100,(int)(Math.Sqrt(max/32768.0)*100));
-        data.Write(buffer,0,n);
+        lock(audioGate)data.Write(buffer,0,n);
         Milliseconds=(int)(data.Length*500/capturedRate);
     }
     internal byte[] Capture(CancellationToken token)
@@ -186,16 +207,19 @@ sealed class VoiceRecorder
         token.ThrowIfCancellationRequested();
         using(var data=new MemoryStream(Bytes))
         {
+            lock(audioGate)activeAudio=data;
             try
             {
                 if(source.Processed)ReadProcessed(data,token);
                 else ReadWindows(data,token);
                 token.ThrowIfCancellationRequested();
+                lock(audioGate)activeAudio=null;
                 return Prepare(data.GetBuffer(),(int)data.Length,trim,capturedRate,token);
             }
             finally
             {
                 ending=true;
+                lock(audioGate)activeAudio=null;
                 var buffer=data.GetBuffer();
                 Array.Clear(buffer,0,buffer.Length);
             }

@@ -62,7 +62,6 @@ partial class Tool
             int x=Math.Max(area.Left+5,Math.Min(area.Right-5-width,point.X));
             int y=point.Y+h>area.Bottom-5 ? point.Y-h-32 : point.Y;
             Bounds=new Rectangle(x,Math.Max(area.Top+5,y),width,h);
-            MediaStyle.ShapeWindow(this,13);
             Invalidate();
             if(!Visible)
             {
@@ -73,6 +72,7 @@ partial class Tool
                 if(previous!=IntPtr.Zero && GetForegroundWindow()==Handle)
                     SetForegroundWindow(previous);
             }
+            MediaStyle.ShapeWindow(this,13);
         }
         protected override void OnPaint(PaintEventArgs e)
         {

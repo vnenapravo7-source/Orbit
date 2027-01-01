@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
@@ -82,6 +83,8 @@ namespace TimerApp
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
         private WebView2 _webView;
+        private bool _hideAfterWebView;
+        private const int WebViewAborted = unchecked((int)0x80004004);
         private NotifyIcon _notifyIcon;
         private ContextMenuStrip _trayMenu;
         private ToolStripMenuItem _menuToggleVisibility;
@@ -143,12 +146,12 @@ namespace TimerApp
             ApplyInitialSizeAndPosition();
             InitForkPanels(profile);
             InitNotifyIcon();
-            InitWebView();
 
             Shown += (s, e) =>
             {
                 ApplyDwmEffects();
                 _isReadyForPositionSave = true;
+                BeginInvoke(new Action(InitWebView));
             };
             LocationChanged += (s, e) =>
             {
@@ -462,7 +465,7 @@ namespace TimerApp
 
         private void ToggleVisibilityFromTray()
         {
-            if (Visible && WindowState != FormWindowState.Minimized)
+            if (!_hideAfterWebView && Visible && WindowState != FormWindowState.Minimized)
             {
                 HideToTray();
             }
@@ -470,6 +473,22 @@ namespace TimerApp
             {
                 BringWindowToFront();
             }
+        }
+
+        internal void StartHidden()
+        {
+            _hideAfterWebView = true;
+            Opacity = 0;
+            ShowInTaskbar = false;
+        }
+
+        private void FinishStartingHidden()
+        {
+            if (!_hideAfterWebView) return;
+            _hideAfterWebView = false;
+            Hide();
+            Opacity = 1;
+            ShowInTaskbar = true;
         }
 
         private void HideToTray()
@@ -511,17 +530,35 @@ namespace TimerApp
 
         private async void InitWebView()
         {
-            _webView = new WebView2
-            {
-                Dock = DockStyle.Fill,
-                DefaultBackgroundColor = GetThemeColor(_currentTheme)
-            };
-            Controls.Add(_webView);
-
             try
             {
                 var env = await CoreWebView2Environment.CreateAsync(null, _userDataDir);
-                await _webView.EnsureCoreWebView2Async(env);
+                if (Disposing || IsDisposed) return;
+                for (int attempt = 0; ; attempt++)
+                {
+                    _webView = new WebView2
+                    {
+                        Dock = DockStyle.Fill,
+                        DefaultBackgroundColor = GetThemeColor(_currentTheme)
+                    };
+                    Controls.Add(_webView);
+                    try
+                    {
+                        await _webView.EnsureCoreWebView2Async(env);
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (ex.HResult != WebViewAborted || attempt != 0) throw;
+                        if (Disposing || IsDisposed) return;
+                        Controls.Remove(_webView);
+                        _webView.Dispose();
+                        _webView = null;
+                        await Task.Delay(350);
+                        if (Disposing || IsDisposed) return;
+                    }
+                }
+                if (Disposing || IsDisposed) return;
 
                 var core = _webView.CoreWebView2;
                 core.Settings.AreDefaultContextMenusEnabled = false;
@@ -540,18 +577,35 @@ namespace TimerApp
                     args.Cancel = !String.Equals(args.Uri,"https://app.local/index.html",StringComparison.Ordinal);
                 core.NewWindowRequested += (sender, args) => args.Handled = true;
                 core.WebMessageReceived += OnWebMessageReceived;
+                _pageError = null;
                 core.Navigate("https://app.local/index.html");
+                FinishStartingHidden();
             }
             catch (Exception ex)
             {
                 if (Disposing || IsDisposed) return;
                 _pageError = "Не удалось инициализировать WebView2: " + ex.Message;
                 Console.Error.WriteLine(_pageError);
-                Controls.Add(new Label {
-                    Text = _pageError, Dock = DockStyle.Fill, Padding = new Padding(24),
+                if (_webView != null)
+                {
+                    Controls.Remove(_webView);
+                    _webView.Dispose();
+                    _webView = null;
+                }
+                var errorPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24) };
+                var retry = new Button { Text = "Повторить запуск", Dock = DockStyle.Top, Height = 36 };
+                retry.Click += delegate {
+                    Controls.Remove(errorPanel);
+                    errorPanel.Dispose();
+                    BeginInvoke(new Action(InitWebView));
+                };
+                errorPanel.Controls.Add(retry);
+                errorPanel.Controls.Add(new Label {
+                    Text = _pageError, Dock = DockStyle.Top, Height = 100,
                     ForeColor = _currentTheme == "dark" ? Color.WhiteSmoke : Color.Black
                 });
-                _webView.Hide();
+                Controls.Add(errorPanel);
+                FinishStartingHidden();
                 if (_queuedPreset.HasValue)
                     MessageBox.Show(_pageError, "Трекер времени", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -908,6 +962,12 @@ namespace TimerApp
                 BeginInvoke((Action)BringWindowToFront);
                 return;
             }
+            if (_hideAfterWebView)
+            {
+                _hideAfterWebView = false;
+                Opacity = 1;
+                ShowInTaskbar = true;
+            }
             if (WindowState == FormWindowState.Minimized)
             {
                 WindowState = FormWindowState.Normal;
@@ -956,12 +1016,7 @@ namespace TimerApp
                 string profile = Path.GetFullPath(Path.Combine(appDir, ".."));
                 var form = new TimerForm(appDir, profile);
                 bool background = Array.IndexOf(args, "--background") >= 0;
-                if (background)
-                {
-                    form.Opacity = 0;
-                    form.ShowInTaskbar = false;
-                    form.Shown += delegate { form.Hide();form.Opacity=1;form.ShowInTaskbar=true; };
-                }
+                if (background) form.StartHidden();
                 if (Array.IndexOf(args, "--from-stools") >= 0)
                     form.Shown += delegate { form.ListenForForkPanels(); };
 

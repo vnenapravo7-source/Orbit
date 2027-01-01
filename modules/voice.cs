@@ -235,6 +235,39 @@ partial class Tool : Orbit
         held=hotkey && action.SelectedIndex!=1;
         Record();
     }
+    async Task PreviewRecording(VoiceRecorder run,Task capture,Func<byte[],System.Threading.CancellationToken,string> recognize,
+        System.Threading.CancellationToken token)
+    {
+        using(var partial=System.Threading.CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            while(!capture.IsCompleted && !partial.IsCancellationRequested)
+            {
+                if(await Task.WhenAny(capture,Task.Delay(3000,partial.Token))==capture || partial.IsCancellationRequested)
+                    break;
+                var sample=run.RecentAudio(partial.Token);
+                if(sample==null)continue;
+                var recognition=Task.Run(()=> {
+                    try {return recognize(sample,partial.Token);}
+                    finally {Array.Clear(sample,0,sample.Length);}
+                });
+                if(await Task.WhenAny(capture,recognition)==capture)partial.Cancel();
+                try
+                {
+                    var value=await recognition;
+                    if(!closed && !capture.IsCompleted && !String.IsNullOrWhiteSpace(value))
+                    {
+                        text.Text=value;
+                        bubble.ShowDraft(value.Replace('\r',' ').Replace('\n',' '));
+                    }
+                }
+                catch(Exception e)
+                {
+                    if(!partial.IsCancellationRequested)Trace.TraceWarning("Черновик диктовки: "+e.Message);
+                }
+            }
+        }
+    }
+
     async void Record()
     {
         var model=Model;
@@ -243,22 +276,27 @@ partial class Tool : Orbit
         var cts=job=new System.Threading.CancellationTokenSource();
         var run=recording=new VoiceRecorder(Input,noise.Value,trim.Checked);
         byte[] wave=null;
+        string priorText=text.Text;
         try
         {
             clock.Restart();
+            bubble.ShowDraft("");
             bubble.UpdateMeter(0,0,false);
             UpdateUi();
             Report("Идёт запись · до "+VoiceRecorder.Limit+" с · отмена "+CompactHotkey(Keys.X));
+            Func<byte[],System.Threading.CancellationToken,string> recognize=(audio,token)=>model==null?
+                WindowsSpeech.Run(system,audio,token):LocalSpeech.Run(folder,model,languageCode,audio,token);
             var capture=Task.Run(()=>run.Capture(cts.Token));
-            operation=capture;
-            wave=await capture;
+            var preview=PreviewRecording(run,capture,recognize,cts.Token);
+            operation=Task.WhenAll(capture,preview);
+            await operation;
+            wave=capture.Result;
             cts.Token.ThrowIfCancellationRequested();
             recording=null;
             transcribing=true;
             UpdateUi();bubble.UpdateMeter(0,0,true);
             Report("Распознавание · "+(model==null?"Windows Speech":model.Title));
-            var recognition=Task.Run(()=>model==null?WindowsSpeech.Run(system,wave,cts.Token):
-                LocalSpeech.Run(folder,model,languageCode,wave,cts.Token));
+            var recognition=Task.Run(()=>recognize(wave,cts.Token));
             operation=recognition;
             string result=await recognition;
             cts.Token.ThrowIfCancellationRequested();
@@ -268,6 +306,7 @@ partial class Tool : Orbit
         {
             if(!closed)
             {
+                if(cts.IsCancellationRequested)text.Text=priorText;
                 Report(cts.IsCancellationRequested?"Запись отменена.":VoiceError(e));
                 if(!cts.IsCancellationRequested)Reveal();
             }

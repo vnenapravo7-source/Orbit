@@ -3,11 +3,12 @@ import {RouteRow,Theme,Txt,ScrollPane,FlatButton} from "controls.slint";
 export component RouteLane inherits VerticalLayout {
     in property<int> bus;
     in property<string> name;
+    in property<bool> header:true;
     in property<[RouteRow]> primary;
     in property<[RouteRow]> excluded;
     callback action(string,string,int);
     spacing:6px;
-    HorizontalLayout{height:34px;spacing:5px;
+    if root.header:HorizontalLayout{height:34px;spacing:5px;
         Txt{text:root.name;font-size:16px;font-weight:600;horizontal-stretch:1;}
         FlatButton{width:93px;label:"Переключить";hit=>{root.action("route-cycle","",root.bus);}}
     }

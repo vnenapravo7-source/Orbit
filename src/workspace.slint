@@ -111,48 +111,41 @@ export component CameraWorkspace inherits VerticalLayout {
     if root.note!="" && root.has-frame:Txt{height:26px;text:root.note;wrap:word-wrap;color:Theme.sub;font-size:13px;}
 }
 
-export component MonitorWorkspace inherits VerticalLayout {
-    in property<[Device]> devices;
+export component MonitorMap inherits VerticalLayout {
     in property<[DisplayTile]> tiles;
     in property<int> desktop-width:1;
     in property<int> desktop-height:1;
+    in property<string> current;
     callback action(string,string,int);
-    in-out property<int> selected;
-    in property<[string]> options;
-    private property<Device> active:root.devices[max(0,min(root.selected,root.devices.length - 1))];
-    changed devices=>{if root.selected>=root.devices.length {root.selected=0;}}
-    spacing:12px;
     plan:=Rectangle{
-        min-height:175px;vertical-stretch:1;border-radius:17px;background:Theme.high;
+        height:145px;border-radius:17px;background:Theme.high;
         border-width:1px;border-color:Theme.edge;
-        property<float> factor:min((self.width - 44px)/1px/max(1,root.desktop-width),(self.height - 44px)/1px/max(1,root.desktop-height));
+        property<float> factor:min((self.width - 22px)/1px/max(1,root.desktop-width),(self.height - 22px)/1px/max(1,root.desktop-height));
         property<length> margin-x:(self.width - root.desktop-width*self.factor*1px)/2;
         property<length> margin-y:(self.height - root.desktop-height*self.factor*1px)/2;
         for tile in root.tiles:Rectangle{
-            x:plan.margin-x + tile.left*plan.factor*1px;y:plan.margin-y + tile.top*plan.factor*1px;
+            x:plan.margin-x + tile.left*plan.factor*1px;
+            y:plan.margin-y + tile.top*plan.factor*1px;
             width:tile.width*plan.factor*1px;height:tile.height*plan.factor*1px;
             border-radius:8px;
-            background:tile.key==root.active.key && tile.key!="" ? Theme.accent : Theme.tint;
+            background:tile.key==root.current && tile.key!="" ? Theme.accent : Theme.tint;
             border-width:1px;border-color:Theme.high;
             accessible-role:button;accessible-label:"Экран "+tile.number;
             Txt{x:0;y:0;width:parent.width;height:parent.height;
-                text:tile.number;color:tile.key==root.active.key && tile.key!="" ? Theme.on-primary:Theme.ink;
+                text:tile.number;color:tile.key==root.current && tile.key!="" ? Theme.on-primary:Theme.ink;
                 font-size:clamp(parent.height*0.32,12px,36px);font-weight:700;horizontal-alignment:center;}
-            TouchArea{mouse-cursor:pointer;clicked=>{
-                if tile.key!="" {root.action("monitor-select",tile.key,0);}
-            }}
+            accessible-action-default=>{if tile.key!="" {root.action("display",tile.key,0);}}
+            FocusScope{key-pressed(e)=>{if e.text==Key.Return && tile.key!="" {root.action("display",tile.key,0);return accept;}return reject;}}
+            drag:=TouchArea{mouse-cursor:grab;
+                pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {
+                    let dx=self.mouse-x - self.pressed-x;
+                    let dy=self.mouse-y - self.pressed-y;
+                    if abs(dx)>5px || abs(dy)>5px {
+                        root.action("display-move",tile.source+"|"+round(dx/1px/max(0.001,plan.factor)),round(dy/1px/max(0.001,plan.factor)));
+                    } else if tile.key!="" {root.action("display",tile.key,0);}
+                }}
+            }
         }
-    }
-    HorizontalLayout{height:42px;spacing:9px;
-        Drop{horizontal-stretch:1;options:root.options;current:root.selected;label:"Экран";
-            menu-width:340px;up:true;pick(v)=>{root.selected=v;}}
-        FlatButton{width:125px;label:"Настроить экран";hit=>{if root.active.key!="" {root.action("display",root.active.key,0);}}}
-    }
-    HorizontalLayout{height:34px;spacing:10px;
-        Txt{width:67px;text:"Яркость";font-size:13px;}
-        Rail{opacity:root.active.level>=0 ? 1:0.6;live:true;label:root.active.title;value:root.active.level;
-            set(v)=>{if root.active.level>=0 {root.action("set",root.active.key,v);}}}
-        Txt{width:80px;text:root.active.level>=0 ? root.active.level+" %":"Нет данных";font-size:13px;horizontal-alignment:right;}
     }
 }
 
@@ -173,7 +166,8 @@ export component BatteryWorkspace inherits ScrollPane {
     in-out property<string> edit-key;
     in-out property<string> draft;
     callback action(string,string,int);
-    private property<int> columns:self.width>=957px ? 3 : 2;
+    in property<bool> compact;
+    private property<int> columns:root.compact ? 1 : self.width>=957px ? 3 : 2;
     private property<length> tile-height:166px;
     viewport-height:ceil((root.devices.length + 1) / root.columns)*root.tile-height;
     Rectangle{

@@ -9,6 +9,11 @@ use std::{
     time::Duration,
 };
 const MAX: u64 = 32 * 1024 * 1024;
+include!(concat!(env!("OUT_DIR"), "/embedded_catalog.rs"));
+
+pub fn built_in(id: &str) -> bool {
+    embedded(id).is_some()
+}
 pub fn size(id: &str) -> String {
     let bytes = include_str!(env!("STOOLS_PACKAGE_SIZES"))
         .lines()
@@ -111,7 +116,8 @@ fn verify(path: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn installed(id: &str) -> bool {
-    module(id).is_file() && expected(id).is_some() && crate::storage::ready(id)
+    expected(id).is_some()
+        && (built_in(id) || module(id).is_file() && crate::storage::ready(id))
 }
 pub fn install(id: &str) -> Result<(), String> {
     expected(id).ok_or("Нет пакета")?;
@@ -128,7 +134,9 @@ pub fn install(id: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .with_file_name("catalog-packages")
             .join(&file);
-        let packed = if bundled.try_exists().map_err(|e| e.to_string())? {
+        let packed = if let Some(bytes) = embedded(id) {
+            bytes.to_vec()
+        } else if bundled.try_exists().map_err(|e| e.to_string())? {
             read_archive(&bundled)?
         } else {
             // A staged package set has its own hashes and must never fall
@@ -193,6 +201,9 @@ pub fn install(id: &str) -> Result<(), String> {
 }
 /// Download catalog adapters and any assets required at installation.
 pub fn install_from_catalog(id: &str) -> Result<(), String> {
+    if built_in(id) {
+        return prepare_embedded(id);
+    }
     let was_installed = module(id).is_file();
     install(id)?;
     if let Err(e) = preload(id) {
@@ -204,6 +215,17 @@ pub fn install_from_catalog(id: &str) -> Result<(), String> {
             }
         }
         return Err(e);
+    }
+    Ok(())
+}
+fn prepare_embedded(id: &str) -> Result<(), String> {
+    install(id)?;
+    materialize_assets(id)
+}
+
+fn materialize_assets(id: &str) -> Result<(), String> {
+    for &(_, name, hash, bytes) in EMBEDDED_ASSETS.iter().filter(|entry| entry.0 == id) {
+        crate::storage::materialize(name, hash, bytes)?;
     }
     Ok(())
 }
@@ -234,7 +256,11 @@ fn preload(id: &str) -> Result<(), String> {
 }
 pub fn command(id: &str) -> Result<Command, String> {
     let path = module(id);
-    verify(&path, id)?;
+    match verify(&path, id) {
+        Err(_) if built_in(id) => install(id)?,
+        result => result?,
+    }
+    materialize_assets(id)?;
     let mut cmd = Command::new(path);
     cmd.creation_flags(0x08000000).current_dir(root());
     Ok(cmd)
@@ -248,8 +274,8 @@ pub fn accepts_actions(id: &str) -> bool {
 // The first byte carries live theme flags. The rest holds the immutable
 // fonts already bundled in the main EXE, shared with managed modules.
 const MODULE_FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
-    include_bytes!("../assets/fonts/MatrixSansPrint-Regular.ttf"),
+    include_bytes!("../assets/fonts/sToolsRoboto-Regular.ttf"),
+    include_bytes!("../assets/fonts/sToolsMatrix-Medium.ttf"),
 ];
 struct ThemeMap {
     name: String,

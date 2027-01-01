@@ -193,6 +193,7 @@ impl State {
             ui.set_quick_battery(model)
         });
         ui.set_widget_enabled(self.charge.is_some() && charge::enabled(&self.db));
+        ui.set_widget_pinned(charge::pinned(&self.db));
     }
 
     pub(crate) fn refresh_quick(&self, ui: &Hub) {

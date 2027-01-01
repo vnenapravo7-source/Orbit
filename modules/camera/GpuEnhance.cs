@@ -57,10 +57,10 @@ void PrepareBackground(uint3 id : SV_DispatchThreadID)
     // can alias a one-pixel checkerboard into broad dark/bright bands.
     float2 d=1.0/float2(width,height);
     float2 e=.5*d;
-    if(id.x>=(width+3)/4 || id.y>=(height+3)/4)return;
-    float2 uv=(float2(id.xy)*4.0+2.0)*d;
-    sourceBlur[id.xy]=.25*(backgroundTap(uv+d,e)+backgroundTap(uv-d,e)+
-        backgroundTap(uv+float2(d.x,-d.y),e)+backgroundTap(uv+float2(-d.x,d.y),e));
+    if(id.x>=(width+1)/2 || id.y>=(height+1)/2)return;
+    float2 uv=(float2(id.xy)*2.0+1.0)*d;
+    sourceBlur[id.xy]=.25*(backgroundTap(uv+e,e)+backgroundTap(uv-e,e)+
+        backgroundTap(uv+float2(e.x,-e.y),e)+backgroundTap(uv+float2(-e.x,e.y),e));
 }
 // Do not treat the support floor of a semitransparent foreground
 // as enough evidence to paint its colour back into the backdrop.
@@ -95,7 +95,7 @@ void ReduceBackground(uint3 id : SV_DispatchThreadID)
 float4 blurAt(float2 uv, float2 dim, float sigma)
 {
     float2 d = sigma*1.18/dim;
-    float lod = max(0.0,log2(max(1.0,sigma*.25)));
+    float lod = max(0.0,log2(max(1.0,sigma*.5)));
     float4 value = 4.0*pyramid.SampleLevel(edgeClamp,uv,lod);
     value += 2.0*(pyramid.SampleLevel(edgeClamp,uv+float2(d.x,0),lod)+
                   pyramid.SampleLevel(edgeClamp,uv-float2(d.x,0),lod)+
@@ -111,9 +111,9 @@ void SmoothBackground(uint3 id : SV_DispatchThreadID)
 {
     uint width,height;
     video.GetDimensions(width,height);
-    uint2 grid = (uint2(width,height)+3)/4;
+    uint2 grid = (uint2(width,height)+1)/2;
     if(id.x>=grid.x || id.y>=grid.y)return;
-    float2 dim = 4.0*float2(grid);
+    float2 dim = 2.0*float2(grid);
     float2 uv = (float2(id.xy)+.5)/float2(grid);
     float4 value = blurAt(uv,dim,stages.z);
     if(flags.z>0)
@@ -244,7 +244,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             if(stages.y>2.5) bg = background.Load(int3(at,0)).rgb;
             else
             {
-                float2 extent = 4.0*ceil(dim*.25);
+                float2 extent = 2.0*ceil(dim*.5);
                 float4 value = defocus.SampleLevel(edgeClamp,uv*dim/extent,0);
                 bg = value.a>.000001 ? saturate(tone(value.rgb/value.a)) : rgb;
             }
@@ -446,7 +446,7 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             if(prepare==IntPtr.Zero)prepare=Compile("PrepareBackground");
             if(smooth==IntPtr.Zero)smooth=Compile("SmoothBackground");
             if(reduce==IntPtr.Zero)reduce=Compile("ReduceBackground");
-            blurWidth=(w+3)/4;blurHeight=(h+3)/4;
+            blurWidth=(w+1)/2;blurHeight=(h+1)/2;
             // DXGI_FORMAT_R16G16B16A16_FLOAT avoids quantisation when only
             // a small fraction of a cell contains background.
             var down=new Texture { width=blurWidth,height=blurHeight,levels=0,array=1,format=10,

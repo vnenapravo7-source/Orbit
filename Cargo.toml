@@ -2,7 +2,7 @@
 exclude=["vendor/i-slint-backend-winit"]
 [package]
 name="hub"
-version="0.5.12"
+version="0.5.13"
 edition="2021"
 [dependencies]
 aes-gcm={version="0.10.3",default-features=false,features=["aes","alloc"]}
@@ -10,6 +10,7 @@ base64="0.22"
 getrandom="0.4"
 flate2="1"
 image-webp="0.2.5"
+lzma-rust2={version="=0.16.2",default-features=false,features=["std","xz"]}
 tiny-skia={version="0.11.4",default-features=false,features=["std"]}
 nnnoiseless={version="0.5.2",default-features=false}
 sha2="0.10"

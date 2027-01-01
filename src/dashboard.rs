@@ -1,4 +1,4 @@
-//! The inspector controls existing workers. Merely selecting a card is passive.
+//! The inspector controls existing workers. The monitor and battery cards also start their worker.
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -153,6 +153,9 @@ impl State {
             });
             ui.set_status("".into());
             self.catalog(ui);
+            if matches!(id, "brightness" | "battery") && packages::installed(id) {
+                self.enable_module(ui, id)?;
+            }
         }
         if self.active(id) {
             if native(id) {
@@ -165,6 +168,7 @@ impl State {
     }
 
     pub(super) fn close_card(&mut self, ui: &Hub) {
+        ui.set_display_edit_open(false);
         self.panel.stop_preview(ui);
         ui.set_detail_y(0.0);
         ui.set_selection(Card::default());

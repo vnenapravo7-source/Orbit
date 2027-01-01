@@ -256,7 +256,7 @@ internal sealed class Mark
     internal void ResizeLens(Rectangle view,Point center)
     {
         var source=Source(view);
-        int side=Math.Max(source.Width,source.Height)*Math.Max(2,Math.Min(6,Power));
+        int side=Math.Max(source.Width,source.Height)*Math.Max(1,Math.Min(6,Power));
         var target=Centred(center,side,view);
         A=target.Location;
         B=new Point(target.Right,target.Bottom);
@@ -266,14 +266,20 @@ internal sealed class Mark
         int dx=end.X-first.X,dy=end.Y-first.Y;
         int span=Math.Max(Math.Abs(dx),Math.Abs(dy));
         if(Sample.Width<1 || span==0){ResizeLens(view,first);return;}
-        int sourceSize=Math.Max(Sample.Width,Sample.Height);
         int size=Math.Min(Math.Min(view.Width,view.Height),
-            Math.Max(2*sourceSize,Math.Min(6*sourceSize,span)));
+            Math.Max(6,span));
         int x=first.X+(dx<0?-size:0),y=first.Y+(dy<0?-size:0);
         A=new Point(Math.Max(view.Left,Math.Min(view.Right-size,x)),
                     Math.Max(view.Top,Math.Min(view.Bottom-size,y)));
         B=new Point(A.X+size,A.Y+size);
-        Power=Math.Max(2,Math.Min(6,(int)Math.Round((double)size/sourceSize)));
+        Power=Math.Max(1,Math.Min(6,(int)Math.Round((double)size/Math.Max(Sample.Width,Sample.Height))));
+    }
+    internal Mark ResizePlacedLens(Point fixedCorner,Point target,Rectangle view)
+    {
+        var next=Copy();
+        next.Sample=Source(view);
+        next.PlaceLens(fixedCorner,target,view);
+        return next.Valid ? next:this;
     }
     internal void ConnectLens(Graphics g,Rectangle view,float width)
     {

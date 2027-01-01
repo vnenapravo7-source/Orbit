@@ -53,7 +53,7 @@ partial class Tool
     void CreateVirtualPanel(Control body)
     {
         body.Controls.AddRange(new Control[]{
-            componentState=MediaStyle.Label("sTools Camera",FieldWidth,36),
+            componentState=MediaStyle.Label("sTools Camera",FieldWidth,25),
             publish=Button("Начать передачу",FieldWidth,ToggleBroadcast,true),
             transmission=Help(""),
             publishDirect=Button("Подключить DirectShow",FieldWidth,()=>BeginBroadcast(true)),
@@ -181,7 +181,13 @@ partial class Tool
         transmission.Text=outputFailure??(direct && !broadcast.Connected?"Ожидаю запрос видео · до "+broadcast.TargetHeight+"p, "+broadcast.Rate+" к/с.":active?
             OutputDescription(broadcast.TargetHeight,broadcast.Rate,broadcast.ConsumerHeight,
                 off,broadcast.Delivery.Read(Environment.TickCount),broadcast.DisplayName) :
-            "Приложение для звонков может выбрать меньший размер. Вывод 4K доступен до 30 к/с.");
+            "");
+        transmission.Visible=active || outputFailure!=null;
+        onClosing.Visible=false;
+        studioInfo.Visible=false;
+        componentInfo.Visible=!installed && !missing && !outdated;
+        hint.SetToolTip(keepTray,onClosing.Text);
+        hint.SetToolTip(shareStudio,studioInfo.Text);
         hint.SetToolTip(transmission,transmission.Text+(active?
             "\nПовторы и защитные чёрные кадры не входят в число новых.":""));
         if(installed)

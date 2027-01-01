@@ -1,4 +1,5 @@
-import {Card,Device,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Glyph} from "controls.slint";
+import {Card,Device,DisplayTile,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Glyph} from "controls.slint";
+import {MonitorMap,BatteryWorkspace} from "workspace.slint";
 
 component CheckLine inherits HorizontalLayout {
     in property<string> label;
@@ -45,20 +46,6 @@ component DeviceEntry inherits VerticalLayout {
         set(v)=>{root.action(root.kind=="audio" ? "quick-set":"quick-screen",root.item.key,v);}}
 }
 
-component BatteryEntry inherits VerticalLayout {
-    in property<Device> item;
-    callback choose();
-    height:45px;spacing:1px;
-    HorizontalLayout{height:32px;spacing:6px;
-        Glyph{y:7.5px;code:"battery";width:17px;}
-        Txt{text:root.item.name;horizontal-stretch:1;font-size:13px;font-weight:600;wrap:word-wrap;}
-        Txt{text:root.item.level+"%";font-size:13px;color:root.item.level<=20 ? Theme.danger:Theme.sub;horizontal-alignment:right;}
-        FlatButton{label:root.item.included ? "Убрать из виджета":"Показывать на виджете";icon-only:true;accent:root.item.included;y:2px;width:30px;glyph:root.item.included ? @image-url("../assets/preview.svg"):@image-url("../assets/eye-off.svg");hit=>{root.choose();}}
-    }
-    Rectangle{height:4px;border-radius:2px;background:Theme.low;
-        Rectangle{x:0;width:parent.width*root.item.level/100;background:root.item.level<=20 ? Theme.danger:Theme.accent;border-radius:2px;}}
-}
-
 export component Inspector inherits Rectangle {
     in property<Card> card;
     in property<bool> downloading;
@@ -73,6 +60,14 @@ export component Inspector inherits Rectangle {
     in property<int> ceiling;
     in property<bool> sync;
     in property<bool> widget-enabled;
+    in property<bool> widget-pinned;
+    in property<int> widget-scale;
+    in-out property<string> battery-edit;
+    in-out property<string> battery-draft;
+    in property<[DisplayTile]> display-tiles;
+    in property<int> desktop-width;
+    in property<int> desktop-height;
+    in property<string> display-id;
     in property<bool> camera-active;
     in property<bool> camera-frame;
     in property<int> camera-blur;
@@ -103,7 +98,7 @@ export component Inspector inherits Rectangle {
             root.card.active ? "Включён" : root.card.installed ? "Выключен":"Размер  ·  "+root.card.size;
         font-size:12px;color:root.live ? Theme.accent:Theme.sub;}
     if !root.busy && root.card.installed && root.card.ready:Switch{
-        x:parent.width - self.width - 47px;y:11px;on:root.card.active;
+        x:parent.width - self.width - 47px;y:15px + (28px - self.height)/2;on:root.card.active;
         label:root.card.active ? "Выключить модуль":"Включить модуль";hit=>{root.action("toggle",root.key,0);}
     }
     FlatButton{x:parent.width - 39px;y:15px;width:28px;icon-only:true;glyph:@image-url("../assets/cross.svg");
@@ -129,12 +124,11 @@ export component Inspector inherits Rectangle {
                 CheckLine{label:"Автокадрирование";checked:root.camera-frame;hit=>{root.action("quick-camera","frame",self.checked ? 0:1);}}
                 CheckLine{label:"Размытие фона";checked:root.camera-blur>0;
                     hit=>{root.action("quick-camera","blur",self.checked ? 0:-2);}}
-                if root.camera-blur>0:ValueLine{label:"Радиус";value:root.camera-blur;minimum:5;set(v)=>{root.action("quick-camera","blur",v);}}
                 CheckLine{label:"Маска RVM";checked:root.camera-rvm;
                     hit=>{root.action("quick-camera","rvm",self.checked ? 0:1);}}
             }
-            if root.live && (root.key=="audio" || root.key=="brightness"):VerticalLayout{
-                property<[Device]> devices:root.key=="audio" ? root.audio : root.screens;
+            if root.live && root.key=="audio":VerticalLayout{
+                property<[Device]> devices:root.audio;
                 spacing:5px;
                 if self.devices.length==0:Explanation{text:"Пока нет доступных устройств.";}
                 for d in self.devices:DeviceEntry{item:d;kind:root.key;action(k,id,v)=>{root.action(k,id,v);}}
@@ -145,14 +139,22 @@ export component Inspector inherits Rectangle {
                 if root.guarded:ValueLine{label:"Общий лимит";minimum:5;value:root.ceiling;set(v)=>{root.action("limit","",v);}}
             }
             if root.live && root.key=="brightness":VerticalLayout{spacing:7px;
+                if root.display-tiles.length>0:MonitorMap{tiles:root.display-tiles;current:root.display-id;
+                    desktop-width:root.desktop-width;desktop-height:root.desktop-height;
+                    action(k,id,v)=>{root.action(k,id,v);}}
+                for d in root.screens:VerticalLayout{spacing:2px;
+                    FlatButton{label:d.name;hit=>{root.action("display",d.key,0);}}
+                    ValueLine{label:"Яркость";value:d.level;set(v)=>{root.action("quick-screen",d.key,v);}}
+                }
                 if root.screens.length>1:CheckLine{label:"Менять все экраны";checked:root.sync;hit=>{root.action("sync","",0);}}
                 FlatButton{label:"Панель в трее";height:32px;hit=>{root.action("panel","",0);}}
             }
             if root.live && root.key=="battery":VerticalLayout{spacing:9px;
                 if root.batteries.length==0:Explanation{text:"Подключите устройство с индикатором заряда.";}
-                for d in root.batteries:BatteryEntry{item:d;choose=>{root.action("battery-visible",d.key,0);}}
-                CheckLine{label:"Плавающий виджет";checked:root.widget-enabled;hit=>{root.action("quick-widget","",0);}}
-                if root.batteries.length>0:Explanation{text:"Нажмите значок видимости, чтобы добавить устройство на виджет или убрать его.";}
+                BatteryWorkspace{compact:true;height:min(425px,(root.batteries.length+1)*166px);
+                    devices:root.batteries;widget-on:root.widget-enabled;widget-top:root.widget-pinned;widget-size:root.widget-scale;
+                    edit-key<=>root.battery-edit;draft<=>root.battery-draft;
+                    action(k,id,v)=>{root.action(k,id,v);}}
             }
             if root.live && root.key=="capture":VerticalLayout{spacing:7px;
                 FlatButton{height:32px;label:"Активное окно";hit=>{root.action("quick-action","window",0);}}
@@ -217,10 +219,10 @@ export component Inspector inherits Rectangle {
                 FlatButton{height:32px;label:"Перевод текста и экрана";hit=>{root.action("quick-action","translation",0);}}
                 FlatButton{height:32px;label:"Отменить диктовку";hit=>{root.action("quick-action","cancel",0);}}
             }
-            if root.card.installed && !root.busy && root.key!="desktop":Btn{
+            if root.card.installed && !root.busy && root.key!="desktop" && root.key!="brightness" && root.key!="battery":Btn{
                 label:root.key=="capture" ? "Выделить область" : root.key=="camera" ? "Открыть камеру" :
                     root.key=="audio" ? "Открыть аудиохаб" : "Открыть";
-                primary:true;hit=>{root.nav(root.key);}
+                primary:true;hit=>{if root.key=="camera" {root.action("show-camera","",0);}else{root.nav(root.key);}}
             }
             if root.card.installed && !root.busy && root.key=="timer":HorizontalLayout{spacing:8px;
                 FlatButton{height:32px;label:"Пресеты";hit=>{root.action("timer-action","presets",0);}}

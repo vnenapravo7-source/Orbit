@@ -8,6 +8,7 @@ using System.Linq;
 sealed class LaunchFilter
 {
     internal int Mode;
+    internal string Monitor = "";
     internal readonly SortedSet<string> Muted=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
     internal bool Accept(string kind,string name)
     {
@@ -38,7 +39,14 @@ sealed class LaunchFilter
         if(lines.Length==0 || !Int32.TryParse(lines[0],out mode) || mode<0 || mode>3)
             throw new InvalidDataException("Не удалось прочитать режим оповещений.");
         var result=new LaunchFilter { Mode=mode };
-        foreach(string name in lines.Skip(1))result.Add(name);
+        foreach(string name in lines.Skip(1))
+        {
+            // A device name is stored separately from executable exclusions.
+            if(name.StartsWith("monitor=",StringComparison.Ordinal) && name.Length<=128 &&
+                name.Skip(8).All(c=>!Char.IsControl(c)))
+                result.Monitor=name.Substring(8);
+            else result.Add(name);
+        }
         return result;
     }
     internal void Save(string path)
@@ -46,7 +54,7 @@ sealed class LaunchFilter
         string temp=path+"."+Guid.NewGuid().ToString("N")+".part";
         try
         {
-            File.WriteAllLines(temp,new[]{Mode.ToString()}.Concat(Muted));
+            File.WriteAllLines(temp,new[]{Mode.ToString(), "monitor="+Monitor}.Concat(Muted));
             if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
         }
         finally { if(File.Exists(temp))File.Delete(temp); }
@@ -62,7 +70,7 @@ partial class Tool
 
     void NoticeCaption()
     {
-        notices.Enabled=recording;
+        notices.Enabled=true;
         notices.Highlighted=launchAlerts && recording;
         notices.Text=launchAlerts ? "Оповещения" : "Запуски · выкл";
     }
@@ -75,6 +83,7 @@ partial class Tool
             form.Options.Save(filterFile);
             noticeRules=form.Options;
             launchAlerts=form.EnabledAlerts;
+            activity.DisplayName=noticeRules.Monitor;
             ResetNotices();
             activity.Dismiss();
             SaveOptions();
@@ -86,7 +95,7 @@ partial class Tool
     {
         try
         {
-            var updated=new LaunchFilter{Mode=noticeRules.Mode};
+            var updated=new LaunchFilter{Mode=noticeRules.Mode,Monitor=noticeRules.Monitor};
             updated.Muted.UnionWith(noticeRules.Muted);
             updated.Add(name);
             updated.Save(filterFile);
@@ -101,6 +110,7 @@ partial class Tool
         readonly MediaCheck show=new MediaCheck("Показывать оповещения",239);
         readonly MediaChoice mode=new MediaChoice("Оповещения",276,"Запуски и завершения","Только запуски","Только завершения",
             "Без подписи или недоверенная");
+        readonly MediaChoice monitor=new MediaChoice("Монитор оповещений",380);
         readonly MediaChoice muted=new MediaChoice("Нет исключений",380);
         readonly TextBox edit=new TextBox { MaxLength=512,AccessibleName="Имя процесса" };
         readonly MediaButton remove;
@@ -116,7 +126,7 @@ partial class Tool
             Text="Оповещения о процессах";
             Padding=new Padding(20,0,20,14);
             FormBorderStyle=FormBorderStyle.FixedToolWindow;
-            ClientSize=new Size(597,329);
+            ClientSize=new Size(597,385);
             Options.Muted.UnionWith(prior.Muted);
             show.Checked=enabled;
             mode.SelectedIndex=prior.Mode;
@@ -124,6 +134,21 @@ partial class Tool
             show.CheckedChanged+=delegate { mode.Enabled=show.Checked; };
             var top=MediaStyle.Row();
             top.Controls.AddRange(new Control[]{show,mode});
+            var screens=Screen.AllScreens.OrderBy(screen=>screen.DeviceName,StringComparer.OrdinalIgnoreCase).ToArray();
+            var deviceNames=new[]{""}.Concat(screens.Select(screen=>screen.DeviceName)).ToList();
+            var displayNames=new[]{"Основной монитор"}.Concat(screens.Select(screen=>
+                screen.DeviceName.TrimStart('\\','.').Replace("DISPLAY","Монитор ")+
+                "  ·  "+screen.Bounds.Width+" × "+screen.Bounds.Height)).ToList();
+            if(prior.Monitor.Length>0 && !deviceNames.Contains(prior.Monitor))
+            {
+                deviceNames.Add(prior.Monitor);
+                displayNames.Add("Сохранённый монитор · отключён");
+            }
+            monitor.Set(displayNames,Math.Max(0,deviceNames.IndexOf(prior.Monitor)));
+            var monitorRow=MediaStyle.Row();
+            monitorRow.Controls.AddRange(new Control[]{Caption("Монитор",36),monitor});
+            monitorRow.Controls[0].Dock=DockStyle.None;
+            monitorRow.Controls[0].Width=137;
             var info=Caption("Исключения скрывают всплывающие сообщения для программ с таким именем. События остаются в истории. Подпись при запуске проверяется локально средствами Windows.",76);
             var prompt=Caption("Имя файла, например browser.exe",32);
             edit.Text=name;
@@ -139,10 +164,11 @@ partial class Tool
             var cancel=new MediaButton("Отмена",114,()=>DialogResult=DialogResult.Cancel);
             footer.Controls.AddRange(new Control[]{new MediaButton("Применить",147,delegate {
                 Options.Mode=mode.SelectedIndex;
+                Options.Monitor=deviceNames[Math.Max(0,monitor.SelectedIndex)];
                 DialogResult=DialogResult.OK;
             },true),cancel});
             CancelButton=cancel;
-            Controls.AddRange(new Control[]{exceptions,input,prompt,info,top,footer});
+            Controls.AddRange(new Control[]{exceptions,input,prompt,info,monitorRow,top,footer});
             edit.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true;Add(); } };
             RefreshList();
         }

@@ -21,11 +21,12 @@ windows::core::imp::define_interface!(
     PolicyVtbl,
     0x2a59116d_6c4f_45e0_a74f_707e3fef9258
 );
-fn packed(id: &str) -> HSTRING {
+fn packed(id: &str, flow: EDataFlow) -> HSTRING {
     if id.is_empty() {
         HSTRING::new()
     } else {
-        format!(r"\\?\SWD#MMDEVAPI#{id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}").into()
+        let category = if flow == eCapture { "2eef81be-33fa-4800-9670-1cd474972c3f" } else { "e6327cad-dcec-4949-ae8a-991e976a79d2" };
+        format!(r"\\?\SWD#MMDEVAPI#{id}#{{{category}}}").into()
     }
 }
 enum Api {
@@ -45,37 +46,37 @@ impl Api {
             Self::Legacy(p) => (p.as_raw(), p.vtable()),
         }
     }
-    unsafe fn read(&self, pid: u32, role: ERole) -> Win<HSTRING> {
+    unsafe fn read(&self, pid: u32, flow: EDataFlow, role: ERole) -> Win<HSTRING> {
         let (p, v) = self.parts();
         let mut h = HSTRING::new();
-        let hr = (v.get)(p, pid, eRender, role, &mut h);
+        let hr = (v.get)(p, pid, flow, role, &mut h);
         if hr != ERROR_NOT_FOUND.to_hresult() && hr != ERROR_FILE_NOT_FOUND.to_hresult() {
             hr.ok()?;
         }
         Ok(h)
     }
-    unsafe fn write(&self, pid: u32, role: ERole, h: &HSTRING) -> Win<()> {
+    unsafe fn write(&self, pid: u32, flow: EDataFlow, role: ERole, h: &HSTRING) -> Win<()> {
         let (p, v) = self.parts();
         // Borrow the WinRT string for the duration of this synchronous call.
-        (v.set)(p, pid, eRender, role, std::mem::transmute_copy(h)).ok()
+        (v.set)(p, pid, flow, role, std::mem::transmute_copy(h)).ok()
     }
-    unsafe fn roles(&self, pid: u32) -> Win<[HSTRING; 3]> {
+    unsafe fn roles(&self, pid: u32, flow: EDataFlow) -> Win<[HSTRING; 3]> {
         Ok([
-            self.read(pid, eConsole)?,
-            self.read(pid, eMultimedia)?,
-            self.read(pid, eCommunications)?,
+            self.read(pid, flow, eConsole)?,
+            self.read(pid, flow, eMultimedia)?,
+            self.read(pid, flow, eCommunications)?,
         ])
     }
-    unsafe fn assign(&self, pid: u32, before: &[HSTRING; 3], dest: &[HSTRING; 3]) -> Win<()> {
+    unsafe fn assign(&self, pid: u32, flow: EDataFlow, before: &[HSTRING; 3], dest: &[HSTRING; 3]) -> Win<()> {
         let roles = [eConsole, eMultimedia, eCommunications];
         for i in 0..roles.len() {
             if before[i] == dest[i] {
                 continue;
             }
-            if let Err(e) = self.write(pid, roles[i], &dest[i]) {
+            if let Err(e) = self.write(pid, flow, roles[i], &dest[i]) {
                 for j in (0..i).rev() {
                     if before[j] != dest[j] {
-                        let _ = self.write(pid, roles[j], &before[j]);
+                        let _ = self.write(pid, flow, roles[j], &before[j]);
                     }
                 }
                 return Err(e);
@@ -122,12 +123,16 @@ fn restore(current: &[HSTRING; 3], saved: &Saved) -> [HSTRING; 3] {
         }
     })
 }
-#[derive(Default)]
 pub(super) struct Mapper {
+    flow: EDataFlow,
     api: Option<Api>,
     saved: HashMap<String, Saved>,
 }
 impl Mapper {
+    pub(super) fn new(flow: EDataFlow) -> Self {
+        Self { flow, api: None, saved: HashMap::new() }
+    }
+
     pub(super) unsafe fn apply(
         &mut self,
         apps: &Apps,
@@ -154,7 +159,7 @@ impl Mapper {
             if let Some(active) = apps.get(&app) {
                 candidates.extend(active);
             }
-            let next = targets.get(&app).map(|dest| packed(dest));
+            let next = targets.get(&app).map(|dest| packed(dest, self.flow));
             for (image, pids) in group(&app, candidates, |pid| process_path(pid)) {
                 if let Some(saved) = self.saved.get_mut(&image) {
                     saved.pids.retain(|pid| pids.contains(pid));
@@ -174,8 +179,8 @@ impl Mapper {
                     }
                     let result = (|| -> Win<()> {
                         if let Some(dest) = &next {
-                            let before = api.roles(pid)?;
-                            api.assign(pid, &before, &std::array::from_fn(|_| dest.clone()))?;
+                            let before = api.roles(pid, self.flow)?;
+                            api.assign(pid, self.flow, &before, &std::array::from_fn(|_| dest.clone()))?;
                             let saved = self.saved.entry(image.clone()).or_insert_with(|| Saved {
                                 app: app.clone(),
                                 before,
@@ -188,14 +193,14 @@ impl Mapper {
                             }
                             saved.pids.insert(pid);
                         } else if let Some(saved) = self.saved.get(&image) {
-                            let before = api.roles(pid)?;
-                            api.assign(pid, &before, &restore(&before, saved))?;
+                            let before = api.roles(pid, self.flow)?;
+                            api.assign(pid, self.flow, &before, &restore(&before, saved))?;
                         }
                         Ok(())
                     })();
                     if let Err(e) = result {
                         success = false;
-                        problem = Some(format!("{app} · Windows не изменила выход ({e})."));
+                        problem = Some(format!("{app} · Windows не изменила устройство ({e})."));
                     }
                 }
                 if next.is_none() && success {
@@ -229,9 +234,9 @@ fn route_instances_and_preserve_windows_edits() {
 }
 #[test]
 fn format_endpoint_id() {
-    assert!(packed("").is_empty());
+    assert!(packed("", eRender).is_empty());
     assert_eq!(
-        packed("{0.0.0.0}.{id}").to_string_lossy(),
+        packed("{0.0.0.0}.{id}", eRender).to_string_lossy(),
         r"\\?\SWD#MMDEVAPI#{0.0.0.0}.{id}#{e6327cad-dcec-4949-ae8a-991e976a79d2}"
     );
 }

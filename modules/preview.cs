@@ -168,7 +168,10 @@ partial class Tool : Orbit
             size.Height=Math.Min(availableHeight,Math.Max(64,(int)Math.Round(content.Height*ratio)));
         }
         Bounds=new Rectangle(area.Left+(area.Width-size.Width)/2,area.Top+(area.Height-size.Height)/2,size.Width,size.Height);
-        using(var path=WindowOutline(0)) Region=new Region(path);
+        var prior=Region;
+        if(NativeCorners(this,true))Region=null;
+        else using(var path=WindowOutline(0))Region=new Region(path);
+        if(prior!=null)prior.Dispose();
     }
     void FitText(string content)
     {
@@ -221,17 +224,27 @@ partial class Tool : Orbit
             if(kind==0x101 || kind==0x105)suppressed=Keys.None;
             return new IntPtr(1);
         }
-        if((kind==0x100 || kind==0x104) && key==EffectiveKey(Keys.Space) &&
-           (Marshal.ReadInt32(data,8)&0x10)==0 && !Visible && !picking && !querying && Enabled &&
-           CurrentModifiers()==EffectiveModifiers(Keys.Space))
+        bool isDown=kind==0x100 || kind==0x104;
+        bool shortcut=key==EffectiveKey(Keys.Space) && CurrentModifiers()==EffectiveModifiers(Keys.Space);
+        if(isDown && (Marshal.ReadInt32(data,8)&0x10)==0 && !picking && Enabled)
         {
-            IntPtr origin=GetForegroundWindow();
-            if(CanPreview(origin))
+            if(Visible && (shortcut || key==Keys.Space && CurrentModifiers()==0) &&
+                (GetForegroundWindow()==Handle || GetForegroundWindow()==origin))
             {
                 suppressed=key;
-                held=true;
-                BeginInvoke((Action)delegate{if(!Visible && !querying && origin==GetForegroundWindow())OpenSelection(origin);});
+                BeginInvoke((Action)Dismiss);
                 return new IntPtr(1);
+            }
+            if(shortcut && !Visible && !querying)
+            {
+                IntPtr source=GetForegroundWindow();
+                if(CanPreview(source))
+                {
+                    suppressed=key;
+                    held=true;
+                    BeginInvoke((Action)delegate{if(!Visible && !querying && source==GetForegroundWindow())OpenSelection(source);});
+                    return new IntPtr(1);
+                }
             }
         }
         return CallNextHookEx(keyboard,code,message,data);

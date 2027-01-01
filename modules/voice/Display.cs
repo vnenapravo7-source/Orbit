@@ -11,6 +11,8 @@ sealed class VoiceBubble : Form
     readonly Action stop,cancel;
     bool decoding;
     int peak,seconds;
+    string draft="";
+    Rectangle workingArea;
     int Hover=-1;
     public VoiceBubble(Action finish,Action abort)
     {
@@ -42,21 +44,31 @@ sealed class VoiceBubble : Form
         Font=owner.Font;
         int h=Math.Max(42,(int)Math.Round(Font.Size*3.25));
         Size=new Size(h*6,h);
-        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
-        Location=new Point(area.Left+(area.Width-Width)/2,area.Bottom-h*2);
-        MediaStyle.ShapeWindow(this,h/2);
+        workingArea=Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location=new Point(workingArea.Left+(workingArea.Width-Width)/2,workingArea.Bottom-h*2);
         Show();
+        MediaStyle.ShapeWindow(this,10);
         const uint noSize=1,noMove=2,noActivate=16;
         if(Environment.OSVersion.Platform==PlatformID.Win32NT &&
             !SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,noSize|noMove|noActivate))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    internal void ShowDraft(string value)
+    {
+        if(draft==value)return;
+        draft=value;
+        if(!Visible || workingArea.IsEmpty)return;
+        int desired=String.IsNullOrEmpty(draft)?Height*6:Height*13;
+        int width=Math.Max(1,Math.Min(workingArea.Width-16,desired));
+        Bounds=new Rectangle(workingArea.Left+(workingArea.Width-width)/2,Top,width,Height);
+        Invalidate();
     }
     internal void UpdateMeter(int percent,int elapsed,bool working)
     {
         decoding=working;
         peak=Math.Max(0,Math.Min(100,percent));
         seconds=elapsed/1000;
-        AccessibleDescription=working?"Распознавание":"Запись · "+seconds+" с";
+        AccessibleDescription=working?"Распознавание":"Запись · "+seconds+" с"+(draft.Length==0?"":" · "+draft);
         Invalidate();
     }
     int At(int x){return x>=Width-Height?2:x>=Width-2*Height && !decoding?1:0;}
@@ -87,7 +99,9 @@ sealed class VoiceBubble : Form
         if(!decoding)
         {
             int left=Width-2*h;
-            using(var line=new Pen(MediaStyle.Sub,Math.Max(2,h/15)))
+            if(draft.Length>0)
+                MediaStyle.Draw(g,draft,Font,new Rectangle(h*2+8,0,Math.Max(0,left-h*2-14),h),MediaStyle.Text);
+            else using(var line=new Pen(MediaStyle.Sub,Math.Max(2,h/15)))
             {
                 line.StartCap=line.EndCap=LineCap.Round;
                 for(int i=0;i<8;i++)

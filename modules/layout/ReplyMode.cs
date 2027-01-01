@@ -55,7 +55,6 @@ partial class Tool
         running=true;
         try
         {
-            TranslationEndpoint(translation.Endpoint);
             var window=GetForegroundWindow();
             for(int i=0;i<100 && !HotkeyReleased(Keys.P);i++) await Task.Delay(10);
             if(stopping || !HotkeyReleased(Keys.P) || window!=GetForegroundWindow()) return;
@@ -142,11 +141,12 @@ partial class Tool
             if(text.Length>8000) throw new FormatException("За один раз можно перевести до 8000 символов.");
 
             string expected=draft.text;
-            var options=translation;
-            if(text.Length>0 && !AlreadyInReplyLanguage(options.Language,text))
+            if(text.Length>0 && !AlreadyInReplyLanguage("auto",text))
             {
                 Note("Перевожу ответ…",draft.position);
-                var translated=await Task.Run(()=>TranslateWith(options,text,ReplyLanguage(options.Language)));
+                await EnsureTranslation();
+                RequireReplyField(field,await Snapshot(field.window,false,false,true));
+                var translated=await Task.Run(()=>TranslateWith(text,ReplyLanguage("auto")));
                 RequireReplyField(field,await Snapshot(field.window,false,false,true));
                 if(CurrentModifiers()!=0)
                     throw new InvalidOperationException("Сочетание клавиш изменилось. Нажмите Enter ещё раз.");

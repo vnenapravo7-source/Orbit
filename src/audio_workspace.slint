@@ -1,47 +1,37 @@
-import {Device,Theme,Txt,FlatButton,Rail,ScrollPane} from "controls.slint";
-
-component ChannelPicker inherits Rectangle {
-    in property<int> current;
-    callback change(int);
-    width:190px;height:29px;border-radius:8px;
-    background:Theme.tint;
-    Rectangle {
-        x:3px+max(0,min(2,root.current))*(root.width - 6px)/3;
-        width:(root.width - 6px)/3;y:3px;height:root.height - 6px;
-        border-radius:6px;background:Theme.high;
-        animate x {duration:150ms;easing:ease-in-out;}
-    }
-    HorizontalLayout{
-        padding:3px;
-        for value[i] in ["Система","Gaming","Chat"]:Rectangle{
-            accessible-role:button;accessible-label:value;accessible-action-default=>{root.change(i);}
-            border-radius:6px;border-width:1px;border-color:k.has-focus ? Theme.accent:transparent;
-            Txt{text:value;font-size:12px;font-weight:600;horizontal-alignment:center;color:i==root.current ? Theme.ink:Theme.sub;}
-            k:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.change(i);return accept;}return reject;}}
-            TouchArea{mouse-cursor:pointer;clicked=>{root.change(i);}}
-        }
-    }
-}
+import {Device,RouteColumn,Theme,Txt,FlatButton,Rail,ScrollPane,Drop} from "controls.slint";
+import {RouteLane} from "audio_routes.slint";
 
 component SessionRow inherits Rectangle {
     in property<Device> item;
     in property<bool> guarded;
     callback action(string,string,int);
-    height:root.item.mapped ? 100px:69px;border-radius:11px;background:Theme.base;
+    callback drop-app(string,length,length);
+    height:root.item.level<0 ? 56px:69px;border-radius:11px;background:Theme.high;
+    border-width:1px;border-color:handle.pressed ? Theme.accent:Theme.edge;
     VerticalLayout{padding:7px;spacing:4px;
-        HorizontalLayout{height:25px;spacing:6px;
+        HorizontalLayout{height:25px;spacing:5px;
+            Rectangle{width:root.item.mapped ? 15px:0px;
+                Txt{visible:root.item.mapped;text:"⋮";font-weight:600;horizontal-alignment:center;color:Theme.sub;}
+                handle:=TouchArea{enabled:root.item.mapped;mouse-cursor:grab;
+                    pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up &&
+                        (abs(self.mouse-x - self.pressed-x)>5px || abs(self.mouse-y - self.pressed-y)>5px) {
+                            root.drop-app(root.item.name,self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);
+                    }}
+                }
+            }
             Txt{text:root.item.name;horizontal-stretch:1;font-size:13px;font-weight:600;}
-            FlatButton{width:29px;height:24px;icon-only:true;glyph:root.item.muted ? @image-url("../assets/muted.svg"):@image-url("../assets/speaker.svg");
+            if root.item.mapped:Drop{width:36px;height:24px;icon-only:true;label:"Назначить канал";align-right:true;
+                menu-width:172px;options:["Gaming","Chat","Микрофон","Системный выход","Системный вход"];current:-1;
+                pick(n)=>{root.action("route-app",root.item.name,[1,2,3,0,-1][n]);}}
+            if root.item.level>=0:FlatButton{width:26px;height:24px;icon-only:true;glyph:root.item.muted ? @image-url("../assets/muted.svg"):@image-url("../assets/speaker.svg");
                 label:root.item.muted ? "Включить звук":"Заглушить";hit=>{root.action("mute",root.item.key,0);}}
-            if root.guarded && root.item.mapped:FlatButton{width:47px;height:24px;label:root.item.manual ? "Ручн.":"Авто";
+            if root.guarded && root.item.output:FlatButton{width:42px;height:24px;label:root.item.manual ? "Ручн.":"Авто";
                 accent:!root.item.manual;hit=>{root.action("manual",root.item.key,0);}}
         }
-        HorizontalLayout{height:26px;spacing:6px;
+        if root.item.level<0:Txt{text:"Нет активного захвата";height:17px;font-size:12px;color:Theme.sub;}
+        if root.item.level>=0:HorizontalLayout{height:26px;spacing:6px;
             Rail{small:true;label:root.item.name;value:root.item.level;set(v)=>{root.action("set",root.item.key,v);}}
             Txt{width:35px;text:root.item.level+"%";font-size:12px;horizontal-alignment:right;}
-        }
-        if root.item.mapped:Rectangle{height:29px;
-            ChannelPicker{x:parent.width - self.width;current:root.item.channel;change(v)=>{root.action("route-app",root.item.name,v);}}
         }
     }
 }
@@ -63,43 +53,60 @@ component EndpointRow inherits Rectangle {
         }
         HorizontalLayout{height:27px;spacing:6px;
             Rectangle{horizontal-stretch:1;}
-            FlatButton{width:107px;height:25px;label:root.device.primary ? "По умолчанию":"Сделать основным";
+            FlatButton{width:97px;height:25px;label:root.device.primary ? "По умолчанию":"Основной";
                 accent:root.device.primary;hit=>{if !root.device.primary {root.action("prefer",root.device.key,0);}}}
             FlatButton{width:36px;height:25px;label:"EQ";hit=>{root.action("eq",root.device.key,0);}}
-            if !root.device.output:FlatButton{width:75px;height:25px;label:"Шумодав";hit=>{root.action("eq",root.device.key,1);}}
+            if !root.device.output:FlatButton{width:53px;height:25px;label:"Шум";hit=>{root.action("eq",root.device.key,1);}}
             FlatButton{width:32px;height:25px;icon-only:true;glyph:root.device.muted ? @image-url("../assets/muted.svg"):@image-url("../assets/speaker.svg");
                 label:root.device.muted ? "Включить звук":"Заглушить";hit=>{root.action("mute",root.device.key,0);}}
         }
     }
 }
 
-export component AudioColumn inherits VerticalLayout {
-    in property<bool> output;
+export component AudioBoard inherits HorizontalLayout {
     in property<bool> guarded;
+    in property<bool> show-devices;
     in property<[Device]> devices;
     in property<[Device]> sessions;
     in property<[int]> peaks;
+    in property<[string]> endpoints;
+    in property<[RouteColumn]> routes;
     callback action(string,string,int);
-    spacing:7px;
-    Txt{height:26px;text:root.output ? "Выход":"Вход";font-size:17px;font-weight:600;}
-    Rectangle{height:107px;
-        for d[i] in root.devices:Rectangle{
-            if root.output==d.output && d.primary:EndpointRow{x:0;y:0;width:parent.width;
-                device:d;peak:i<root.peaks.length ? root.peaks[i]:-1;action(k,id,v)=>{root.action(k,id,v);}
+    spacing:9px;
+    for label[bus] in ["Gaming","Chat","Микрофон"]:VerticalLayout {
+        horizontal-stretch:1;min-width:0px;spacing:6px;
+        HorizontalLayout{height:28px;spacing:6px;
+            Txt{text:label;font-size:17px;font-weight:600;horizontal-stretch:1;}
+            FlatButton{width:86px;height:25px;label:"Переключить";hit=>{root.action("route-cycle","",bus);}}
+        }
+        Rectangle{height:root.endpoints[bus]=="" ? 31px:107px;
+            if root.endpoints[bus]=="":Txt{text:"Устройство не выбрано";font-size:12px;color:Theme.sub;}
+            for d[i] in root.devices:Rectangle{
+                if d.key==root.endpoints[bus]:EndpointRow{x:0;y:0;width:parent.width;
+                    device:d;peak:i<root.peaks.length ? root.peaks[i]:-1;action(k,id,v)=>{root.action(k,id,v);}}
             }
         }
-    }
-    list:=ScrollPane{
-        viewport-height:box.preferred-height;
-        box:=VerticalLayout{x:0;y:0px;width:list.visible-width - 3px;height:self.preferred-height;spacing:0px;
-            for d[i] in root.devices:VerticalLayout{
-                if root.output==d.output:VerticalLayout{
-                    spacing:6px;padding-bottom:7px;
-                    if !d.primary:EndpointRow{device:d;peak:i<root.peaks.length ? root.peaks[i]:-1;
-                        action(k,id,v)=>{root.action(k,id,v);}}
-                    for s in root.sessions:VerticalLayout{
-                        if s.endpoint==d.key:SessionRow{item:s;guarded:root.guarded;
-                            action(k,id,v)=>{root.action(k,id,v);}}
+        if root.show-devices:RouteLane {
+            height:142px;vertical-stretch:0;
+            name:label;bus:bus;header:false;
+            primary:root.routes[bus].primary;excluded:root.routes[bus].excluded;
+            action(k,id,v)=>{root.action(k,id,v);}
+        }
+        ScrollPane {
+            viewport-height:entries.preferred-height;
+            entries:=VerticalLayout{x:0;y:0;width:parent.width;height:self.preferred-height;spacing:0px;
+                for s in root.sessions:Rectangle{
+                    height:s.channel!=bus ? 0px:s.level<0 ? 62px:75px;
+                    if s.channel==bus:SessionRow{x:0;y:0;width:parent.width - 3px;item:s;guarded:root.guarded;
+                        action(k,id,v)=>{root.action(k,id,v);}
+                        drop-app(app,x,y)=>{
+                            let offset=x - root.absolute-position.x;
+                            let top=y - root.absolute-position.y;
+                            let group=floor((offset + 4px) / ((root.width + 9px)/3));
+                            if offset>=0px && offset<root.width && top>=0px && top<root.height && group!=bus && group>=0 && group<3 {
+                                root.action("route-app",app,group+1);
+                            }
+                        }
                     }
                 }
             }

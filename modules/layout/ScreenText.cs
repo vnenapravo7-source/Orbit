@@ -108,8 +108,7 @@ partial class Tool
         }
     }
 
-    // Use the installed Windows OCR engine. Only the recognized text goes
-    // to the translation server. The helper is fixed code and reads one crop.
+    // The Windows OCR helper reads one crop and returns text locally.
     const string OcrScript=@"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
@@ -129,16 +128,29 @@ try {
         $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
         $task.GetAwaiter().GetResult()
     }
+    $languages = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    $english = $languages | Where-Object LanguageTag -like 'en*' | Select-Object -First 1
+    $russian = $languages | Where-Object LanguageTag -like 'ru*' | Select-Object -First 1
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    if ($null -eq $engine) { exit 3 }
+    if ($null -eq $engine -and $null -eq $russian -and $null -eq $english) { exit 3 }
     $file = Await-Ocr ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:STOOLS_OCR_IMAGE)) ([Windows.Storage.StorageFile])
     $stream = Await-Ocr ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
     try {
         $decoder = Await-Ocr ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
         $bitmap = Await-Ocr ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
         try {
-            $result = Await-Ocr ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-            foreach ($line in $result.Lines) { [Console]::WriteLine($line.Text) }
+            function Read-Lines($reader) {
+                if ($null -eq $reader) { return '' }
+                $result = Await-Ocr ($reader.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+                return (($result.Lines | ForEach-Object Text) -join [Environment]::NewLine)
+            }
+            $latin = if ($null -ne $english) { Read-Lines ([Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($english)) } else { Read-Lines $engine }
+            $cyrillic = if ($null -ne $russian) { Read-Lines ([Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($russian)) } else { '' }
+            $distinct = [regex]::Matches($cyrillic, '[\u0431\u0433-\u043b\u043f\u0441\u0443-\u044f\u0451]', 'IgnoreCase').Count
+            $letters = [regex]::Matches($cyrillic, '\p{L}').Count
+            if ($distinct -ge 2 -and $distinct * 5 -ge $letters -or [string]::IsNullOrWhiteSpace($latin)) {
+                [Console]::WriteLine($cyrillic)
+            } else { [Console]::WriteLine($latin) }
         } finally { $bitmap.Dispose() }
     } finally { $stream.Dispose() }
 } catch {

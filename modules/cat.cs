@@ -19,13 +19,13 @@ using System.Windows.Forms;
 internal static class Sphynx
 {
     internal const string Version = "sphynx-5.2.5-r5";
-    internal const string Archive = "KuroCat-Sphynx-Windows-x64-selected.zip";
-    internal const long Size = 10446485;
-    internal const string Digest = "edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564";
-    internal const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/d69317885d1906c71d3d3ae5604a18468ad3034b/" + Archive;
-    internal const string Mirror = "https://github.com/vnenapravo7-source/Orbit/raw/d69317885d1906c71d3d3ae5604a18468ad3034b/" + Archive;
+    internal const string Archive = "KuroCat-Sphynx-Windows-x64-2d.zip";
+    internal const long Size = 8529535;
+    internal const string Digest = "207201ad594e9da415e113108616c8505ebc449f9b73de7c5ad548e247d912b6";
+    internal const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/c9f3c7ff69bdd072e5b604ac8fa93f6ab3435ff1/" + Archive;
+    internal const string Mirror = "https://github.com/vnenapravo7-source/Orbit/raw/c9f3c7ff69bdd072e5b604ac8fa93f6ab3435ff1/" + Archive;
     const string Executable = "KuroCat.exe";
-    const string RemovedBreed = "sphynx-spare-2d";
+    const string RemovedBreed = "sphynx-real-2d";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
     sealed class Skin
@@ -39,8 +39,8 @@ internal static class Sphynx
         }
     }
     static readonly Skin[] Skins = {
-        new Skin("Portrait", "sphynx-real-2d", "A5D98453A8D8063F"),
-        new Skin("Upright", "sphynx-upright-2d", "2CB67E65C43952F3")
+        new Skin("Upright", "sphynx-upright-2d", "2CB67E65C43952F3"),
+        new Skin("Backup", "sphynx-spare-2d", "1A09F0859ABB9427")
     };
 
     internal sealed class Launch
@@ -131,7 +131,7 @@ internal static class Sphynx
     }
 
     // Only the first launch reads the pre-r5 adapter. KuroCat subsequently
-    // saves and restores its own settings, including the selected 2D/3D mode.
+    // saves and restores its own position and selected 2D character.
     public sealed class Legacy
     {
         public int? X { get; set; }
@@ -176,8 +176,7 @@ internal static class Sphynx
             autostart = false, autostartAdmin = false, mcpEnabled = false, obsEnabled = false,
             liveCaptureEnabled = false, privacyPasswordGuard = true, language = "ru-RU",
             catBreed = choice.Breed,
-            renderMode = old != null && old.Model && choice == Skins[0] &&
-                !String.Equals(old.Preset,"sphynx-1A09F0859ABB9427.json",StringComparison.OrdinalIgnoreCase) ? "3d" : "2d"
+            renderMode = "2d"
         });
     }
 
@@ -235,7 +234,7 @@ internal static class Sphynx
 
     static void TrimWardrobe(Portable p,string data,string drop,string dressed,string config)
     {
-        string seated=Skins[1].Breed;
+        string seated=Skins[0].Breed;
         EditJson<Dictionary<string,object>>(p,Path.Combine(data,"wardrobe.json"), delegate(Dictionary<string,object> state) {
             object raw;
             if(!state.TryGetValue("importedSkins",out raw) || !(raw is IEnumerable))return false;
@@ -281,8 +280,8 @@ internal static class Sphynx
         foreach(string prefix in new[]{"sTools-r5-0-","sTools-r5-1-"})
             foreach(string suffix in new[]{"",".imported"})
             {
-                EditJson<Dictionary<string,object>>(p,Path.Combine(drop,prefix+Skins[1].File+suffix),KeepSeated2D);
-                removed=Path.Combine(drop,prefix+"Sphynx-Backup.json"+suffix);
+                EditJson<Dictionary<string,object>>(p,Path.Combine(drop,prefix+Skins[0].File+suffix),KeepSeated2D);
+                removed=Path.Combine(drop,prefix+"Sphynx-Portrait.json"+suffix);
                 if(Regular(removed))File.Delete(removed);
             }
     }
@@ -370,7 +369,7 @@ internal static class Sphynx
         string seed = new FileInfo(config).Length <= 1024 * 1024 ? File.ReadAllText(config) : "";
         var match = Regex.Match(seed, @"""catBreed""\s*:\s*""([a-z0-9-]+)""");
         string chosen = match.Success ? match.Groups[1].Value : Skins[0].Breed;
-        bool allowPortrait = first && chosen == Skins[0].Breed && !seed.Contains("\"renderMode\":\"3d\"");
+
         foreach (var skin in Skins)
         {
             Check(p);
@@ -384,14 +383,13 @@ internal static class Sphynx
             using (var reader = new StreamReader(stream, Utf8, true)) json = reader.ReadToEnd();
             if (!Regex.IsMatch(json, @"""kind""\s*:\s*""kurocat_skin_package""") ||
                 !Regex.IsMatch(json, @"""id""\s*:\s*""" + skin.Breed + "\"") ||
-                !Regex.IsMatch(json, @"""sprite2d""\s*:") ||
-                (skin == Skins[0] && !Regex.IsMatch(json, @"""glb3d""\s*:")))
+                !Regex.IsMatch(json, @"""sprite2d""\s*:"))
                 throw new InvalidDataException("Отсутствуют исходные данные модели " + skin.File);
             // Preserve a migrated selection. Only the temporary import flag
             // changes. All native textures, sprite layers and GLBs stay intact.
-            if (!allowPortrait)
+            if (chosen != skin.Breed || !first)
                 json = Regex.Replace(json, @"(""activateOnImport""\s*:\s*)true", "$1false");
-            if(skin==Skins[1])
+            if(skin==Skins[0])
             {
                 var format=WardrobeJson();
                 var seated=format.Deserialize<Dictionary<string,object>>(json);

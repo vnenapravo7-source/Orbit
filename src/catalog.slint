@@ -1,4 +1,4 @@
-import {Card,Device,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Drop,Glyph} from "controls.slint";
+import {Card,Device,DisplayTile,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Drop,Glyph} from "controls.slint";
 import {Inspector} from "inspector.slint";
 
 component ToolButton inherits Rectangle {
@@ -32,7 +32,7 @@ export component Navigation inherits Rectangle {
             Txt{x:44px;text:"sTools";font-size:20px;font-weight:600;}
         }
         if root.page!="" && root.page!="active":ToolButton{
-            y:16px;label:"Вернуться в каталог";code:"grid";hit=>{root.nav("");}
+            y:16px;width:36px;label:"Вернуться в каталог";code:"back";selected:true;hit=>{root.nav("");}
         }
         Rectangle{horizontal-stretch:1;}
         Switch{y:19px;theme:true;label:Theme.dark ? "Светлая тема":"Тёмная тема";on:Theme.dark;hit=>{root.action("theme","",0);}}
@@ -140,13 +140,14 @@ component CatalogCard inherits Rectangle {
     callback toggle();
     callback open();
     private property<bool> busy:card.stopping || card.installing;
+    private property<bool> room-for-icon:self.width>=210px;
     accessible-role:button;accessible-label:card.title+" · "+card.info;accessible-action-default=>{inspect();}
     Rectangle{border-radius:16px;border-width:1px;
         border-color:root.selected || keys.has-focus || tap.has-hover ? Theme.accent : Theme.edge;
         background:root.selected ? Theme.tint : tap.has-hover ? Theme.hover : Theme.high;}
-    Rectangle{x:12px;y:11px;width:32px;height:32px;border-radius:10px;background:Theme.tint;
+    if root.room-for-icon:Rectangle{x:12px;y:11px;width:32px;height:32px;border-radius:10px;background:Theme.tint;
         Glyph{code:root.card.id;width:17px;colorize:Theme.accent;}}
-    Txt{x:52px;y:9px;width:parent.width - self.x - (root.card.installed ? 60px:9px);height:38px;text:root.card.title;font-size:14px;font-weight:600;wrap:word-wrap;}
+    Txt{x:root.room-for-icon ? 52px:12px;y:9px;width:parent.width - self.x - (root.card.installed ? 60px:9px);height:38px;text:root.card.title;font-size:14px;font-weight:600;wrap:word-wrap;}
     Txt{x:12px;y:48px;width:parent.width - 24px;height:34px;text:root.card.info;
         color:Theme.sub;font-size:12px;wrap:word-wrap;}
     Rectangle{x:12px;y:86px;width:parent.width - 24px;height:1px;background:Theme.edge;}
@@ -193,6 +194,14 @@ export component Dashboard inherits Rectangle {
     in property<int> ceiling;
     in property<bool> sync;
     in property<bool> widget-enabled;
+    in property<bool> widget-pinned;
+    in property<int> widget-scale;
+    in-out property<string> battery-edit;
+    in-out property<string> battery-draft;
+    in property<[DisplayTile]> display-tiles;
+    in property<int> desktop-width;
+    in property<int> desktop-height;
+    in property<string> display-id;
     in property<bool> camera-active;
     in property<bool> camera-frame;
     in property<int> camera-blur;
@@ -298,6 +307,8 @@ export component Dashboard inherits Rectangle {
         removal<=>root.removal;downloading:root.downloading;cleaning:root.cleaning;
         audio:root.audio;screens:root.screens;batteries:root.batteries;home-favorites:root.home-favorites;
         guarded:root.guarded;ceiling:root.ceiling;sync:root.sync;widget-enabled:root.widget-enabled;
+        widget-pinned:root.widget-pinned;widget-scale:root.widget-scale;battery-edit<=>root.battery-edit;battery-draft<=>root.battery-draft;
+        display-tiles:root.display-tiles;desktop-width:root.desktop-width;desktop-height:root.desktop-height;display-id:root.display-id;
         camera-active:root.camera-active;camera-frame:root.camera-frame;camera-blur:root.camera-blur;
         camera-power:root.camera-power;camera-rvm:root.camera-rvm;camera-note:root.camera-note;thumbnail:root.thumbnail;
         preview-wanted:root.preview-wanted;preview-valid:root.preview-valid;

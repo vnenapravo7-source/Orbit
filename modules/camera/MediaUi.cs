@@ -99,6 +99,12 @@ static class MediaStyle
     internal static void ShapeWindow(Form form, int radius)
     {
         if (form.Width < 8 || form.Height < 8) return;
+        if(Orbit.NativeCorners(form,true))
+        {
+            var prior=form.Region;
+            if(prior!=null){form.Region=null;prior.Dispose();}
+            return;
+        }
         using (var path = Round(form.ClientRectangle, radius))
         {
             Region old = form.Region;

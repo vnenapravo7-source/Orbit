@@ -27,6 +27,7 @@ mod displays;
 mod effects;
 mod lighting;
 mod packages;
+mod pets_runtime;
 mod platform;
 mod poll;
 mod webp;
@@ -113,6 +114,18 @@ fn pending_upgrades(
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+fn sync_devices(current: slint::ModelRc<Device>, next: &[Device]) -> bool {
+    if current.row_count()!=next.len() || !current.iter().zip(next).all(|(a,b)| a.key==b.key) {
+        return false;
+    }
+    for (index, item) in next.iter().enumerate() {
+        if current.row_data(index).as_ref()!=Some(item) {
+            current.set_row_data(index,item.clone());
+        }
+    }
+    true
+}
+
 fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
     let battery = ui.get_page() == "battery";
     if battery {
@@ -124,14 +137,23 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
         }
     }
     ui.set_has_sessions(items.iter().any(|d| d.0.starts_with("app:")));
-    let plan = if items.iter().any(|d| d.0.starts_with("app:")) {
+    let plan = if ui.get_page() == "audio" || items.iter().any(|d| d.0.starts_with("app:")) {
         routing::load(&db.0).unwrap_or_default()
     } else {
         Default::default()
     };
     let mut data: Vec<_> = items
         .iter()
-        .map(|Item(key, title, level, muted)| Device {
+        .map(|Item(key, title, level, muted)| {
+            let endpoint=title.lines().nth(2).unwrap_or("");
+            let session=key.starts_with("app:");
+            let app=hub::routes::application(title);
+            let mic=endpoint.starts_with("in:");
+            let group=app.as_ref().and_then(|name|plan.assignments.get(name).copied());
+            let channel=if mic { 2 } else if let Some(group)=group { i32::from(group)-1 }
+                else if items.iter().any(|d| d.0==endpoint && hub::routes::virtual_id(&d.1)==Some(1)) { 1 }
+                else { 0 };
+            Device {
             key: key.as_str().into(),
             title: if battery {
                 charge::title(&db.0, key, title).into()
@@ -147,25 +169,43 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
             }
             .into(),
             detail: title.lines().nth(1).unwrap_or("").into(),
-            endpoint: title.lines().nth(2).unwrap_or("").into(),
-            channel: hub::routes::application(title)
-                .and_then(|name| plan.assignments.get(&name).copied())
-                .unwrap_or_default() as i32,
-            mapped: key.starts_with("app:")
-                && !title.lines().nth(2).is_some_and(|s| s.starts_with("in:"))
-                && hub::routes::application(title).is_some(),
+            endpoint: endpoint.into(),
+            channel,
+            mapped: session && app.is_some(),
+            assigned: app.as_ref().is_some_and(|name| {
+                if mic {plan.microphone_apps.contains(name)} else {group.is_some()}
+            }),
             primary: title.starts_with("Выход • основной") || title.starts_with("Вход • основной"),
             level: *level,
             muted: *muted,
             manual: manual.contains(key),
-            session: key.starts_with("app:"),
-            output: key.starts_with("out:"),
+            session,
+            output: key.starts_with("out:") || session && !mic,
             preferred: title.starts_with("Выход • основной")
                 || title.starts_with("Вход • основной"),
-        })
+        }})
         .collect();
-    let sessions: Vec<_> = data.iter().filter(|d| d.session).cloned().collect();
-    if !ui.get_sessions().iter().eq(sessions.iter().cloned()) {
+    let mut sessions: Vec<_> = data.iter().filter(|d| d.session).cloned().collect();
+    if ui.get_page() == "audio" {
+        for name in &plan.microphone_apps {
+            if !sessions.iter().any(|row| row.channel == 2 &&
+                hub::routes::application(&row.name).as_deref() == Some(name)) {
+                sessions.push(Device {
+                    key: format!("mic-preference:{name}").into(),
+                    name: name.as_str().into(),
+                    channel: 2,
+                    level: -1,
+                    mapped: true,
+                    assigned: true,
+                    session: true,
+                    ..Device::default()
+                });
+            }
+        }
+    }
+
+    sessions.sort_by(|a,b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
+    if !sync_devices(ui.get_sessions(), &sessions) {
         ui.set_sessions(Rc::new(VecModel::from(sessions)).into());
     }
     data.retain(|d| !d.session);
@@ -179,14 +219,17 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
             ui.set_monitor_options(Rc::new(VecModel::from(options)).into());
         }
     }
-    let current = ui.get_devices();
-    if current.row_count() != data.len() {
+    if !sync_devices(ui.get_devices(), &data) {
         ui.set_devices(Rc::new(VecModel::from(data)).into());
-    } else {
-        for (i, d) in data.into_iter().enumerate() {
-            if current.row_data(i).as_ref() != Some(&d) {
-                current.set_row_data(i, d);
-            }
+    }
+}
+
+fn preview_volume(ui: &Hub,key: &str,value: i32) {
+    for model in [ui.get_devices(),ui.get_sessions()] {
+        if let Some((index,mut row))=model.iter().enumerate().find(|(_,row)|row.key==key) {
+            row.level=value;
+            model.set_row_data(index,row);
+            return;
         }
     }
 }
@@ -437,7 +480,7 @@ impl State {
             .iter()
             .filter(|m| {
                 m.0 != "tasks"
-                    && (key == "all"
+                    && (key == "all" && !installed(m.0)
                         || key == m.0
                         || previous.as_ref().is_some_and(|p| {
                             (p.join(format!("{}.exe", m.0)).is_file()
@@ -445,7 +488,8 @@ impl State {
                                 && (!storage::bundled_program(m.0) || storage::ready(m.0))
                         }))
                     && packages::expected(m.0).is_some()
-                    && (!installed(m.0) || !self.active(m.0))
+                    && !self.active(m.0)
+                    && !packages::built_in(m.0)
             })
             .map(|m| (m.0, m.1))
             .collect();
@@ -518,6 +562,10 @@ impl State {
             return Err(e);
         }
         self.catalog(ui);
+        if id == "audio" && packages::built_in(id) && self.pref("audio.first-install", 0) == 0 {
+            self.save("audio.first-install", 1)?;
+            self.action(ui, "driver-install", "", 0)?;
+        }
         Ok(())
     }
 
@@ -558,7 +606,15 @@ impl State {
         Ok(())
     }
     fn go(&mut self, ui: &Hub, id: &str) -> Status {
-        let id = if id == "tasks" { "history" } else { id };
+        let id = match id { "tasks" => "history", "routing" => "audio", id => id };
+        if id=="camera" && installed(id) {
+            return self.show_camera(ui);
+        }
+        if matches!(id,"battery"|"brightness") {
+            if !matches!(ui.get_page().as_str(),""|"active") { self.go(ui,"")?; }
+            if installed(id) { self.enable_module(ui,id)?; }
+            return self.select_card(ui,id);
+        }
         let m = CATALOG.iter().find(|m| m.0 == id);
         if m.is_some() && !dashboard::workspace(id) {
             return self.open_module(ui, id);
@@ -568,9 +624,6 @@ impl State {
         }
         if id != "eq" && self.workers.contains_key("stream") {
             self.stop_stream(ui);
-        }
-        if id == "routing" && !self.active("audio") {
-            return self.go(ui, "audio");
         }
         self.close_card(ui);
         ui.set_category(0);
@@ -594,7 +647,6 @@ impl State {
                     "about" => concat!("sTools   ", env!("CARGO_PKG_VERSION")),
                     "settings" => "Настройки",
                     "eq" => "Эквалайзер",
-                    "routing" => "Маршруты звука",
                     "display" => "Настройка экрана",
                     _ => "Каталог",
                 },
@@ -609,11 +661,7 @@ impl State {
         ui.set_query("".into());
         ui.set_status("".into());
         ui.set_mixer(false);
-        if id == "routing" {
-            ui.set_confirm_driver(false);
-            self.route_view(ui);
-            self.request(ui, "audio", Request::default());
-        } else if native(id) {
+        if native(id) {
             rows(
                 ui,
                 self.cache.get(id).map_or(&[], Vec::as_slice),
@@ -917,12 +965,12 @@ impl State {
                 ui.set_status(
                     if on {
                         match key{
- "preview"=>"Выделите файл в Проводнике. По умолчанию пробел открывает просмотр, Esc закрывает.",
+ "preview"=>"Выделите файл в Проводнике. Пробел открывает и закрывает быстрый просмотр.",
  "capture"=>"Откройте для снимка области. Клавиши снимка окна, монитора и всех экранов доступны в настройках.",
  "desktop"=>"Smooth запущена. Её настройки открываются шестерёнкой на карточке «Панель».",
  "convert"=>"Перетащите файл с зажатым Ctrl на нужный формат.",
  "voice"=>"Диктовка, автосмена раскладки и перевод доступны в одном окне.",
- "cat"=>"Сфинкс · выберите модель и режим 2D или 3D в гардеробе KuroCat.",
+ "cat"=>"Сфинкс · сидячий и мультяшный варианты доступны в гардеробе KuroCat.",
  "wall"=>"Обои · галерея AsciiLive запущена.",
  "pets"=>"Codex Pets · ПКМ по питомцу открывает меню, темы находятся в настройках уведомлений.",
  _=>"Модуль включён"}
@@ -1121,6 +1169,8 @@ impl State {
                 }
             }
             "display-mode" => self.test_display_mode(ui, key)?,
+            "display-resolution" | "display-refresh" => self.select_display_mode(ui, key, action=="display-resolution")?,
+            "display-move" => self.move_display(ui,key,value)?,
             "display-depth" => self.test_display_depth(ui, key)?,
             "display-mode-confirm" => self.end_display_mode(ui, value == 1)?,
             "prefer" if key.starts_with("out:") || key.starts_with("in:") => {
@@ -1134,7 +1184,9 @@ impl State {
                     },
                 );
             }
-            "set" | "mute" => self.request(
+            "set" | "mute" => {
+                if page=="audio" && action=="set" {preview_volume(ui,key,value);}
+                self.request(
                 ui,
                 page.as_str(),
                 Request {
@@ -1142,7 +1194,8 @@ impl State {
                     key: key.into(),
                     value,
                 },
-            ),
+                );
+            }
             _ => {}
         }
         Ok(())
@@ -1535,7 +1588,7 @@ impl State {
                                 self.manual.retain(|key| items.iter().any(|d| &d.0 == key));
                             }
                             if ui.get_page() == id.as_str() {
-                                if id == "brightness" && !pending.is_empty() {
+                                if matches!(id.as_str(),"brightness"|"audio") && !pending.is_empty() {
                                     let mut displayed = items.clone();
                                     for item in &mut displayed {
                                         item.2 = displays::pending_level(item, &pending);
@@ -1655,6 +1708,9 @@ impl State {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--decode-pets-runtime") {
+        return pets_runtime::decode().map_err(Into::into);
+    }
     if std::env::args().nth(1).as_deref() == Some("--decode-webp") {
         return webp::decode();
     }

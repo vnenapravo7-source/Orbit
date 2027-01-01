@@ -332,30 +332,25 @@ class Tool : Orbit
     {
         Text="sTools · Автокликер";
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
-        Padding=new Padding(20,0,20,16);
-        ClientSize=new Size(604,315);
-        var shortcuts=new Shortcuts { Bounds=new Rectangle(0,2,564,62) };
-        rate.Bounds=new Rectangle(0,78,180,66);
-        limit.Bounds=new Rectangle(192,78,180,66);
-        seconds.Bounds=new Rectangle(384,78,180,66);
-        var note=new Label { Text="Скорость 1–40. Ноль в лимитах снимает ограничение.", ForeColor=muted,
-            TextAlign=ContentAlignment.MiddleLeft, Bounds=new Rectangle(0,147,564,25) };
-        doubleClick.Bounds=new Rectangle(0,183,240,31);
-        lockFocus.Bounds=new Rectangle(270,183,294,31);
-        fixedPoint.Bounds=new Rectangle(0,224,276,31);
-        pick=ButtonFor("Выбрать точку за 3 с",Pick);
-        pick.AutoSize=false;
-        pick.Bounds=new Rectangle(270,214,294,39);
-        var status=new Panel{Dock=DockStyle.Bottom,Height=42};
-        var stop=ButtonFor("Стоп   ·   Esc",()=>Stop("Остановлено"));
-        stop.AutoSize=false;
-        stop.Bounds=new Rectangle(414,2,150,37);
-        state.Bounds=new Rectangle(0,0,403,42);
+        Padding=new Padding(18,0,18,12);
+        ClientSize=new Size(572,288);
+        var shortcuts=new Shortcuts { Bounds=new Rectangle(0,0,536,51) };
+        rate.Bounds=new Rectangle(0,63,170,57);
+        limit.Bounds=new Rectangle(183,63,170,57);
+        seconds.Bounds=new Rectangle(366,63,170,57);
+        doubleClick.Bounds=new Rectangle(0,129,244,30);
+        lockFocus.Bounds=new Rectangle(264,129,272,30);
+        fixedPoint.Bounds=new Rectangle(0,169,244,35);
+        pick=new MediaButton("Выбрать точку за 3 с",272,Pick) {SmoothChrome=true};
+        pick.Bounds=new Rectangle(264,169,272,35);
+        var status=new Panel{Bounds=new Rectangle(0,215,536,53)};
+        var stop=new MediaButton("Стоп  ·  Esc",140,()=>Stop("Остановлено")) {SmoothChrome=true};
+        stop.Bounds=new Rectangle(396,7,140,37);
+        state.Bounds=new Rectangle(0,0,380,51);
         state.ForeColor=muted;
         status.Controls.AddRange(new Control[]{state,stop});
-        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,doubleClick,lockFocus,fixedPoint,pick});
+        config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,doubleClick,lockFocus,fixedPoint,pick,status});
         Controls.Add(config);
-        Controls.Add(status);
         timer.Tick+=delegate {
             try { TickClicks(); }
             catch(Exception e) { Stop(e.Message); }

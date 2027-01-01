@@ -171,9 +171,11 @@ static class TraceTests
         int pid;long start;Guid key;
         string time=DateTime.UtcNow.AddSeconds(-2).ToFileTimeUtc().ToString(CultureInfo.InvariantCulture);
         string id=Guid.NewGuid().ToString("N");
-        string[] args={"trace.exe","123",Stuttometer.Mode,time,id};
+        string[] args={"trace.exe","123",Stuttometer.Mode,time,id,"light"};
         Check(Stuttometer.Host.ValidArguments(args,out pid,out start,out key) && pid==123 && key.ToString("N")==id,"session nonce");
         Check(!Stuttometer.Host.ValidArguments(args.Concat(new[]{"untrusted.exe"}).ToArray(),out pid,out start,out key),"reject executable argument");
+        args[5]="untrusted";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject unknown palette");
+        args[5]="dark";Check(Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"dark palette");
         args[1]="0";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject PID zero");
         args[1]="12";args[3]="-1";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject invalid process time");
         args[3]=time;args[4]="../../temp";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject arbitrary path");

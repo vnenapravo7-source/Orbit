@@ -64,6 +64,17 @@ fn targets(
     }
     (report, targets)
 }
+
+fn microphone_targets(settings: &Settings, items: &[Item], report: &Report) -> HashMap<String, String> {
+    let physical = report.active[2].as_str();
+    let endpoint = if report.attached {
+        routes::virtual_endpoint_keys(items).map_or(physical, |keys| keys[2])
+    } else {
+        physical
+    };
+    let Some(id) = endpoint.strip_prefix("in:") else { return HashMap::new() };
+    settings.plan.microphone_apps.iter().map(|name| (name.clone(), id.to_owned())).collect()
+}
 fn report(data: &Report) -> bool {
     let out = std::io::stdout();
     writeln!(
@@ -106,7 +117,8 @@ unsafe fn serve() -> Result<(), String> {
     let mut settings = rx.recv().map_err(|e| e.to_string())?;
     let mut previous = None;
     let mut buses = virtualbus::Buses::default();
-    let mut mapper = policy::Mapper::default();
+    let mut mapper = policy::Mapper::new(eRender);
+    let mut microphone = policy::Mapper::new(eCapture);
     let mut apps = policy::Apps::new();
     loop {
         let mut current_devices = None;
@@ -119,6 +131,9 @@ unsafe fn serve() -> Result<(), String> {
                     current.message = reason;
                 }
                 if let Err(error) = mapper.apply(&apps, &links) {
+                    current.message = error;
+                }
+                if let Err(error) = microphone.apply(&apps, &microphone_targets(&settings, &items, &current)) {
                     current.message = error;
                 }
                 current_devices = Some(items);
@@ -143,7 +158,9 @@ unsafe fn serve() -> Result<(), String> {
             break;
         }
     }
-    mapper.apply(&apps, &HashMap::new())
+    let playback = mapper.apply(&apps, &HashMap::new());
+    let capture = microphone.apply(&apps, &HashMap::new());
+    playback.and(capture)
 }
 // A fader should only change the signal. Preserve the regular hot-plug
 // deadline during long drags and rescan immediately after a routing change.

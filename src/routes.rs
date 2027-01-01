@@ -10,6 +10,8 @@ pub const CHANNELS: [&str; 3] = ["Gaming", "Chat", "Микрофон"];
 pub struct Plan {
     /// 1 = Gaming, 2 = Chat. Absence means Windows owns this application.
     pub assignments: BTreeMap<String, u8>,
+    /// Application names whose capture stream uses the microphone channel.
+    pub microphone_apps: std::collections::BTreeSet<String>,
     pub priority: [Vec<String>; 3],
     pub excluded: [Vec<String>; 3],
     pub labels: BTreeMap<String, String>,
@@ -90,6 +92,8 @@ fn virtual_endpoints_have_unique_roles_and_match_their_direction() {
 impl Plan {
     pub fn valid(&self) -> bool {
         self.assignments.len() <= 2048
+            && self.microphone_apps.len() <= 2048
+            && self.microphone_apps.iter().all(|name| application(name).as_deref()==Some(name))
             && self
                 .assignments
                 .iter()
@@ -112,7 +116,7 @@ impl Plan {
             })
     }
     pub fn needs_worker(&self) -> bool {
-        self.virtual_devices || !self.assignments.is_empty()
+        self.virtual_devices || !self.assignments.is_empty() || !self.microphone_apps.is_empty()
     }
     pub fn target(&self, bus: usize, items: &[Item]) -> Option<String> {
         let available = |id: &str| {

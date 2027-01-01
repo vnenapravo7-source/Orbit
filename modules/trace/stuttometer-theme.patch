@@ -1,0 +1,317 @@
+--- a/src/gui/theme.hpp
++++ b/src/gui/theme.hpp
+@@ -45,37 +45,48 @@
+ void apply_control_dark_theme(HWND hwnd);
+ void apply_window_dark_titlebar(HWND hwnd);
+
+-// Fluent Zinc Dark Theme Palette
+-inline constexpr COLORREF COLOR_BG              = RGB(17, 19, 23);   // Main Canvas (#111317)
+-inline constexpr COLORREF COLOR_HEADER_BG       = RGB(22, 26, 34);   // Header (#161A22)
+-inline constexpr COLORREF COLOR_HEADER_BORDER   = RGB(38, 45, 60);   // Header Separator (#262D3C)
+-inline constexpr COLORREF COLOR_CARD_BG         = RGB(28, 33, 44);   // Card Panels (#1C212C - elevated contrast)
+-inline constexpr COLORREF COLOR_CARD_BORDER     = RGB(40, 48, 66);   // Container Outline (#283042)
+-inline constexpr COLORREF COLOR_CARD_DIVIDER    = RGB(36, 43, 58);   // Section Dividers (#242B3A)
+-inline constexpr COLORREF COLOR_INPUT_BG        = RGB(19, 22, 29);   // Input / Inspector Background (#13161D)
+-inline constexpr COLORREF COLOR_INPUT_BORDER    = RGB(48, 58, 78);   // Input Outline (#303A4E)
++inline bool stools_dark_theme() noexcept {
++    static const bool dark = [] {
++        wchar_t value[2]{};
++        return GetEnvironmentVariableW(L"STOOLS_STUTTOMETER_THEME", value, 2) != 1 || value[0] != L'l';
++    }();
++    return dark;
++}
++inline COLORREF stools_color(COLORREF dark, COLORREF light) noexcept {
++    return stools_dark_theme() ? dark : light;
++}
++
++// sTools surfaces and text.
++inline const COLORREF COLOR_BG              = stools_color(RGB(36, 32, 49), RGB(249, 248, 252));
++inline const COLORREF COLOR_HEADER_BG       = stools_color(RGB(36, 32, 49), RGB(249, 248, 252));
++inline const COLORREF COLOR_HEADER_BORDER   = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
++inline const COLORREF COLOR_CARD_BG         = stools_color(RGB(45, 40, 61), RGB(255, 255, 255));
++inline const COLORREF COLOR_CARD_BORDER     = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
++inline const COLORREF COLOR_CARD_DIVIDER    = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
++inline const COLORREF COLOR_INPUT_BG        = stools_color(RGB(45, 40, 61), RGB(255, 255, 255));
++inline const COLORREF COLOR_INPUT_BORDER    = stools_color(RGB(84, 73, 101), RGB(204, 198, 217));
+
+ // Standalone Canvas / OSD / Card Exports
+-inline constexpr COLORREF COLOR_CANVAS_OSD      = RGB(17, 21, 31);   // #11151F (OSD toast canvas)
+-inline constexpr COLORREF COLOR_BORDER_OSD      = RGB(42, 53, 75);   // #2A354B (OSD toast container border)
+-inline constexpr COLORREF COLOR_INSET_BORDER    = RGB(42, 53, 75);   // #2A354B (Card outer 1px inset - DO NOT CHANGE)
+-inline constexpr COLORREF COLOR_TEXT_SOFT_WHITE = RGB(226, 232, 240); // #E2E8F0 (Native titlebar text)
+-inline constexpr COLORREF COLOR_BADGE_BG        = RGB(24, 28, 38);   // #181C26 (Badge background)
+-inline constexpr COLORREF COLOR_BADGE_BORDER    = RGB(44, 52, 70);   // #2C3446 (Badge pill outline)
+-inline constexpr COLORREF COLOR_TABLE_ROW_ALT   = RGB(34, 40, 54);   // #222836 (Benchmark table row alt)
+-
+-inline constexpr COLORREF COLOR_LIST_BG         = RGB(17, 19, 23);   // ListView Canvas (#111317)
+-inline constexpr COLORREF COLOR_LIST_ROW_ALT    = RGB(22, 25, 33);   // Alternating Row (#161921)
+-inline constexpr COLORREF COLOR_LIST_SEL        = RGB(30, 58, 95);   // Selected Row Highlight (#1E3A5F)
+-inline constexpr COLORREF COLOR_LIST_HDR_BG     = RGB(24, 28, 36);   // Header Background (#181C24)
+-inline constexpr COLORREF COLOR_LIST_HDR_BORDER = RGB(40, 48, 66);   // Header Border (#283042)
++inline const COLORREF COLOR_CANVAS_OSD      = stools_color(RGB(36, 32, 49), RGB(249, 248, 252));
++inline const COLORREF COLOR_BORDER_OSD      = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
++inline const COLORREF COLOR_INSET_BORDER    = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
++inline const COLORREF COLOR_TEXT_SOFT_WHITE = stools_color(RGB(246, 239, 255), RGB(37, 32, 53));
++inline const COLORREF COLOR_BADGE_BG        = stools_color(RGB(65, 51, 87), RGB(238, 233, 251));
++inline const COLORREF COLOR_BADGE_BORDER    = stools_color(RGB(84, 73, 101), RGB(204, 198, 217));
++inline const COLORREF COLOR_TABLE_ROW_ALT   = stools_color(RGB(51, 44, 69), RGB(246, 243, 251));
++
++inline const COLORREF COLOR_LIST_BG         = stools_color(RGB(45, 40, 61), RGB(255, 255, 255));
++inline const COLORREF COLOR_LIST_ROW_ALT    = stools_color(RGB(51, 44, 69), RGB(246, 243, 251));
++inline const COLORREF COLOR_LIST_SEL        = stools_color(RGB(65, 51, 87), RGB(238, 233, 251));
++inline const COLORREF COLOR_LIST_HDR_BG     = stools_color(RGB(45, 40, 61), RGB(255, 255, 255));
++inline const COLORREF COLOR_LIST_HDR_BORDER = stools_color(RGB(69, 61, 89), RGB(222, 219, 230));
+
+ // Refined Typography Colors
+-inline constexpr COLORREF COLOR_TEXT_PRI        = RGB(255, 255, 255);// Pure White (#FFFFFF)
+-inline constexpr COLORREF COLOR_TEXT_BRIGHT     = RGB(241, 245, 249);// Bright Text (#F1F5F9)
+-inline constexpr COLORREF COLOR_TEXT_LABEL      = RGB(203, 213, 225);// Slate Label Text (#CBD5E1)
+-inline constexpr COLORREF COLOR_TEXT_MUTED      = RGB(148, 163, 184);// Muted Slate (#94A3B8)
+-inline constexpr COLORREF COLOR_TEXT_DIM        = RGB(100, 116, 139);// Dim / Hint Text (#64748B)
++inline const COLORREF COLOR_TEXT_PRI        = stools_color(RGB(246, 239, 255), RGB(37, 32, 53));
++inline const COLORREF COLOR_TEXT_BRIGHT     = stools_color(RGB(246, 239, 255), RGB(37, 32, 53));
++inline const COLORREF COLOR_TEXT_LABEL      = stools_color(RGB(218, 205, 235), RGB(74, 64, 90));
++inline const COLORREF COLOR_TEXT_MUTED      = stools_color(RGB(192, 181, 210), RGB(102, 95, 119));
++inline const COLORREF COLOR_TEXT_DIM        = stools_color(RGB(167, 154, 189), RGB(117, 106, 133));
+
+ // Refined Semantic Accent Colors
+ inline constexpr COLORREF COLOR_ACCENT_EMERALD  = RGB(16, 185, 129); // Fluent Emerald (#10B981)
+--- a/src/gui/theme.cpp
++++ b/src/gui/theme.cpp
+@@ -27,7 +27,7 @@
+         auto set_app_mode = reinterpret_cast<fnSetPreferredAppMode>(
+             GetProcAddress(hUxtheme, MAKEINTRESOURCEA(135)));
+         if (set_app_mode) {
+-            set_app_mode(PreferredAppMode::ForceDark);
++            set_app_mode(stools_dark_theme() ? PreferredAppMode::ForceDark : PreferredAppMode::ForceLight);
+         }
+         auto flush_menu = reinterpret_cast<fnFlushMenuThemes>(
+             GetProcAddress(hUxtheme, MAKEINTRESOURCEA(136)));
+@@ -45,21 +45,21 @@
+         auto allow_window = reinterpret_cast<fnAllowDarkModeForWindow>(
+             GetProcAddress(hUxtheme, MAKEINTRESOURCEA(133)));
+         if (allow_window) {
+-            allow_window(hwnd, true);
++            allow_window(hwnd, stools_dark_theme());
+         }
+     }
+-    SetWindowTheme(hwnd, L"DarkMode_Explorer", NULL);
++    SetWindowTheme(hwnd, stools_dark_theme() ? L"DarkMode_Explorer" : L"Explorer", NULL);
+ }
+
+ void apply_window_dark_titlebar(HWND hwnd) {
+     if (!hwnd) return;
+-    BOOL use_dark_mode = TRUE;
++    BOOL use_dark_mode = stools_dark_theme();
+     if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &use_dark_mode, sizeof(use_dark_mode)))) {
+         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, &use_dark_mode, sizeof(use_dark_mode));
+     }
+-    COLORREF caption_color = RGB(13, 17, 23);   // #0D1117 (Deeper charcoal canvas)
+-    COLORREF text_color    = COLOR_TEXT_SOFT_WHITE; // #E2E8F0 (Soft crisp white)
+-    COLORREF border_color  = RGB(36, 43, 61);   // #242B3D (Subtle dark separator border)
++    COLORREF caption_color = COLOR_BG;
++    COLORREF text_color    = COLOR_TEXT_SOFT_WHITE;
++    COLORREF border_color  = COLOR_HEADER_BORDER;
+     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption_color, sizeof(caption_color));
+     DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text_color, sizeof(text_color));
+     DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_color, sizeof(border_color));
+@@ -116,8 +116,8 @@
+     HFONT old_mono = g_font_mono;
+
+     g_font_ui = CreateFontW(scale_ui, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+-    g_font_ui_bold = CreateFontW(scale_ui, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+-    g_font_ui_sm_bold = CreateFontW(scale_ui_sm, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
++    g_font_ui_bold = CreateFontW(scale_ui, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
++    g_font_ui_sm_bold = CreateFontW(scale_ui_sm, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+     g_font_mono = CreateFontW(scale_mono, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+
+     // Safely delete any older retired fonts that survived the previous transition
+@@ -194,13 +194,13 @@
+     br_badge = CreateSolidBrush(COLOR_BADGE_BG);
+     br_list_hdr_bg = CreateSolidBrush(COLOR_LIST_HDR_BG);
+
+-    // Buttons: Primary Emerald
+-    br_btn_emerald = CreateSolidBrush(RGB(16, 185, 129));
+-    br_btn_emerald_hover = CreateSolidBrush(RGB(5, 150, 105));
+-    br_btn_emerald_pressed = CreateSolidBrush(RGB(4, 120, 87));
+-    pen_btn_emerald = CreatePen(PS_SOLID, 1, RGB(52, 211, 153));
+-    pen_btn_emerald_hover = CreatePen(PS_SOLID, 1, RGB(16, 185, 129));
+-    pen_btn_emerald_pressed = CreatePen(PS_SOLID, 1, RGB(5, 150, 105));
++    // Buttons: Primary action
++    br_btn_emerald = CreateSolidBrush(RGB(116, 87, 181));
++    br_btn_emerald_hover = CreateSolidBrush(RGB(130, 102, 194));
++    br_btn_emerald_pressed = CreateSolidBrush(RGB(100, 74, 164));
++    pen_btn_emerald = CreatePen(PS_SOLID, 1, RGB(162, 134, 220));
++    pen_btn_emerald_hover = CreatePen(PS_SOLID, 1, RGB(116, 87, 181));
++    pen_btn_emerald_pressed = CreatePen(PS_SOLID, 1, RGB(130, 102, 194));
+
+     // Buttons: Danger Red
+     br_btn_danger = CreateSolidBrush(RGB(185, 28, 28));
+@@ -210,21 +210,21 @@
+     pen_btn_danger_hover = CreatePen(PS_SOLID, 1, RGB(239, 68, 68));
+     pen_btn_danger_pressed = CreatePen(PS_SOLID, 1, RGB(185, 28, 28));
+
+-    // Buttons: Secondary Slate
+-    br_btn_slate = CreateSolidBrush(RGB(28, 33, 46));
+-    br_btn_slate_hover = CreateSolidBrush(RGB(38, 45, 62));
+-    br_btn_slate_pressed = CreateSolidBrush(RGB(22, 26, 36));
+-    pen_btn_slate = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
+-    pen_btn_slate_hover = CreatePen(PS_SOLID, 1, RGB(65, 78, 105));
+-    pen_btn_slate_pressed = CreatePen(PS_SOLID, 1, RGB(44, 52, 72));
++    // Buttons: Secondary action
++    br_btn_slate = CreateSolidBrush(COLOR_CARD_BG);
++    br_btn_slate_hover = CreateSolidBrush(stools_color(RGB(57, 49, 73), RGB(243, 239, 250)));
++    br_btn_slate_pressed = CreateSolidBrush(COLOR_BADGE_BG);
++    pen_btn_slate = CreatePen(PS_SOLID, 1, COLOR_CARD_BORDER);
++    pen_btn_slate_hover = CreatePen(PS_SOLID, 1, COLOR_INPUT_BORDER);
++    pen_btn_slate_pressed = CreatePen(PS_SOLID, 1, COLOR_INPUT_BORDER);
+
+     // Buttons: Quick Action
+-    br_btn_quick = CreateSolidBrush(RGB(26, 31, 42));
+-    br_btn_quick_hover = CreateSolidBrush(RGB(36, 43, 60));
+-    br_btn_quick_pressed = CreateSolidBrush(RGB(20, 24, 34));
+-    pen_btn_quick = CreatePen(PS_SOLID, 1, RGB(48, 58, 78));
+-    pen_btn_quick_hover = CreatePen(PS_SOLID, 1, RGB(65, 78, 105));
+-    pen_btn_quick_pressed = CreatePen(PS_SOLID, 1, RGB(42, 50, 68));
++    br_btn_quick = CreateSolidBrush(COLOR_CARD_BG);
++    br_btn_quick_hover = CreateSolidBrush(stools_color(RGB(57, 49, 73), RGB(243, 239, 250)));
++    br_btn_quick_pressed = CreateSolidBrush(COLOR_BADGE_BG);
++    pen_btn_quick = CreatePen(PS_SOLID, 1, COLOR_CARD_BORDER);
++    pen_btn_quick_hover = CreatePen(PS_SOLID, 1, COLOR_INPUT_BORDER);
++    pen_btn_quick_pressed = CreatePen(PS_SOLID, 1, COLOR_INPUT_BORDER);
+
+     // Cached Severity Brushes
+     br_sev_normal = CreateSolidBrush(COLOR_SEV_NORMAL);
+@@ -232,13 +232,13 @@
+     br_sev_danger = CreateSolidBrush(COLOR_SEV_DANGER);
+
+     // Cached Warning Banner Resources
+-    br_warn_banner = CreateSolidBrush(RGB(45, 33, 14));
++    br_warn_banner = CreateSolidBrush(stools_color(RGB(45, 33, 14), RGB(255, 244, 222)));
+     br_warn_accent = CreateSolidBrush(COLOR_ACCENT_AMB);
+     pen_warn_banner = CreatePen(PS_SOLID, 1, RGB(120, 82, 18));
+
+     // Buttons: Disabled
+-    br_btn_disabled = CreateSolidBrush(RGB(20, 23, 31));
+-    pen_btn_disabled = CreatePen(PS_SOLID, 1, RGB(32, 38, 50));
++    br_btn_disabled = CreateSolidBrush(COLOR_BG);
++    pen_btn_disabled = CreatePen(PS_SOLID, 1, COLOR_CARD_BORDER);
+
+     pen_header_border = CreatePen(PS_SOLID, 1, COLOR_HEADER_BORDER);
+     pen_card_border = CreatePen(PS_SOLID, 1, COLOR_CARD_BORDER);
+--- a/src/etw_session.cpp
++++ b/src/etw_session.cpp
+@@ -14,6 +14,32 @@
+ #include "stuttometer/internal/timebase.hpp"
+ #include <tdh.h>
+
++#ifdef __MINGW32__
++#include <pthread.h>
++inline constexpr unsigned EVENT_FILTER_TYPE_EVENT_ID = 0x80000200;
++extern "C" ULONG WINAPI TdhGetManifestEventInformation(LPGUID, PEVENT_DESCRIPTOR, PTRACE_EVENT_INFO, PULONG);
++inline constexpr unsigned TDH_INTYPE_BOOLEAN = 13;
++inline constexpr unsigned TDH_INTYPE_DOUBLE = 12;
++inline constexpr unsigned TDH_INTYPE_FILETIME = 17;
++inline constexpr unsigned TDH_INTYPE_FLOAT = 11;
++inline constexpr unsigned TDH_INTYPE_GUID = 15;
++inline constexpr unsigned TDH_INTYPE_HEXINT32 = 20;
++inline constexpr unsigned TDH_INTYPE_HEXINT64 = 21;
++inline constexpr unsigned TDH_INTYPE_INT16 = 5;
++inline constexpr unsigned TDH_INTYPE_INT32 = 7;
++inline constexpr unsigned TDH_INTYPE_INT64 = 9;
++inline constexpr unsigned TDH_INTYPE_INT8 = 3;
++inline constexpr unsigned TDH_INTYPE_POINTER = 16;
++inline constexpr unsigned TDH_INTYPE_SYSTEMTIME = 18;
++inline constexpr unsigned TDH_INTYPE_UINT16 = 6;
++inline constexpr unsigned TDH_INTYPE_UINT32 = 8;
++inline constexpr unsigned TDH_INTYPE_UINT64 = 10;
++inline constexpr unsigned TDH_INTYPE_UINT8 = 4;
++static HANDLE native_thread(std::thread& thread) { return pthread_gethandle(thread.native_handle()); }
++#else
++static HANDLE native_thread(std::thread& thread) { return thread.native_handle(); }
++#endif
++
+ namespace stuttometer {
+
+ static constexpr const wchar_t* USER_SESSION_PREFIX = L"StuttometerUserSession_";
+@@ -746,16 +772,16 @@
+     running_.store(true, std::memory_order_release);
+
+     flush_worker_thread_ = std::thread(&EtwSessionManager::active_flush_worker_loop, this);
+-    SetThreadPriority(flush_worker_thread_.native_handle(), THREAD_PRIORITY_NORMAL);
++    SetThreadPriority(native_thread(flush_worker_thread_), THREAD_PRIORITY_NORMAL);
+
+     if (user_session_handle_.load(std::memory_order_acquire)) {
+         user_consumer_thread_ = std::thread(&EtwSessionManager::user_trace_consumer_loop, this);
+-        SetThreadPriority(user_consumer_thread_.native_handle(), THREAD_PRIORITY_ABOVE_NORMAL);
++        SetThreadPriority(native_thread(user_consumer_thread_), THREAD_PRIORITY_ABOVE_NORMAL);
+     }
+     if (kernel_session_handle_.load(std::memory_order_acquire)) {
+         kernel_consumer_thread_ = std::thread(&EtwSessionManager::kernel_trace_consumer_loop, this);
+         const int kernel_prio = config_.enable_kernel_cswitch ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL;
+-        SetThreadPriority(kernel_consumer_thread_.native_handle(), kernel_prio);
++        SetThreadPriority(native_thread(kernel_consumer_thread_), kernel_prio);
+     }
+
+     rollback.commit();
+--- a/src/gui/gui_helpers.hpp
++++ b/src/gui/gui_helpers.hpp
+@@ -43,9 +43,7 @@
+         out_val = static_cast<T>(std::clamp(v,
+             static_cast<double>(min_val), static_cast<double>(max_val)));
+     } else {
+-        _locale_t loc = _create_locale(LC_ALL, "C");
+-        const long long v = _wcstoll_l(s.c_str(), &end, 10, loc);
+-        _free_locale(loc);
++        const long long v = std::wcstoll(s.c_str(), &end, 10);
+         if (end == s.c_str() || *end != L'\0') return false;
+         out_val = static_cast<T>(std::clamp<long long>(v,
+             static_cast<long long>(min_val),
+@@ -80,7 +78,7 @@
+                 is_pressed ? g_theme.pen_btn_emerald_pressed
+                            : (hover ? g_theme.pen_btn_emerald_hover
+                                     : g_theme.pen_btn_emerald),
+-                RGB(10, 24, 18)
++                stools_color(RGB(37, 32, 53), RGB(255, 255, 255))
+             };
+         case BtnStyle::DangerRed:
+             return {
+--- a/src/gui/gui_state.cpp
++++ b/src/gui/gui_state.cpp
+@@ -3,6 +3,7 @@
+ #include "stuttometer/internal/gui_constants.hpp"
+
+ #include <shlobj.h>
++#include <filesystem>
+ #include <fstream>
+ #include <sstream>
+ #include <nlohmann/json.hpp>
+@@ -148,7 +149,7 @@
+     init_settings_path();
+     if (g_settings_file_path.empty()) return;
+     try {
+-        std::ifstream f(g_settings_file_path);
++        std::ifstream f{std::filesystem::path(g_settings_file_path)};
+         if (!f.is_open()) {
+             return;
+         }
+@@ -196,7 +197,7 @@
+             g_browsed_target_process_name
+         );
+
+-        std::ofstream f(g_settings_file_path);
++        std::ofstream f{std::filesystem::path(g_settings_file_path)};
+         if (f.is_open()) {
+             f << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+         }
+--- a/src/gui/settings_dialog.cpp
++++ b/src/gui/settings_dialog.cpp
+@@ -2100,7 +2100,7 @@
+                         size_t b = s.find_last_not_of(L" \t\r\n");
+                         s = s.substr(a, b - a + 1);
+                         wchar_t* end_p = nullptr;
+-                        const long long v = c_loc ? _wcstoll_l(s.c_str(), &end_p, 10, c_loc) : wcstoll(s.c_str(), &end_p, 10);
++                        const long long v = std::wcstoll(s.c_str(), &end_p, 10);
+                         if (end_p == s.c_str() || *end_p != L'\0' || v < min_v || v > max_v) {
+                             return false;
+                         }

@@ -12,7 +12,6 @@ partial class Tool
     bool updatingHardware;
     void ShowAdjustments()
     {
-        if(pages[DeviceSection].Expanded)ReadHardware();
         Reflow();
     }
     double deviceRate;
@@ -201,7 +200,7 @@ partial class Tool
             }
             HardwareRow(page,p);
         }
-        page.Controls.Add(MediaStyle.Label("Настройки меняют изображение на самой камере. Доступные параметры зависят от устройства.",FieldWidth,100));
+        page.Controls.Add(Button("Обновить показания",FieldWidth,ReadHardware));
         ShowHardware();
     }
 }

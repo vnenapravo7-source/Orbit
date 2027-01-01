@@ -199,8 +199,16 @@ impl State {
         let plan = &self.router.plan;
         ui.set_virtual_audio(plan.virtual_devices);
         ui.set_bus_ready(self.router.status.attached);
-        if page != "routing" {
+        if page == "eq" {
             return;
+        }
+        let virtual_keys = self.router.status.attached.then(|| hub::routes::virtual_endpoint_keys(items)).flatten();
+        let endpoints: Vec<slint::SharedString> = (0..3).map(|bus| {
+            virtual_keys.map(|keys|keys[bus].to_owned())
+                .or_else(||plan.target(bus,items)).unwrap_or_default().into()
+        }).collect();
+        if !ui.get_audio_endpoints().iter().eq(endpoints.iter().cloned()) {
+            ui.set_audio_endpoints(Rc::new(VecModel::from(endpoints)).into());
         }
         let columns = std::array::from_fn::<_, 3, _>(|bus| {
             let active = plan.target(bus, items);
@@ -268,7 +276,11 @@ impl State {
             }
             "route-app" => {
                 let name = application(key).ok_or("Системный звук использует настройки Windows")?;
-                if matches!(value, 1 | 2) {
+                if value == 3 {
+                    next.microphone_apps.insert(name);
+                } else if value == -1 {
+                    next.microphone_apps.remove(&name);
+                } else if matches!(value, 1 | 2) {
                     next.assignments.insert(name, value as u8);
                 } else {
                     next.assignments.remove(&name);
@@ -329,7 +341,7 @@ impl State {
             CHANNELS[bus]
         };
         ui.set_status(if action == "route-app" {
-            "Назначение сохранено. Если приложение оставило старый выход, перезапустите воспроизведение.".into()
+            "Назначение сохранено. Если устройство приложения не сменилось, перезапустите его звуковой поток.".into()
         } else {
             format!("{channel} · {label}").into()
         });

@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/stools.rc");
@@ -43,4 +43,39 @@ fn main() {
         println!("cargo:rustc-env={variable}={}", path.display());
     }
     println!("cargo:rerun-if-changed=modules/shared/components.tsv");
+    println!("cargo:rerun-if-env-changed=STOOLS_BUNDLED_DIR");
+    let mut bundles = String::new();
+    let mut assets = String::new();
+    if let Some(directory) = env::var_os("STOOLS_BUNDLED_DIR").map(PathBuf::from) {
+        for id in [
+            "audio","battery","brightness","camera","capture","clicker","convert","cooling",
+            "history","home","preview","studio","timer","trace","voice",
+        ] {
+            let path = bundled_path(directory.join(format!("{id}.exe.gz")));
+            bundles.push_str(&format!("{id:?} => Some(include_bytes!({path:?})),\n"));
+        }
+        let index = fs::read_to_string("modules/shared/components.tsv").expect("read component list");
+        for line in index.lines() {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields[0] == "camera" && fields[4].parse::<u64>().unwrap() < 1_000_000
+                || fields[0] == "trace" && fields[1] == "stuttometer"
+            {
+                let relative = fields[3];
+                let path = bundled_path(directory.join(relative));
+                assets.push_str(&format!("({:?}, {relative:?}, {:?}, include_bytes!({path:?})),\n",fields[0],fields[5]));
+            }
+        }
+    }
+    let generated = format!(
+        "fn embedded(id: &str) -> Option<&'static [u8]> {{ match id {{ {bundles} _ => None }} }}\n\
+         const EMBEDDED_ASSETS: &[(&str, &str, &str, &[u8])] = &[{assets}];\n"
+    );
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("embedded_catalog.rs"), generated)
+        .expect("write built-in catalogue");
+}
+
+fn bundled_path(path: PathBuf) -> String {
+    let path = path.canonicalize().unwrap_or_else(|e| panic!("Missing {}: {e}",path.display()));
+    println!("cargo:rerun-if-changed={}",path.display());
+    path.to_str().expect("Unicode bundle path").into()
 }

@@ -3,7 +3,7 @@ export struct Shortcut {title:string,binding:string}
 export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool,excluded:bool}
 export struct RouteColumn {primary:[RouteRow],excluded:[RouteRow]}
-export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool,endpoint:string}
+export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,assigned:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool,endpoint:string}
 export global Theme {
  in-out property<bool> dark;
  in-out property<bool> mint;
@@ -209,6 +209,7 @@ export component NumberField inherits Rectangle{
  border-width:1px;border-color:input.has-focus ? Theme.accent : Theme.sub.with-alpha(0.22);
  opacity:root.enabled ? 1 : 0.53;
  changed value=>{if !input.has-focus {input.text=""+root.value / 10;}}
+ TouchArea{enabled:root.enabled;mouse-cursor:text;clicked=>{input.focus();}}
  Text{x:parent.width - 33px;width:31px;color:Theme.sub;vertical-alignment:center;text:root.suffix;font-size:12px;}
  input:=TextInput{x:7px;width:parent.width - 43px;vertical-alignment:center;single-line:true;enabled:root.enabled;
    accessible-label:root.suffix;
@@ -224,7 +225,8 @@ export component NumberField inherits Rectangle{
 export component Glyph inherits Image {
  in property<string> code;
  width:18px;height:self.width;colorize:Theme.accent;
-  source:root.code=="grid" ? @image-url("../assets/grid.svg") :
+  source:root.code=="back" ? @image-url("../assets/back.svg") :
+  root.code=="grid" ? @image-url("../assets/grid.svg") :
   root.code=="settings" ? @image-url("../assets/settings.svg") :
   root.code=="exit" ? @image-url("../assets/exit.svg") :
   root.code=="open" ? @image-url("../assets/open.svg") :

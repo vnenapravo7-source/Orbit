@@ -21,7 +21,7 @@ partial class Tool : Orbit
     sealed partial class Settings
     {
         public string Device,DeviceId;
-        public int Rate,Resolution=4,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
+        public int Rate,Resolution=4,Preset=1,Engine,Vision,Turns,Zoom,Mode,Blur=48,Photo;
         public bool BoostBlur;
         public int Diffusion=45,Separation=50,EdgeStability=50,DepthAmount=75;
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
@@ -34,7 +34,7 @@ partial class Tool : Orbit
 
     readonly MediaChoice devices=new MediaChoice("Выберите камеру",224),
         rate=new MediaChoice("Частота",90,"30 к/с","60 к/с"),
-        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p","Вход · как у драйвера"),
+        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p","Вход · Windows"),
         orientation=new MediaChoice("Поворот",86,"0°","90°","180°","270°"),
         zoom=new MediaChoice("Масштаб",90,"100 %","125 %","150 %","175 %","200 %"),
         engine=new MediaChoice("Обработка",94,"GPU","CPU","Авто"),
@@ -209,7 +209,7 @@ partial class Tool : Orbit
         hint.SetToolTip(privacy,"Скрывает картинку в sTools и звонках через sTools Camera. Камера продолжает работать для жестов.");
         privacy.Enabled=shot.Enabled=start.Enabled=compare.Enabled=false;
         ShowTelemetry("Предпросмотр в sTools","");
-        State("При закрытии окна устройство освобождается. Настройки сохраняются.");
+        State("");
         LoadConfig();
         Wire();
         LoadViews();
@@ -791,7 +791,6 @@ partial class Tool : Orbit
         double seconds=Math.Max(.001,clock.Elapsed.TotalSeconds);
         int input=session.CountFrames(),shown=frames;
         frames=0;clock.Restart();
-        ReadHardware();
         var camera=session.Input;
         double original,enhanced;
         double cost=session.MeasureMilliseconds(out original,out enhanced);
@@ -844,7 +843,7 @@ partial class Tool : Orbit
         ClearHardware();
         RefreshTelemetry();
         hint.SetToolTip(stats,"");
-        State("Камера выключена.");
+        State("");
         try { old.Dispose(); }
         catch(Exception ex) { recovery.Visible=true;State("Не удалось остановить устройство. "+ex.Message); }
     }

@@ -70,11 +70,16 @@ partial class Tool
             await Task.Delay(45);
             if(stopping || !autoLayout || running || window!=GetForegroundWindow()) return;
             var target=await Task.Run(delegate {
-                var candidate=ReadTarget(window,true,true);
-                return candidate!=null && candidate.text.EndsWith(" ",StringComparison.Ordinal) &&
+                var candidate=ReadTarget(window,true,false);
+                return candidate!=null && candidate.writable && (candidate.plain?candidate.selection==candidate.selectionEnd:candidate.selection==0) && candidate.text.EndsWith(" ",StringComparison.Ordinal) &&
                     SpellingCorrection(candidate.text) ? candidate : null;
             });
-            if(!stopping && !running && target!=null) CorrectLayout(target);
+            if(!stopping && !running && target!=null)
+            {
+                running=true;
+                try {await CorrectLayout(target);}
+                finally {running=false;}
+            }
         }
         catch(Exception e) { System.Diagnostics.Trace.TraceWarning("Автосмена раскладки: "+e.GetType().Name); }
         finally { layoutQueued=false; }
@@ -108,9 +113,9 @@ partial class Tool
         return layout!=IntPtr.Zero && PostMessage(target.handle,0x0050,IntPtr.Zero,layout);
     }
 
-    void CorrectLayout(Target candidate)
+    async Task CorrectLayout(Target candidate)
     {
-        if(!candidate.plain || !autoLayout || !candidate.text.EndsWith(" ",StringComparison.Ordinal)) return;
+        if(!candidate.writable || !autoLayout || !candidate.text.EndsWith(" ",StringComparison.Ordinal)) return;
         string original=candidate.text;
         string replacement=Swap(original);
         if(original==replacement) return;
@@ -123,9 +128,21 @@ partial class Tool
         if(source!=(hasRussian ? 0x19 : 0x09)) return;
         IntPtr next=InstalledLayout(hasRussian ? 0x09 : 0x19);
         if(next==IntPtr.Zero) return;
-        var current=ReadTarget(candidate.window,true,true);
+        var current=await Snapshot(candidate.window,true);
         if(!Match(candidate,current) || CurrentModifiers()!=0) return;
         lastCorrection=null;
+        if(!current.plain)
+        {
+            await Apply(current,replacement);
+            var latest=await Snapshot(current.window,true);
+            if(stopping || latest==null || latest.plain || latest.text!=replacement ||
+                latest.selection!=0 || !SameAccessibleElement(current,latest))return;
+            lastCorrection=new Correction{
+                Result=latest,Original=original,Layout=previous,Until=DateTime.UtcNow.AddSeconds(12)
+            };
+            LanguageRequest(latest,next);
+            return;
+        }
         if(!NativeReplace(current,replacement)) return;
         current.text=replacement;
         current.end=current.start+replacement.Length;
@@ -160,12 +177,22 @@ partial class Tool
             else for(int i=0;i<100 && !HotkeyReleased(Keys.U);i++) await Task.Delay(10);
             if(stopping || !autoLayout || (backspace?!undoWithBackspace:!HotkeyReleased(Keys.U)))return;
             var expected=backspace?AfterBackspace(correction.Result):correction.Result;
+            if(expected==null && backspace && !correction.Result.plain)
+            {
+                var latest=await Snapshot(correction.Result.window,true);
+                string shortened=correction.Result.text.Substring(0,correction.Result.text.Length-1);
+                if(latest==null || latest.plain || latest.selection!=0 || latest.text!=shortened ||
+                   !SameAccessibleElement(correction.Result,latest))return;
+                expected=latest;
+            }
             if(expected==null || backspace && !correction.Original.EndsWith(" ",StringComparison.Ordinal))return;
             string original=backspace?correction.Original.Substring(0,correction.Original.Length-1):correction.Original;
-            var current=await Task.Run(()=>ReadTarget(expected.window,true,true));
+            var current=await Snapshot(expected.window,true);
             if(!stopping && Match(expected,current) && GetForegroundWindow()==expected.window &&
-                CurrentModifiers()==0 && NativeReplace(current,original))
+                CurrentModifiers()==0 && current.writable)
             {
+                if(current.plain && !NativeReplace(current,original))return;
+                if(!current.plain)await Apply(current,original);
                 LanguageRequest(current,correction.Layout);
                 Note("Раскладка восстановлена",current.position);
             }

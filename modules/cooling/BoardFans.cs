@@ -21,11 +21,11 @@ static class BoardRuntime
     static Assembly Resolve(object sender,ResolveEventArgs args)
     {
         var owner=typeof(BoardRuntime).Assembly;
-        if(args.RequestingAssembly!=owner &&
-            (args.RequestingAssembly==null ||
-            !owner.GetManifestResourceNames().Contains(Prefix+args.RequestingAssembly.GetName().Name+".dll")))
-            return null;
-        string name=new AssemblyName(args.Name).Name;
+        var requested=new AssemblyName(args.Name);
+        string name=requested.Name;
+        // The CLR can omit RequestingAssembly (for example during reflection).
+        // Only assemblies embedded by the cooling build can be resolved here.
+        if(!owner.GetManifestResourceNames().Contains(Prefix+name+".dll"))return null;
         lock(loaded)
         {
             Assembly assembly;
