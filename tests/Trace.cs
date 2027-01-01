@@ -185,7 +185,7 @@ static class TraceTests
         try
         {
             Csv(folder);Statistics();Pacing(folder);Bundles(folder);LaunchProtocol();
-            if(args.Length==1)
+            if(args.Length==1 || args.Length==2 && args[1]=="--repair")
             {
                 string dir=Directory.CreateDirectory(Path.Combine(folder,"Stuttometer","0.16.2")).FullName;
                 File.Copy(args[0],Path.Combine(dir,"windows-x64.zip"));
@@ -198,6 +198,17 @@ static class TraceTests
                     File.WriteAllBytes(gui,new byte[]{1,2,3});
                     package.Prepare();
                     using(var file=File.OpenRead(gui))Check(Portable.Hash(file)==Stuttometer.GuiDigest,"restore from verified archive");
+                    if(args.Length==2)
+                    {
+                        string cached=Path.Combine(dir,"windows-x64.zip");
+                        var data=File.ReadAllBytes(cached);
+                        data[data.Length-1]^=1;
+                        File.WriteAllBytes(cached,data);
+                        Check(package.Cached,"damaged archive has the expected size");
+                        package.Prepare();
+                        using(var file=File.OpenRead(cached))
+                            Check(Portable.Hash(file)==Stuttometer.ArchiveDigest,"restore a damaged same-size archive");
+                    }
                 }
             }
             Console.WriteLine("Trace tests passed: "+checks);

@@ -329,6 +329,7 @@ partial class Tool : MonitorWorkspace
             Command("CSV",70,delegate { view.Export(WorkspaceOwner,"processes"); }),
             details,SelectedAction("Папка",86,ShowFolder),
             SelectedAction("История",98,History),files,
+            Command("Службы",102,ShowServices),
             Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
             Command("Ограничения",148,ManageRules),
             SelectedAction("Приоритет и ЦП",141,ProcessControls),closeWindow});

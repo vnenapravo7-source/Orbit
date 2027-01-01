@@ -10,9 +10,9 @@ using System.Threading.Tasks;
 sealed class Sensor
 {
     internal string Id, Name;
-    internal bool Fan;
+    internal bool Fan, Percent;
     internal double Value;
-    internal string Reading { get { return Value.ToString(Fan?"F0":"F1")+(Fan?" об/мин":" °C"); } }
+    internal string Reading { get { return Value.ToString(Fan?"F0":"F1")+(Fan?(Percent?" %":" об/мин"):" °C"); } }
     public override string ToString() { return Name+"   "+Reading; }
 }
 
@@ -178,12 +178,32 @@ static class NvidiaReadings
     [UnmanagedFunctionPointer(CallingConvention.Cdecl,CharSet=CharSet.Ansi)] delegate int Label(IntPtr device,StringBuilder result,uint capacity);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Temperature(IntPtr device,uint type,out uint value);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Fans(IntPtr device,out uint count);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Target(IntPtr device,ref Rpm state);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReadRpm(IntPtr device,ref Rpm state);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReadPercent(IntPtr device,uint index,out uint value);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ReadLegacyPercent(IntPtr device,out uint value);
 
     static T Api<T>(IntPtr dll,string symbol) where T:class
     {
         IntPtr entry=GetProcAddress(dll,symbol);
         return entry==IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer(entry,typeof(T)) as T;
+    }
+
+    internal static void AddFans(SensorSample sample,string id,string label,uint? count,
+        Func<uint,uint?> rpm,Func<uint,uint?> percent,Func<uint?> legacy)
+    {
+        if(count==0)return;
+        int previous=sample.Data.Count;
+        for(uint fan=0;fan<Math.Min(16u,count.GetValueOrDefault());fan++)
+        {
+            uint? rotations=rpm(fan);
+            uint? value=rotations ?? percent(fan);
+            if(value.HasValue)sample.Add(new Sensor {Id=id+"/fan"+fan,Name="Цель "+(fan+1)+" · "+label,
+                Fan=true,Percent=!rotations.HasValue,Value=value.Value});
+        }
+        if(sample.Data.Count!=previous)return;
+        uint? aggregate=legacy();
+        if(aggregate.HasValue)sample.Add(new Sensor {Id=id+"/fan-target",Name="Цель · "+label,
+            Fan=true,Percent=true,Value=aggregate.Value});
     }
 
     internal static SensorSample Read()
@@ -205,7 +225,9 @@ static class NvidiaReadings
             var name=Api<Label>(dll,"nvmlDeviceGetName");
             var temperature=Api<Temperature>(dll,"nvmlDeviceGetTemperature");
             var fans=Api<Fans>(dll,"nvmlDeviceGetNumFans");
-            var rpm=Api<Target>(dll,"nvmlDeviceGetFanSpeedRPM");
+            var rpm=Api<ReadRpm>(dll,"nvmlDeviceGetFanSpeedRPM");
+            var percent=Api<ReadPercent>(dll,"nvmlDeviceGetFanSpeed_v2");
+            var legacy=Api<ReadLegacyPercent>(dll,"nvmlDeviceGetFanSpeed");
             if (init==null || close==null || count==null || byIndex==null || uuid==null || init()!=0) return sample;
             try
             {
@@ -224,13 +246,18 @@ static class NvidiaReadings
                     uint value;
                     if (temperature!=null && temperature(gpu,0,out value)==0 && value>0)
                         sample.Add(new Sensor { Id=id, Name=label, Value=value });
-                    if (fans==null || rpm==null || fans(gpu,out value)!=0) continue;
-                    for (uint fan=0;fan<Math.Min(16u,value);++fan)
-                    {
+                    uint total;
+                    uint? fanCount=fans!=null && fans(gpu,out total)==0?(uint?)total:null;
+                    AddFans(sample,id,label,fanCount,fan=>{
                         var info=new Rpm { Version=0x0100000c,Index=fan };
-                        if (rpm(gpu,ref info)==0)
-                            sample.Add(new Sensor { Id=id+"/fan"+fan, Name="Цель "+(fan+1)+" · "+label, Fan=true, Value=info.Speed });
-                    }
+                        return rpm!=null && rpm(gpu,ref info)==0?(uint?)info.Speed:null;
+                    },fan=>{
+                        uint speed;
+                        return percent!=null && percent(gpu,fan,out speed)==0?(uint?)speed:null;
+                    },()=>{
+                        uint speed;
+                        return legacy!=null && legacy(gpu,out speed)==0?(uint?)speed:null;
+                    });
                 }
             }
             finally { close(); }

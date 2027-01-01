@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
@@ -78,12 +79,26 @@ static class ProcessWorkspaceTests
         {
             Tool.ExerciseProcessWorkspace(Array.IndexOf(args,"--show")>=0);
             TasksWorkspace.ExerciseProcessPriority();
+            TasksWorkspace.ExerciseServices();
         }
     }
 }
 
 sealed partial class TasksWorkspace
 {
+    internal static void ExerciseServices()
+    {
+        var services=ReadServices();
+        ProcessWorkspaceTests.Check(services.Length>0 &&
+            services.Select(row=>row.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==services.Length,
+            "read unique service identifiers from the service manager");
+        ProcessWorkspaceTests.Check(services.Any(row=>row.State.HasValue),"read live service status");
+        using(var form=new ServicesWindow())
+            ProcessWorkspaceTests.Check(form.Controls.OfType<Table<ServiceRow>>().Single().AccessibleName=="Службы Windows",
+                "services workspace exposes its inventory table");
+        Console.WriteLine("Windows services inventory and dialog verified.");
+    }
+
     internal static void ExerciseProcessPriority()
     {
         string name=@"Local\sTools-ProcessControls-"+Guid.NewGuid().ToString("N");

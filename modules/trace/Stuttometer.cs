@@ -46,7 +46,7 @@ sealed class Stuttometer : IDisposable
     {
         Portable.DirectoryFor(Path.GetDirectoryName(folder));
         Portable.DirectoryFor(folder);
-        if(!Cached) package.Fetch(Release,Bytes,ArchiveDigest,archive);
+        package.Fetch(Release,Bytes,ArchiveDigest,archive);
         if(package.Cancelled)return;
         if(!Cached)throw new IOException("Проверьте размер и расположение архива Stuttometer.");
         package.Extract(archive,ArchiveDigest,Path.GetDirectoryName(Source),4*1024*1024);

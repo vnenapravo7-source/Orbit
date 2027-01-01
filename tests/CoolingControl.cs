@@ -89,6 +89,14 @@ static class CoolingControlTests
 
     internal static void Run()
     {
+        var readings=new SensorSample();
+        NvidiaReadings.AddFans(readings,"gpu-a","GPU A",3,i=>i==0?(uint?)800:null,
+            i=>i==1?(uint?)36:null,()=>45);
+        NvidiaReadings.AddFans(readings,"gpu-b","GPU B",null,i=>null,i=>null,()=>52);
+        NvidiaReadings.AddFans(readings,"gpu-c","GPU C",0,i=>null,i=>null,()=>0);
+        Check(readings.Data.Select(s=>s.Id).SequenceEqual(new[]{"gpu-a/fan0","gpu-a/fan1","gpu-b/fan-target"}) &&
+            readings.Data.Select(s=>s.Reading).SequenceEqual(new[]{"800 об/мин","36 %","52 %"}),
+            "use per-fan percentages when RPM is unavailable, with one target for legacy drivers");
         var curve=FanCurve.Preset(0);
         var hardware=new Hardware();
         using (var lease=new FanLease(hardware,1))

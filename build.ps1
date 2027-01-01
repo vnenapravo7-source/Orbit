@@ -6,7 +6,7 @@ try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $refs = foreach ($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing',
             'System.Xml','Microsoft.CSharp','System.Management','System.Web.Extensions','System.Security','System.Xaml','Accessibility',
-            'System.IO.Compression','System.Speech','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
+            'System.IO.Compression','System.Speech','System.ServiceProcess','PresentationCore','WindowsBase','UIAutomationClient','UIAutomationTypes')) {
         $path = Join-Path $framework "$name.dll"
         if (!(Test-Path $path)) { $path = Join-Path $framework "WPF\$name.dll" }
         if (!(Test-Path $path)) { throw "Install .NET Framework 4.8 Developer Pack. Missing $name.dll" }
@@ -103,7 +103,7 @@ try {
             $sources += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })
             $sources += $translationInputs
         }
-        if ($id -in @('history','tasks')) { $sources += @('modules/tasks/MonitorWorkspace.cs','modules/tasks/ProcessControls.cs') }
+        if ($id -in @('history','tasks')) { $sources += @('modules/tasks/MonitorWorkspace.cs','modules/tasks/ProcessControls.cs','modules/tasks/Services.cs') }
         if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history','timer')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
@@ -147,6 +147,12 @@ try {
             & './target/CoolingControlTests.exe'
             if ($LASTEXITCODE) { throw 'CoolingControl tests failed' }
         }
+        if ($Test -and $id -eq 'history') {
+            $testSources = $sources + @('/main:ProcessWorkspaceTests','tests/ProcessWorkspace.cs')
+            Build-ManagedModule exe 'target/ProcessWorkspace.exe' $testSources
+            & './target/ProcessWorkspace.exe' --ui
+            if ($LASTEXITCODE) { throw 'ProcessWorkspace tests failed' }
+        }
         if ($Test -and $id -in @('home','voice','wall')) {
             $entry = if ($id -eq "voice") { 'VoiceTest' } else { 'Tool' }
             $testSources = $sources + @("/main:$entry", "/define:$($id.ToUpperInvariant())_TEST")
@@ -175,8 +181,12 @@ try {
         "$hash  $id.exe"
     }
     Set-Content -Path packages.sha256 -Value $manifest -Encoding Ascii
-    cargo build --locked --target $target --target-dir target --release --bin hub
-    if ($LASTEXITCODE) { throw 'sTools build failed' }
+    $previousCatalogManifest = $env:STOOLS_CATALOG_MANIFEST_DIR
+    try {
+        $env:STOOLS_CATALOG_MANIFEST_DIR = $PSScriptRoot
+        cargo build --locked --target $target --target-dir target --release --bin hub
+        if ($LASTEXITCODE) { throw 'sTools build failed' }
+    } finally { $env:STOOLS_CATALOG_MANIFEST_DIR = $previousCatalogManifest }
     Copy-Item "$bin\hub.exe" dist\sTools.exe
     Copy-Item packages.sha256 dist\packages.sha256
     $archives = foreach ($id in ($ids | Sort-Object)) {
@@ -187,8 +197,11 @@ try {
     $hubHash = (Get-FileHash 'dist\sTools.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath 'dist\SHA256SUMS' -Encoding Ascii -Value (@("$hubHash  sTools.exe") + $archives)
     if ($Test) {
-        cargo test --locked --target $target --target-dir target --release
-        if ($LASTEXITCODE) { throw 'Native checks failed' }
+        try {
+            $env:STOOLS_CATALOG_MANIFEST_DIR = $PSScriptRoot
+            cargo test --locked --target $target --target-dir target --release
+            if ($LASTEXITCODE) { throw 'Native checks failed' }
+        } finally { $env:STOOLS_CATALOG_MANIFEST_DIR = $previousCatalogManifest }
         cargo test --manifest-path $cameraManifest --locked --target $target --target-dir target --release --lib
         if ($LASTEXITCODE) { throw 'Virtual camera tests failed' }
         Build-ManagedModule exe 'target/WindowChromeTests.exe' @('/main:WindowChromeTests','tests/WindowChrome.cs','modules/Common.cs')
