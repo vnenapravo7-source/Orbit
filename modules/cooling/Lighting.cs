@@ -12,6 +12,7 @@ using System.Windows.Forms;
 
 sealed class LightingBridge : IDisposable
 {
+    static readonly Encoding Utf8=new UTF8Encoding(false,true);
     internal sealed class Reply
     {
         public Device[] devices { get; set; }
@@ -47,12 +48,14 @@ sealed class LightingBridge : IDisposable
             ResetWorker();
             worker=Process.Start(new ProcessStartInfo(host,"--lighting") {
                 WorkingDirectory=Path.GetDirectoryName(host),UseShellExecute=false,CreateNoWindow=true,
-                RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
+                RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Utf8
             });
         }
         var format=new JavaScriptSerializer {MaxJsonLength=131072};
-        await worker.StandardInput.WriteLineAsync(format.Serialize(request));
-        await worker.StandardInput.FlushAsync();
+        var requestBytes=Utf8.GetBytes(format.Serialize(request)+"\n");
+        var output=worker.StandardInput.BaseStream;
+        await output.WriteAsync(requestBytes,0,requestBytes.Length);
+        await output.FlushAsync();
         var input=worker.StandardOutput.ReadLineAsync();
         if(await Task.WhenAny(input,Task.Delay(6000))!=input)
         {
@@ -104,12 +107,12 @@ sealed class LightingDialog : Orbit
     readonly OpenRgbLighting openRgb=new OpenRgbLighting();
     readonly string file;
     readonly JavaScriptSerializer format=new JavaScriptSerializer {MaxJsonLength=65536};
-    readonly MediaChoice device=new MediaChoice("Устройство",190);
-    readonly MediaChoice source=new MediaChoice("Источник устройств",279,"Windows и прямой USB","OpenRGB · локальный сервер");
+    readonly MediaChoice device=new MediaChoice("Устройство",190){SmoothChrome=true};
+    readonly MediaChoice source=new MediaChoice("Источник устройств",279,"Windows и прямой USB","OpenRGB · локальный сервер"){SmoothChrome=true};
     readonly MediaSlider leds=new MediaSlider("Светодиоды на канале",1,UsbLighting.MaximumLeds,16,278,"");
-    readonly MediaChoice saved=new MediaChoice("Профиль",170);
+    readonly MediaChoice saved=new MediaChoice("Профиль",170){SmoothChrome=true};
     readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,278,"%");
-    readonly MediaCheck power=new MediaCheck("Включена",150,true);
+    readonly MediaCheck power=new MediaCheck("Включена",150,true){SmoothChrome=true};
     readonly TextBox name=new TextBox {AccessibleName="Имя профиля",Width=134,MaxLength=40};
     readonly Label state=MediaStyle.Label("",606,38);
     readonly MediaButton apply, refresh;
@@ -131,8 +134,8 @@ sealed class LightingDialog : Orbit
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var deviceGroup=new FlowLayoutPanel {Dock=DockStyle.Fill,BackColor=MediaStyle.Field,Padding=new Padding(9,4,0,0),Margin=new Padding(0,0,8,0)};
         var heading=MediaStyle.Label("Устройство",270,26);
-        refresh=new MediaButton("Найти",80,Scan);
-        apply=new MediaButton("Применить",121,Apply,true){Enabled=false};
+        refresh=new MediaButton("Найти",80,Scan){SmoothChrome=true};
+        apply=new MediaButton("Применить",121,Apply,true){Enabled=false,SmoothChrome=true};
         deviceGroup.Controls.AddRange(new Control[]{heading,source,device,refresh,leds,brightness,power,apply});
         foreach(var row in new Control[]{heading,source,refresh,leds,brightness,apply})deviceGroup.SetFlowBreak(row,true);
         top.Controls.Add(deviceGroup,0,0);
@@ -142,9 +145,9 @@ sealed class LightingDialog : Orbit
         colorGroup.Controls.Add(palette);
         top.Controls.Add(colorGroup,1,0);
         var profilesHeading=MediaStyle.Label("Профили",606,26);
-        var deletePreset=new MediaButton("Удалить",96,RemovePreset);
+        var deletePreset=new MediaButton("Удалить",96,RemovePreset){SmoothChrome=true};
         page.Body.Controls.AddRange(new Control[]{top,profilesHeading,saved,new MediaInput(name),
-            new MediaButton("Сохранить",117,SavePreset),deletePreset,state});
+            new MediaButton("Сохранить",117,SavePreset){SmoothChrome=true},deletePreset,state});
         foreach(var row in new Control[]{top,profilesHeading,deletePreset,state})page.Body.SetFlowBreak(row,true);
         Controls.Add(page);
         leds.Visible=false;

@@ -136,16 +136,17 @@ sealed class LightingPalette : Panel
         {
             var g=e.Graphics;
             g.Clear(BackColor);
-            g.SmoothingMode=SmoothingMode.AntiAlias;
             bool selected=Highlighted || Focused && ShowFocusCues;
-            MediaStyle.Pill(g,new Rectangle(1,1,Width-3,Height-3),6,color,MediaStyle.Edge);
-            if(selected)
-            {
-                var outline=new Rectangle(3,3,Width-7,Height-7);
-                using(var path=MediaStyle.Round(outline,4))
-                using(var pen=new Pen(color.GetBrightness()>.53?Color.Black:Color.White,1.5f))
-                    g.DrawPath(pen,path);
-            }
+            MediaStyle.SmoothShape(g,ClientSize,BackColor,layer=>{
+                MediaStyle.Pill(layer,new Rectangle(1,1,Width-3,Height-3),6,color,MediaStyle.Edge);
+                if(selected)
+                {
+                    var outline=new Rectangle(3,3,Width-7,Height-7);
+                    using(var path=MediaStyle.Round(outline,4))
+                    using(var pen=new Pen(color.GetBrightness()>.53?Color.Black:Color.White,1.5f))
+                        layer.DrawPath(pen,path);
+                }
+            });
         }
     }
 
@@ -166,37 +167,34 @@ sealed class LightingPalette : Panel
         {
             var g=e.Graphics;
             Rectangle area=Well;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
             using(var shape=MediaStyle.Round(area,hueOnly?5:8))
             {
-                var state=g.Save();
-                g.SetClip(shape);
                 if(hueOnly)
                 {
                     using(var brush=new LinearGradientBrush(area,Color.Red,Color.Red,LinearGradientMode.Horizontal))
                     {
                         brush.InterpolationColors=new ColorBlend{Colors=new[]{Color.Red,Color.Yellow,Color.Lime,
                             Color.Cyan,Color.Blue,Color.Magenta,Color.Red},Positions=new[]{0f,1f/6,2f/6,3f/6,4f/6,5f/6,1f}};
-                        g.FillRectangle(brush,area);
+                        g.FillPath(brush,shape);
                     }
                 }
                 else
                 {
                     using(var brush=new LinearGradientBrush(area,Color.White,FromHsv(palette.hue,1,1),LinearGradientMode.Horizontal))
-                        g.FillRectangle(brush,area);
+                        g.FillPath(brush,shape);
                     using(var shade=new LinearGradientBrush(area,Color.FromArgb(0,0,0,0),Color.Black,LinearGradientMode.Vertical))
-                        g.FillRectangle(shade,area);
+                        g.FillPath(shade,shape);
                 }
-                g.Restore(state);
                 using(var pen=new Pen(Focused && ShowFocusCues?MediaStyle.Accent:MediaStyle.Edge))g.DrawPath(pen,shape);
             }
             float x=area.Left+(float)((hueOnly?palette.hue/360:palette.saturation)*(area.Width-1));
             float y=hueOnly?area.Top+area.Height/2f:area.Top+(float)((1-palette.value)*(area.Height-1));
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var outer=new Pen(Color.Black,3))
-            using(var inner=new Pen(Color.White,1.3f))
+            using(var outer=new SolidBrush(Color.White))
+            using(var inner=new Pen(Color.FromArgb(30,26,38),1.4f))
             {
-                g.DrawEllipse(outer,x-4,y-4,8,8);
-                g.DrawEllipse(inner,x-4,y-4,8,8);
+                g.FillEllipse(outer,x-4.5f,y-4.5f,9,9);
+                g.DrawEllipse(inner,x-4.5f,y-4.5f,9,9);
             }
         }
         protected override bool IsInputKey(Keys key)

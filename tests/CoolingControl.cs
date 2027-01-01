@@ -201,6 +201,23 @@ static class CoolingControlTests
         Check(LightingPalette.FromHsv(120,1,1).ToArgb()==System.Drawing.Color.Lime.ToArgb() &&
             LightingPalette.FromHsv(230,0,1).ToArgb()==System.Drawing.Color.White.ToArgb() &&
             LightingPalette.FromHsv(230,1,0).ToArgb()==System.Drawing.Color.Black.ToArgb(),"hue, saturation and value endpoints");
+        using(var image=new System.Drawing.Bitmap(40,26))
+        using(var target=System.Drawing.Graphics.FromImage(image))
+        {
+            var white=System.Drawing.Color.White;
+            var black=System.Drawing.Color.Black;
+            var bounds=new System.Drawing.Rectangle(1,1,37,23);
+            MediaStyle.SmoothShape(target,image.Size,white,layer=>MediaStyle.Pill(layer,bounds,11,black,black));
+            bool blended=false;
+            for(int y=1;y<11;y++)
+                for(int x=1;x<13;x++)
+                {
+                    int channel=image.GetPixel(x,y).R;
+                    blended|=channel>0 && channel<255;
+                }
+            Check(blended && image.GetPixel(0,0).ToArgb()==white.ToArgb() &&
+                image.GetPixel(20,13).ToArgb()==black.ToArgb(),"rounded controls blend edge coverage with the background");
+        }
     }
 
     internal static void Run()

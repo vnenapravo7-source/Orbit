@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Drawing.Imaging;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
 
@@ -46,6 +47,53 @@ static class MediaStyle
         {
             g.FillPath(brush, shape);
             if (edge != fill) g.DrawPath(pen, shape);
+        }
+    }
+
+    internal static void SmoothShape(Graphics target,Size size,Color background,Action<Graphics> draw)
+    {
+        if(size.Width<1 || size.Height<1)return;
+        const int scale=3;
+        using(var surface=new Bitmap(size.Width*scale,size.Height*scale,PixelFormat.Format32bppPArgb))
+        using(var result=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb))
+        {
+            using(var g=Graphics.FromImage(surface))
+            {
+                g.Clear(background);
+                g.ScaleTransform(scale,scale);
+                draw(g);
+            }
+            // Average coverage before sending the finished pixels to GDI+.
+            // This keeps edges smooth when the host only blits whole pixels.
+            var input=surface.LockBits(new Rectangle(Point.Empty,surface.Size),ImageLockMode.ReadOnly,surface.PixelFormat);
+            try
+            {
+                var output=result.LockBits(new Rectangle(Point.Empty,size),ImageLockMode.WriteOnly,result.PixelFormat);
+                try
+                {
+                    var source=new byte[input.Stride*surface.Height];
+                    var pixels=new byte[output.Stride*size.Height];
+                    Marshal.Copy(input.Scan0,source,0,source.Length);
+                    for(int y=0;y<size.Height;y++)
+                        for(int x=0;x<size.Width;x++)
+                        {
+                            int start=y*scale*input.Stride+x*scale*4;
+                            int end=y*output.Stride+x*4;
+                            for(int component=0;component<4;component++)
+                            {
+                                int sum=0;
+                                for(int row=0;row<scale;row++)
+                                    for(int column=0;column<scale;column++)
+                                        sum+=source[start+row*input.Stride+column*4+component];
+                                pixels[end+component]=(byte)((sum+scale*scale/2)/(scale*scale));
+                            }
+                        }
+                    Marshal.Copy(pixels,0,output.Scan0,pixels.Length);
+                }
+                finally{result.UnlockBits(output);}
+            }
+            finally{surface.UnlockBits(input);}
+            target.DrawImageUnscaled(result,Point.Empty);
         }
     }
     internal static void ShapeWindow(Form form, int radius)
@@ -88,6 +136,7 @@ class MediaButton : Button
 {
     bool hover, pressed, highlighted;
     public bool Primary { get; set; }
+    internal bool SmoothChrome { get; set; }
     public bool Highlighted { get { return highlighted; } set { highlighted=value; Invalidate(); } }
     internal MediaButton(string title, int width, Action action=null, bool primary=false)
     {
@@ -113,9 +162,11 @@ class MediaButton : Button
         bool active=Enabled && (hover || highlighted || pressed || Focused && ShowFocusCues);
         if(MintTheme.Enabled && active && !Primary)
             fill=highlighted || pressed ? MintTheme.Tint : MintTheme.Hover;
-        int radius=MintTheme.Enabled && this is MediaChoice ? Math.Min(Height/2,13) : Height/2;
-        MediaStyle.Pill(g,new Rectangle(1,1,Width-3,Height-3),radius,fill,
-                        active ? MediaStyle.Accent : Primary && Enabled ? fill : MediaStyle.Edge);
+        int radius=SmoothChrome || MintTheme.Enabled && this is MediaChoice ? Math.Min(Height/2,13) : Height/2;
+        var shape=new Rectangle(1,1,Width-3,Height-3);
+        Color edge=active ? MediaStyle.Accent : Primary && Enabled ? fill : MediaStyle.Edge;
+        if(SmoothChrome)MediaStyle.SmoothShape(g,ClientSize,BackColor,layer=>MediaStyle.Pill(layer,shape,radius,fill,edge));
+        else MediaStyle.Pill(g,shape,radius,fill,edge);
         DrawContent(g, !Enabled ? MediaStyle.Sub : Primary ? MediaStyle.OnPrimary :
             active ? MediaStyle.Accent : MediaStyle.Text);
     }
@@ -261,6 +312,7 @@ sealed class MediaChoice : MediaButton
 
 sealed class MediaCheck : CheckBox
 {
+    internal bool SmoothChrome { get; set; }
     public MediaCheck(string label,int width,bool initial=false)
     {
         Text=label;
@@ -281,10 +333,14 @@ sealed class MediaCheck : CheckBox
         g.SmoothingMode=SmoothingMode.AntiAlias;
         int h=Math.Max(14,Height/2),w=h*2,y=(Height-h)/2;
         Color fill=Checked && Enabled ? MediaStyle.Primary : MediaStyle.Field;
-        MediaStyle.Pill(g,new Rectangle(2,y,w,h),h/2,fill,
-                        Focused && ShowFocusCues ? MediaStyle.Accent : Checked ? fill : MediaStyle.Edge);
-        using (var b=new SolidBrush(Checked && (Enabled || !MintTheme.Enabled) ? MediaStyle.OnPrimary : MediaStyle.Sub))
-            g.FillEllipse(b,Checked?w-h+5:5,y+3,h-6,h-6);
+        Action<Graphics> chrome=layer=>{
+            MediaStyle.Pill(layer,new Rectangle(2,y,w,h),h/2,fill,
+                            Focused && ShowFocusCues ? MediaStyle.Accent : Checked ? fill : MediaStyle.Edge);
+            using (var b=new SolidBrush(Checked && (Enabled || !MintTheme.Enabled) ? MediaStyle.OnPrimary : MediaStyle.Sub))
+                layer.FillEllipse(b,Checked?w-h+5:5,y+3,h-6,h-6);
+        };
+        if(SmoothChrome)MediaStyle.SmoothShape(g,new Size(w+5,Height),BackColor,chrome);
+        else chrome(g);
         MediaStyle.Draw(g,Text,Font,new Rectangle(w+10,0,Width-w-12,Height),Enabled?MediaStyle.Text:MediaStyle.Sub);
     }
     protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
