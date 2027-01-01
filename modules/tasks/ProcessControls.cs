@@ -163,6 +163,29 @@ partial class Tool
             throw new InvalidOperationException("Запущенный экземпляр изменился или защищён Windows.");
     }
 
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool TerminateProcess(IntPtr process,uint exitCode);
+
+    void TerminateSelected()
+    {
+        var row=Selected();
+        if(!Actionable(row,true,ownPid) || LaunchRules.Reserved(row.name))
+            throw new InvalidOperationException("Выберите обычное приложение с окном в текущем сеансе.");
+        const uint access=0x1000|1; // QUERY_LIMITED_INFORMATION | TERMINATE
+        IntPtr process=OpenProcess(access,false,row.id);
+        if(process==IntPtr.Zero)throw new Win32Exception();
+        try
+        {
+            VerifyControlTarget(process,row);
+            if(!Ask("Завершить процесс","Завершить "+row.name+" (PID "+row.id+")? Несохранённые данные могут быть потеряны.","Завершить"))return;
+            VerifyControlTarget(process,row);
+            if(!TerminateProcess(process,1))throw new Win32Exception();
+            status.Text="Отправлен запрос завершения · "+row.name+" · PID "+row.id;
+            RefreshRows();
+        }
+        finally{CloseHandle(process);}
+    }
+
     sealed class ProcessControlDialog : Orbit
     {
         static readonly uint[] priorities={0x40,0x4000,0x20,0x8000,0x80};

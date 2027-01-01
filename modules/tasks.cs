@@ -330,9 +330,11 @@ partial class Tool : MonitorWorkspace
             details,SelectedAction("Папка",86,ShowFolder),
             SelectedAction("История",98,History),files,
             Command("Службы",102,ShowServices),
-            Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
+            Command("Автозагрузка",147,ShowStartupPrograms),
+            Command("Ограничить сеть",146,ShowOutbound),
             Command("Ограничения",148,ManageRules),
-            SelectedAction("Приоритет и ЦП",141,ProcessControls),closeWindow});
+            SelectedAction("Приоритет и ЦП",141,ProcessControls),closeWindow,
+            SelectedAction("Завершить",111,TerminateSelected)});
         AllowDrop=true;
         DragEnter+=(s,e)=>{e.Effect=DropFile(e.Data)==null?DragDropEffects.None:DragDropEffects.Copy;};
         DragDrop+=(s,e)=>{string file=DropFile(e.Data);if(file!=null)FindOwners(file);};
@@ -650,7 +652,7 @@ partial class Tool : MonitorWorkspace
     protected override void StopModule()
     {
         try { if(restrictions!=null)restrictions.Dispose(); }
-        finally { base.StopModule(); }
+        finally { try {ClearOutbound();} finally {base.StopModule();} }
     }
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool IsProcessCritical(IntPtr handle, out bool critical);

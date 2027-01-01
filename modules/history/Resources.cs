@@ -36,12 +36,14 @@ sealed class ResourcePoint
         }
     }
     static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
+    internal const int MetricCount=6, Temperature=5;
     internal DateTime Time;
     internal double[] Values;
     string raw;
     internal static string Text(double v,int metric)
     {
         if(v<0)return "—";
+        if(metric==Temperature)return v.ToString("F1")+" °C";
         return metric<3?v.ToString("F1")+"%":(v>0 && v<.01?"<0,01":v.ToString("F2"))+" МБ/с";
     }
     internal static string Label(int metric)
@@ -52,6 +54,7 @@ sealed class ResourcePoint
             case 1:return "ОЗУ";
             case 2:return "Пик GPU";
             case 3:return "Диск";
+            case Temperature:return "Термозоны";
             default:return "Сеть";
         }
     }
@@ -68,7 +71,7 @@ sealed class ResourcePoint
     internal static string Encode(DateTime time,double[] metrics,IEnumerable<Member> processes)
     {
         var row=new StringBuilder(time.ToUniversalTime().ToString("yyyyMMddHHmmss",Inv));
-        foreach(double metric in metrics)row.Append('\t').Append(Number(metric));
+        foreach(double metric in metrics.Take(Temperature))row.Append('\t').Append(Number(metric));
         foreach(var p in processes.Take(11))
         {
             string name=ProcessTransitions.Clean(p.Name);
@@ -77,6 +80,8 @@ sealed class ResourcePoint
                 .Append(Number(p.Cpu)).Append(',').Append(p.Memory).Append(',')
                 .Append(Number(p.Gpu)).Append(',').Append(Number(p.Io)).Append(',').Append(name);
         }
+        if(metrics.Length==MetricCount && metrics[Temperature]>=0)
+            row.Append("\tT=").Append(Number(metrics[Temperature]));
         return row.ToString();
     }
     internal static ResourcePoint Parse(string row)
@@ -86,10 +91,20 @@ sealed class ResourcePoint
         DateTime time;
         if(fields.Length<6 || !DateTime.TryParseExact(fields[0],"yyyyMMddHHmmss",Inv,
             DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out time))return null;
-        var values=new double[5];
-        for(int i=0;i<5;++i)
+        var values=new double[MetricCount];
+        for(int i=0;i<Temperature;++i)
             if(!ReadNumber(fields[i+1],i<3,out values[i]))return null;
-        return new ResourcePoint { Time=time,Values=values,raw=fields.Length==7?fields[6]:"" };
+        string processes=fields.Length==7?fields[6]:"";
+        values[Temperature]=-1;
+        int token=processes.LastIndexOf('\t')+1;
+        if(processes.IndexOf("T=",token,StringComparison.Ordinal)==token)
+        {
+            string value=processes.Substring(token+2);
+            double degrees;
+            if(ReadNumber(value,false,out degrees) && degrees<=125)values[Temperature]=degrees;
+            processes=token==0?"":processes.Substring(0,token-1);
+        }
+        return new ResourcePoint { Time=time,Values=values,raw=processes };
     }
     internal Member[] Processes()
     {
@@ -115,13 +130,13 @@ sealed class ResourceSeries
 {
     internal const int Buckets=150;
     internal readonly DateTime From,Until;
-    readonly ResourcePoint[,] points=new ResourcePoint[5,Buckets];
+    readonly ResourcePoint[,] points=new ResourcePoint[ResourcePoint.MetricCount,Buckets];
     internal ResourceSeries(DateTime from,DateTime until) { From=from;Until=until; }
     internal void Add(ResourcePoint sample)
     {
         if(sample==null || Until<=From || sample.Time<From || sample.Time>Until)return;
         int column=Math.Min(Buckets-1,(int)((sample.Time-From).TotalSeconds*Buckets/(Until-From).TotalSeconds));
-        for(int i=0;i<5;++i)
+        for(int i=0;i<Math.Min(sample.Values.Length,ResourcePoint.MetricCount);++i)
         {
             if(sample.Values[i]<0)continue;
             var old=points[i,column];
@@ -222,7 +237,7 @@ partial class Tool
             x=>x.Describe(),(a,b)=>a.Id==b.Id && a.Start==b.Start);
         readonly Chart curve=new Chart { Dock=DockStyle.Top, Height=178, Cursor=Cursors.Cross, AccessibleName="История нагрузки" };
         readonly MediaChoice period=new MediaChoice("Интервал",131,"15 минут","1 час","24 часа","7 дней");
-        readonly MediaChoice metric=new MediaChoice("Показатель",147,"ЦП","ОЗУ","Пик GPU","Диск","Сеть");
+        readonly MediaChoice metric=new MediaChoice("Показатель",147,"ЦП","ОЗУ","Пик GPU","Диск","Сеть","Термозоны");
         readonly int[] span={15,60,1440,10080};
         readonly Func<FileInfo[]> files;
         readonly Label readout=Caption(32), totals=Caption(32), hint=Caption(36);
@@ -259,7 +274,7 @@ partial class Tool
             rows.Tint=(p,c)=>c==order?MediaStyle.Accent:Ink;
             period.SelectedIndexChanged+=delegate { ResetRange(); };
             metric.SelectedIndexChanged+=delegate {
-                order=new[]{2,3,4,5,2}[metric.SelectedIndex];
+                order=new[]{2,3,4,5,2,2}[metric.SelectedIndex];
                 ascending=false;
                 hint.Text=metric.SelectedIndex>=3 ?
                     "Диск и сеть показаны для всего ПК. В таблице — общий ввод-вывод процессов." :

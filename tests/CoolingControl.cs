@@ -158,12 +158,30 @@ static class CoolingControlTests
         }
     }
 
+    static void VerifyUsbLightingReports()
+    {
+        var reports=UsbLighting.Reports(1,51,200,40,254,50,true);
+        Check(reports.Length==8 && reports.All(r=>r.Length==65 && r[0]==0),"fixed-length Corsair USB reports");
+        Check(reports[0][1]==0x38 && reports[0][2]==1 && reports[0][3]==2 &&
+            reports[7][1]==0x33 && reports[7][2]==0xff,"enter software mode and commit");
+        Check(reports[1][1]==0x32 && reports[1][2]==1 && reports[1][3]==0 && reports[1][4]==50 &&
+            reports[1][6]==100 && reports[2][6]==20 && reports[3][6]==127 &&
+            reports[4][3]==50 && reports[4][4]==1 && reports[4][6]==100 && reports[4][7]==0,
+            "partition LEDs into component reports, scale brightness and zero padding");
+        var off=UsbLighting.Reports(0,1,255,255,255,100,false);
+        Check(off.Skip(1).Take(3).All(r=>r[6]==0),"off sends black rather than changing the firmware profile");
+        var reduced=UsbLighting.Reports(0,1,255,255,255,100,true,3);
+        Check(reduced[1][4]==3 && reduced[1][6]==255 && reduced[1][7]==0 && reduced[1][8]==0,
+            "clear the former tail when reducing the LED count");
+    }
+
     internal static void Run()
     {
         Check(BoardRuntime.ValidId("board:/lpc/controller/control/2") &&
             !BoardRuntime.ValidId("board:/x \"--other") && !BoardRuntime.ValidId("board:gpu"),
             "only exact board channel identifiers are accepted");
         VerifyBoardStartup();
+        VerifyUsbLightingReports();
         var fixture=new FanConfiguration("{\"__VERSION__\":275,\"FanControl\":{\"Controls\":["+
             "{\"Identifier\":\"control/0\",\"NickName\":\"Pump\",\"PairedFanSensor\":{\"Identifier\":\"fan/0\"},"+
             "\"SelectedFanCurve\":{\"Name\":\"Flat\"},\"Enable\":true}],"+

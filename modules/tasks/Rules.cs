@@ -134,7 +134,7 @@ sealed class LaunchRules : IDisposable
             throw new InvalidOperationException("Разрешены только обычные файлы без ссылок.");
         return info.Key;
     }
-    static FileStream OpenChecked(string path)
+    static FileStream OpenChecked(string path,bool writeAcl=true)
     {
         if(!ValidPath(path))throw new InvalidOperationException("Выберите личный EXE в папке загрузок, документов, на рабочем столе или в LocalAppData\\Programs.");
         var drive=new DriveInfo(Path.GetPathRoot(path));
@@ -145,7 +145,8 @@ sealed class LaunchRules : IDisposable
                 throw new InvalidOperationException("Нельзя менять доступ через ссылки на папки.");
         // READ_CONTROL, WRITE_DAC, GENERIC_READ. No write data, deletion,
         // elevation or traversal through a reparse point. Hold against rename.
-        var handle=CreateFile(path,0x80060000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        uint rights=writeAcl?0x80060000u:0x80020000u;
+        var handle=CreateFile(path,rights,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
         if(handle.IsInvalid) { handle.Dispose(); throw new IOException("Нет прав чтения и возврата доступа либо файл занят."); }
         try
         {
@@ -154,6 +155,18 @@ sealed class LaunchRules : IDisposable
             catch { stream.Dispose(); throw; }
         }
         catch { handle.Dispose(); throw; }
+    }
+    internal static FileStream OpenNetworkTarget(string path)
+    {
+        var file=OpenChecked(path,false);
+        try
+        {
+            CheckHost(path);
+            CheckProgram(path);
+            Owned(file,User());
+            return file;
+        }
+        catch {file.Dispose();throw;}
     }
     static string Digest(FileSecurity access)
     {

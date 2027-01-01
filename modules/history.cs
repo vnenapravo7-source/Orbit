@@ -1116,7 +1116,63 @@ partial class Tool : MonitorWorkspace
     [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr query);
     [DllImport("pdh.dll")] static extern int PdhGetFormattedCounterValue(IntPtr counter, int flags, IntPtr type, out Counter value);
     [DllImport("pdh.dll")] static extern int PdhCloseQuery(IntPtr query);
-    double[] Metrics(double cpu, double seconds,double gpu)
+    Task<double> thermalRead;
+    DateTime nextThermalRead,thermalStarted,thermalTime;
+    double thermal=-1;
+
+    double ReadThermalSnapshot(DateTime now)
+    {
+        if(thermalRead!=null && thermalRead.IsCompleted)
+        {
+            var finished=thermalRead;
+            thermalRead=null;
+            try {thermal=finished.GetAwaiter().GetResult();}
+            catch(Exception e)
+            {
+                thermal=-1;
+                Console.Error.WriteLine("Термозоны Windows: "+e.Message);
+            }
+            thermalTime=thermalStarted;
+        }
+        if(thermalRead==null && now>=nextThermalRead)
+        {
+            thermalStarted=now;
+            nextThermalRead=now.AddSeconds(15);
+            thermalRead=Task.Run(()=>ReadThermalZones());
+        }
+        return (now-thermalTime).TotalSeconds<=30 && now>=thermalTime ? thermal : -1;
+    }
+
+    static double ReadThermalZones()
+    {
+        try
+        {
+            using(var query=new System.Management.ManagementObjectSearcher(@"root\WMI",
+                "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+            {
+                query.Options.Timeout=TimeSpan.FromSeconds(2);
+                query.Options.Rewindable=false;
+                double peak=-1;
+                using(var zones=query.Get())
+                foreach(System.Management.ManagementBaseObject zone in zones)
+                    using(zone)
+                        if(zone["CurrentTemperature"] is UInt32)
+                        {
+                            double celsius=(UInt32)zone["CurrentTemperature"]/10.0-273.15;
+                            if(celsius>=0 && celsius<=125)peak=Math.Max(peak,celsius);
+                        }
+                return peak;
+            }
+        }
+        catch(System.Management.ManagementException){return -1;}
+        catch(COMException){return -1;}
+        catch(UnauthorizedAccessException){return -1;}
+        catch(NotImplementedException){return -1;}
+        catch(PlatformNotSupportedException){return -1;}
+        catch(TimeoutException){return -1;}
+    }
+
+    double[] Metrics(double cpu, double seconds,double gpu,double temperature)
     {
         var memory = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
         bool known = GlobalMemoryStatusEx(ref memory);
@@ -1154,7 +1210,7 @@ partial class Tool : MonitorWorkspace
         chart.Enqueue(new PointF((float)cpu, memory.load));
         if (chart.Count > 120) chart.Dequeue();
         graph.Invalidate();
-        return new[]{initialized && seconds<=12?cpu:-1,known?(double)memory.load:-1,gpu,ioRate,netRate};
+        return new[]{initialized && seconds<=12?cpu:-1,known?(double)memory.load:-1,gpu,ioRate,netRate,temperature};
     }
     void Sample()
     {
@@ -1296,7 +1352,7 @@ partial class Tool : MonitorWorkspace
             }));
         records.AddRange(deviceEvents);
         deviceEvents.Clear();
-        double[] readings=Metrics(Math.Min(100, cpu),seconds,gpuPeak);
+        double[] readings=Metrics(Math.Min(100, cpu),seconds,gpuPeak,ReadThermalSnapshot(now));
         string frame=null;
         if(now>=nextFrame)
         {

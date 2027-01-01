@@ -45,6 +45,7 @@ try {
             }
         } finally { $zip.Dispose() }
         "/reference:$(Join-Path $directory $library)"
+        "/reference:$(Join-Path $directory 'HidSharp.dll')"
     }
     function Build-TaskTimerFork {
         $directory = 'target/task-timer-fork'
@@ -133,7 +134,7 @@ try {
             $sources += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })
             $sources += $translationInputs
         }
-        if ($id -in @('history','tasks')) { $sources += @('modules/tasks/MonitorWorkspace.cs','modules/tasks/ProcessControls.cs','modules/tasks/Services.cs') }
+        if ($id -in @('history','tasks')) { $sources += @('modules/tasks/MonitorWorkspace.cs','modules/tasks/ProcessControls.cs','modules/tasks/Services.cs','modules/tasks/StartupPrograms.cs','modules/tasks/OutboundRules.cs') }
         if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history','timer')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })

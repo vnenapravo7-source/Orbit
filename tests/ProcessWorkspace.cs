@@ -59,6 +59,59 @@ static class ProcessWorkspaceTests
         Check(!filter.Accept("Запуск","TOOL.EXE"),"muted executable name suppresses later popups");
     }
 
+    static void CheckStartupSources()
+    {
+        string key="Software\\sTools-Test-"+Guid.NewGuid().ToString("N");
+        string folder=Path.Combine(Path.GetTempPath(),"sTools-startup-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using(var registry=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key))
+            {
+                registry.SetValue("Demo","%TEMP%\\launch.exe",Microsoft.Win32.RegistryValueKind.ExpandString);
+                registry.SetValue("Number",42);
+                var record=StartupPrograms.ReadValues(registry,"Run").Single();
+                Check(record.Command=="%TEMP%\\launch.exe" && record.Matches("demo") && !record.Matches("other"),
+                    "startup registry values display original commands and can be searched");
+            }
+            File.WriteAllText(Path.Combine(folder,"desktop.ini"),"");
+            File.WriteAllText(Path.Combine(folder,"Example.lnk"),"");
+            Check(StartupPrograms.Files(folder,"Startup").Single().Name=="Example.lnk","startup folder ignores metadata");
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key,false);
+            Directory.Delete(folder,true);
+        }
+    }
+
+    static void CheckWfpLayout()
+    {
+        Func<string,Type> find=name=>typeof(OutboundRule).GetNestedType(name,BindingFlags.NonPublic);
+        Check(System.Runtime.InteropServices.Marshal.SizeOf(find("Session"))==72 &&
+            System.Runtime.InteropServices.Marshal.SizeOf(find("SubLayer"))==72 &&
+            System.Runtime.InteropServices.Marshal.SizeOf(find("Condition"))==40 &&
+            System.Runtime.InteropServices.Marshal.SizeOf(find("Filter"))==200 &&
+            System.Runtime.InteropServices.Marshal.OffsetOf(find("Filter"),"Context").ToInt32()==152,
+            "Windows Filtering Platform marshaling matches native x64 layout");
+        Console.WriteLine("Startup sources and x64 filtering layouts verified.");
+    }
+
+    static void CheckThermalHistory()
+    {
+        var readings=new[]{11d,22d,33d,1d,2d,48.5d};
+        var member=new ResourcePoint.Member{Id=12,Start=15,Name="sample",Cpu=3};
+        DateTime now=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
+        var point=ResourcePoint.Parse(ResourcePoint.Encode(now,readings,new[]{member}));
+        Check(point.Values[ResourcePoint.Temperature]==48.5 && point.Processes().Single().Id==12,
+            "thermal metadata preserves the process inventory");
+        var old=ResourcePoint.Parse(ResourcePoint.Encode(now,readings.Take(5).ToArray(),new[]{member}));
+        Check(old.Values[ResourcePoint.Temperature]==-1 && old.Processes().Single().Id==12,"older frames retain an unknown temperature");
+        var series=new ResourceSeries(now.AddMinutes(-1),now.AddMinutes(1));
+        series.Add(point);
+        Check(series.Get(ResourcePoint.Temperature,ResourceSeries.Buckets/2)==point,"thermal history plots a sample");
+    }
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -75,6 +128,9 @@ static class ProcessWorkspaceTests
         Application.EnableVisualStyles();
         CheckSignature();
         CheckAlertFilter();
+        CheckStartupSources();
+        CheckWfpLayout();
+        CheckThermalHistory();
         if(Array.IndexOf(args,"--ui")>=0)
         {
             Tool.ExerciseProcessWorkspace(Array.IndexOf(args,"--show")>=0);
@@ -86,6 +142,52 @@ static class ProcessWorkspaceTests
 
 sealed partial class TasksWorkspace
 {
+    internal void ExerciseTermination()
+    {
+        string name=@"Local\sTools-Terminate-"+Guid.NewGuid().ToString("N");
+        using(var stop=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name))
+        using(var ready=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name+".ready"))
+        using(var child=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--priority-peer "+name){
+            UseShellExecute=false,CreateNoWindow=true}))
+        {
+            try
+            {
+                ProcessWorkspaceTests.Check(ready.WaitOne(5000),"termination fixture started");
+                IntPtr handle=OpenProcess(0x1001,false,child.Id);
+                ProcessWorkspaceTests.Check(handle!=IntPtr.Zero,"open termination fixture by PID");
+                try
+                {
+                    long started,exit,kernel,user;
+                    ProcessWorkspaceTests.Check(GetProcessTimes(handle,out started,out exit,out kernel,out user) && exit==0,
+                        "read the native creation time");
+                    var row=new Row{id=child.Id,start=started-1};
+                    bool rejected=false;
+                    try { VerifyControlTarget(handle,row); }
+                    catch(InvalidOperationException) { rejected=true; }
+                    ProcessWorkspaceTests.Check(rejected && !child.HasExited,"reject a stale birth time without affecting the fixture");
+                    bool critical;
+                    try
+                    {
+                        ProcessWorkspaceTests.Check(IsProcessCritical(handle,out critical) && !critical,
+                            "the fixture is not a critical process");
+                    }
+                    catch(EntryPointNotFoundException)
+                    {
+                        Console.WriteLine("Stale process rejection verified; IsProcessCritical is unavailable on this runtime.");
+                        return;
+                    }
+                    row.start=started;
+                    VerifyControlTarget(handle,row);
+                    ProcessWorkspaceTests.Check(TerminateProcess(handle,1) && child.WaitForExit(3000) && child.ExitCode==1,
+                        "terminate only the validated child process");
+                    Console.WriteLine("Exact process identity and termination verified.");
+                }
+                finally {CloseHandle(handle);}
+            }
+            finally {stop.Set();if(!child.WaitForExit(3000))child.Kill();}
+        }
+    }
+
     internal static void ExerciseServices()
     {
         var services=ReadServices();
@@ -188,6 +290,7 @@ partial class Tool
                             "notice advertises signature status to accessibility");
                     }
                     Console.WriteLine("Combined workspace switching, scope and notice verified.");
+                    app.tasksPage.ExerciseTermination();
                     if(show)
                     {
                         using(var timer=new Timer { Interval=9000 })
