@@ -17,6 +17,47 @@ try {
         & $compiler /nologo /noconfig $defines /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources
         if ($LASTEXITCODE) { throw "Compilation failed for $outFile" }
     }
+    function Build-TaskTimerFork {
+        $directory = 'target/task-timer-fork'
+        $archive = "$directory/TaskTimer-v1.0.0-win.zip"
+        $digest = '02ae5eabd14b405ee372304ef290b6e1d2e5c3e558151b5d75011c4aca6ee40e'
+        New-Item -ItemType Directory -Force $directory | Out-Null
+        if (!(Test-Path -LiteralPath $archive)) {
+            $partial = "$archive.part"
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/alxrouse77/task-timer/releases/download/v1.0.0/TaskTimer-v1.0.0-win.zip' -OutFile $partial
+                if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $digest) {
+                    throw 'Task Timer dependency archive checksum mismatch'
+                }
+                Move-Item -LiteralPath $partial -Destination $archive
+            } finally {
+                if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial }
+            }
+        }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
+            throw 'Task Timer dependency archive checksum mismatch'
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
+        $inputs = @('/define:TIMER_FORK','/main:TimerApp.Program','modules/Common.cs','modules/camera/MediaUi.cs',
+            'modules/timer/Dial.cs','modules/timer/Presets.cs','modules/timer/PresetEditor.cs',
+            'modules/timer/TaskCards.cs','modules/timer/TaskSnapshot.cs',
+            'modules/timer/fork/Program.cs','modules/timer/fork/Panels.cs','/win32icon:modules/timer/fork/app.ico')
+        try {
+            foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll')) {
+                $entry = $zip.GetEntry($name)
+                if ($null -eq $entry) { throw "Missing $name in Task Timer dependency archive" }
+                $library = Join-Path (Resolve-Path $directory).Path $name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$library,$true)
+                $inputs += "/reference:$library"
+            }
+        } finally { $zip.Dispose() }
+        $program = "$directory/Timer.exe"
+        Build-ManagedModule winexe $program $inputs | Out-Host
+        return @("/resource:$program,sTools.TimerFork.exe","/resource:$archive,sTools.TimerFork.upstream.zip",
+            '/resource:modules/timer/fork/www/index.html,sTools.TimerFork.index.html',
+            '/resource:modules/timer/fork/www/app.js,sTools.TimerFork.app.js')
+    }
     New-Item -ItemType Directory -Force dist\packages | Out-Null
     $ids = @('audio','battery','brightness')
     $target = 'x86_64-pc-windows-msvc'
@@ -40,11 +81,15 @@ try {
         }
     } finally { $env:STOOLS_CAMERA_DLL = $prevSource }
     $readers = @('modules/shared/DocumentReader.cs','modules/shared/OfficeReader.cs','modules/shared/ExplorerView.cs')
-    foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs) {
+    $translationInputs = @('modules/shared/Portable.cs','/resource:modules/shared/components.tsv,sTools.Components.tsv',
+        '/resource:modules/layout/offline/run.mjs,sTools.Bergamot.run.mjs',
+        '/resource:modules/layout/offline/translator-worker.js,sTools.Bergamot.translator-worker.js',
+        '/resource:modules/layout/offline/LICENSE-Bergamot,sTools.Bergamot.LICENSE-Bergamot')
+    foreach ($file in Get-ChildItem modules\*.cs -Exclude Common.cs,layout.cs) {
         $id = $file.BaseName
         $sources = @('modules\Common.cs',$file.FullName)
         if ($id -in @('preview','convert')) { $sources += $readers }
-        if ($id -in @('timer','pets','desktop','cat','history','tasks','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
+        if ($id -in @('timer','pets','desktop','cat','cooling','wall','trace','convert')) { $sources += 'modules/shared/Portable.cs' }
         if ($id -in @('timer','pets','wall','cat','trace','cooling')) {
             $sources += @('/define:CLEAN_ARCHIVE','/resource:modules/shared/components.tsv,sTools.Components.tsv')
         }
@@ -53,14 +98,13 @@ try {
         if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
         if ($id -eq 'cooling') { $sources += '/define:COOLING' }
-        if ($id -eq 'voice') { $sources += '/define:VOICE' }
-        if ($id -in @('history','tasks')) { $sources += 'modules/tasks/Argus.cs' }
-        if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
-        if ($id -eq 'layout') {
-            foreach ($res in Get-ChildItem modules/layout/browser -File) {
-                $sources += "/resource:$($res.FullName),sTools.$($res.Name)"
-            }
+        if ($id -eq 'voice') {
+            $sources += @('/define:VOICE','modules/layout.cs')
+            $sources += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })
+            $sources += $translationInputs
         }
+        if ($id -in @('history','tasks')) { $sources += @('modules/tasks/MonitorWorkspace.cs','modules/tasks/ProcessControls.cs') }
+        if ($id -in @('camera','capture')) { $sources += @('modules\capture\Document.cs','modules\capture\Editor.cs','modules\capture\ShotSink.cs') }
         if (($id -in @('camera','studio','convert','preview','cooling','cat','trace','home','voice','wall','layout','history','timer')) -and (Test-Path "modules/$id")) {
             $sources += @(Get-ChildItem "modules/$id/*.cs" | ForEach-Object { $_.FullName })
         }
@@ -68,6 +112,7 @@ try {
         if ($id -in @('home','voice','tasks','history','cooling','trace','layout','timer')) { $sources += 'modules/camera/MediaUi.cs' }
         if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
+        if ($id -eq 'timer') { $sources += @(Build-TaskTimerFork) }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         if ($Test -and $id -in @('camera','studio')) {
             $entry = if ($id -eq "camera") { 'MediaCamera' } else { 'MediaStudio' }
@@ -171,6 +216,7 @@ try {
         if ($LASTEXITCODE) { throw 'Convert checks failed' }
         $assistantTests = @('/main:AssistantTests','tests/Assistant.cs','modules/Common.cs','modules/layout.cs','modules/camera/MediaUi.cs')
         $assistantTests += @(Get-ChildItem 'modules/layout/*.cs' | ForEach-Object { $_.FullName })
+        $assistantTests += $translationInputs
         Build-ManagedModule exe 'target/AssistantTests.exe' $assistantTests
         & ./target/AssistantTests.exe
         if ($LASTEXITCODE) { throw 'Assistant checks failed' }
@@ -196,7 +242,7 @@ try {
         & ./target/StudioTests.exe
         if ($LASTEXITCODE) { throw 'Studio checks failed' }
         Build-ManagedModule exe 'target/Shortcuts.exe' @('tests/Shortcuts.cs')
-        & ./target/Shortcuts.exe 'dist/packages/layout.exe'
+        & ./target/Shortcuts.exe 'dist/packages/voice.exe'
         if ($LASTEXITCODE) { throw 'Shortcut checks failed' }
         Build-ManagedModule exe 'target/ClickTests.exe' @('/main:ClickTests','tests/Clicks.cs','modules/Common.cs','modules/clicker.cs')
         & ./target/ClickTests.exe

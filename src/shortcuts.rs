@@ -16,20 +16,16 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("home.H", "Дом · сценарии", (3, 72)),
     ("voice.D", "Диктовка · начать или закончить", (3, 68)),
     ("voice.X", "Диктовка · отменить", (3, 88)),
-    ("layout.L", "Помощник · поменять раскладку", (3, 76)),
+    ("layout.L", "Раскладка · исправить текст", (3, 76)),
     (
         "layout.P",
-        "Помощник · перевод ответа перед отправкой",
+        "Перевод · перевести ответ перед отправкой",
         (7, 80),
     ),
-    ("layout.Y", "Помощник · перевести набранное", (3, 89)),
-    ("layout.R", "Помощник · перевести выделение", (3, 82)),
-    ("layout.O", "Помощник · перевести область экрана", (3, 79)),
-    (
-        "layout.U",
-        "Помощник · отменить автосмену раскладки",
-        (3, 85),
-    ),
+    ("layout.Y", "Перевод · перевести набранное", (3, 89)),
+    ("layout.R", "Перевод · перевести выделение", (3, 82)),
+    ("layout.O", "Перевод · перевести область экрана", (3, 79)),
+    ("layout.U", "Раскладка · отменить автосмену", (3, 85)),
     ("convert.C", "Конвертер · открыть", (3, 67)),
     ("capture.S", "Снимок · область", (3, 83)),
     ("capture.W", "Снимок · окно", (3, 87)),
@@ -94,9 +90,6 @@ fn read(db: &Store, index: usize) -> Binding {
 pub fn audio(db: &Store) -> Binding {
     read(db, 0)
 }
-pub fn cycle(db: &Store, bus: usize) -> Binding {
-    read(db, 1 + bus)
-}
 pub const AUDIO_COUNT: usize = 5;
 pub fn cycle_all(db: &Store) -> Binding {
     read(db, AUDIO_COUNT - 1)
@@ -108,10 +101,9 @@ pub fn unregister(ui: &Hub) {
     ui.set_audio_key(false);
 }
 pub fn register(db: &Store, ui: &Hub) {
-    for (index, (_, title, _)) in DEFAULTS.iter().take(4).enumerate() {
-        let binding = read(db, index);
-        let ok = binding.1 != 0 && platform::audio_hotkey(index as i32 + 1, Some(binding)).is_ok();
-        if index == 0 {
+    for (id, title, binding) in audio_bindings(db) {
+        let ok = binding.1 != 0 && platform::audio_hotkey(id, Some(binding)).is_ok();
+        if id == 1 {
             ui.set_audio_key(ok);
         }
         if !ok && binding.1 != 0 {
@@ -119,13 +111,28 @@ pub fn register(db: &Store, ui: &Hub) {
         }
     }
 }
+fn audio_bindings(db: &Store) -> impl Iterator<Item = (i32, &'static str, Binding)> + '_ {
+    DEFAULTS
+        .iter()
+        .take(AUDIO_COUNT)
+        .enumerate()
+        .map(|(index, (_, title, _))| (index as i32 + 1, *title, read(db, index)))
+}
+fn shortcut_owner(id: &str) -> &str {
+    if id == "layout" {
+        "voice"
+    } else {
+        id
+    }
+}
+
 pub fn env(db: &Store, module: &str) -> String {
     DEFAULTS
         .iter()
         .enumerate()
         .filter_map(|(i, (key, _, _))| {
             let (name, action) = key.split_once('.')?;
-            (name == module).then(|| {
+            (shortcut_owner(name) == module).then(|| {
                 let (m, k) = read(db, i);
                 format!("{action}={m},{k}")
             })
@@ -166,7 +173,7 @@ pub fn for_card(db: &Store, module: &str) -> Vec<Shortcut> {
         .enumerate()
         .filter_map(|(i, (key, name, _))| {
             let (id, _) = key.split_once('.')?;
-            if id != module {
+            if shortcut_owner(id) != module {
                 return None;
             }
             let value = read(db, i);
@@ -245,7 +252,7 @@ impl State {
                 + 8 * ui.get_win() as u32
         };
         validate(&self.db, i, (m, k))?;
-        let module = id.split_once('.').unwrap().0;
+        let module = shortcut_owner(id.split_once('.').unwrap().0);
         if (m, k) != current {
             if k != 0 && module != "preview" {
                 unsafe {
@@ -281,6 +288,7 @@ impl State {
                         }
                     }
                 } else if let Some(c) = self.workers.remove(module) {
+                    self.panel.detach(ui, module);
                     packages::stop(c);
                     self.launch(ui, module)?;
                 }
@@ -313,6 +321,10 @@ mod tests {
         assert_eq!(routes[1].title.as_str(), "Gaming · следующий выход");
         assert_eq!(routes[2].title.as_str(), "Chat · следующий выход");
         assert_eq!(routes[3].title.as_str(), "Микрофон · следующий вход");
+        assert_eq!(
+            audio_bindings(&db).last(),
+            Some((AUDIO_COUNT as i32, "Gaming и Chat · общий выход", (3, 66)))
+        );
         assert_eq!(env(&db, "studio"), "F10=0,121;F8=0,0;Z=3,90");
         let pause = DEFAULTS.iter().position(|v| v.0 == "studio.F8").unwrap();
         assert!(validate(&db, pause, (0, 119)).is_err());

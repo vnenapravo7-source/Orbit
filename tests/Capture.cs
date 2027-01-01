@@ -308,7 +308,8 @@ class CaptureChecks
                 var view=new Rectangle(10,5,90,60);
                 lens.SetLens(new Point(10,5),new Point(99,64),view);
                 lens.PlaceLens(new Point(98,63),new Point(200,150),view);
-                Check(lens.Sample.Width==30 && lens.Box==new Rectangle(40,5,60,60),"crop bounds retain magnification");
+                Check(lens.Sample==new Rectangle(10,5,89,59) && lens.Box==new Rectangle(40,5,60,60),
+                    "large selected rectangle stays intact and the lens fits the canvas");
             }
         }
     }

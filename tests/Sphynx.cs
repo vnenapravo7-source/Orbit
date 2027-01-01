@@ -48,9 +48,9 @@ internal static class SphynxTests
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
         {
             Entry(zip, @"release\KuroCat.exe", "dummy bytes");
-            Entry(zip, "release/Sphynx-Portrait.json", Pack("sphynx-real-2d", true, true));
+            Entry(zip, "release/Sphynx-Portrait.json", Pack("sphynx-real-2d", bad!="glb", true));
             Entry(zip, "release/Backup/02-Sphynx-Backup.json", Pack("sphynx-spare-2d", false, false));
-            if (bad != "missing") Entry(zip, "release/Sphynx-Upright.json", Pack("sphynx-upright-2d", bad != "glb", false));
+            if (bad != "missing") Entry(zip, "release/Sphynx-Upright.json", Pack("sphynx-upright-2d", true, false));
             if (bad == "duplicate") Entry(zip, "extra/kurocat.EXE", "other");
             if (bad == "traversal") Entry(zip, "../other.exe", "other");
         }
@@ -69,7 +69,7 @@ internal static class SphynxTests
         foreach (var name in new[] {"autostart", "autostartAdmin", "mcpEnabled", "obsEnabled", "liveCaptureEnabled"})
             Check(!(bool)defaults[name], name);
         string[] hashes = { "A5D98453A8D8063F", "1A09F0859ABB9427", "2CB67E65C43952F3" };
-        string[] breeds = { "sphynx-real-2d", "sphynx-spare-2d", "sphynx-upright-2d" };
+        string[] breeds = { "sphynx-real-2d", "sphynx-real-2d", "sphynx-upright-2d" };
         for (int i = 0; i < hashes.Length; i++)
             foreach (bool model in new[] {false, true})
             {
@@ -80,7 +80,7 @@ internal static class SphynxTests
                 File.WriteAllText(legacy, raw);
                 var state = Read(Sphynx.Seed(root));
                 Check((string)state["catBreed"] == breeds[i], "migrate " + hashes[i]);
-                Check((string)state["renderMode"] == (i != 1 && model ? "3d" : "2d"), "mode");
+                Check((string)state["renderMode"] == (i == 0 && model ? "3d" : "2d"), "mode");
                 Check((int)state["x"] == -120 && (int)state["y"] == 77 && (bool)state["clickThroughLocked"], "placement");
                 Check(Convert.ToDouble(state["scale"], CultureInfo.InvariantCulture) == 0.75 &&
                       Convert.ToDouble(state["opacity"], CultureInfo.InvariantCulture) == 0.8, "appearance");
@@ -106,7 +106,7 @@ internal static class SphynxTests
             Check(ticket.Hash == "be8da8279baa6e1fb756add1d704301cb8ffaac65998f34d73f625fe16514d6d", "upstream r5 executable");
         string[] packs = Directory.GetFiles(folder, "*.json");
         Array.Sort(packs, StringComparer.Ordinal);
-        Check(packs.Length == 3 && packs[2].EndsWith(migrated ? "Upright.json" : "Portrait.json"), "active skin imported last");
+        Check(packs.Length == 2 && packs[1].EndsWith(migrated ? "Upright.json" : "Portrait.json"), "active skin imported last");
         int variants = 0;
         foreach (string path in packs)
         {
@@ -116,7 +116,14 @@ internal static class SphynxTests
                 Check(!(bool)Read(json)["activateOnImport"] && json.Contains("untouched"), "preserve selected 3D loadout");
             File.Move(path, path + ".imported");
         }
-        Check(variants == 5, "five variants");
+        Check(variants == 3, "portrait in both modes and seated in 2D only");
+        string wardrobe = Path.Combine(data,"wardrobe.json");
+        File.WriteAllText(wardrobe,"{\"importedSkins\":[{\"id\":\"sphynx-spare-2d\"},"+
+            "{\"id\":\"sphynx-upright-2d\",\"hasGlb3D\":true},{\"id\":\"custom\"}]}");
+        string assets=Path.Combine(data,"wardrobe-skins");
+        string seated=Path.Combine(assets,"sphynx-upright-2d.json"),drawing=Path.Combine(assets,"sphynx-spare-2d.json");
+        File.WriteAllText(seated,"{\"sprite2d\":{},\"glb3d\":{\"dataUrl\":\"old\"}}");
+        File.WriteAllText(drawing,"{\"sprite2d\":{}}");
         string custom = "{\"catBreed\":\"custom\",\"renderMode\":\"2d\",\"scale\":0.6}";
         File.WriteAllText(config, custom);
         File.WriteAllText(exe, "broken file"); // same size as synthetic EXE
@@ -124,13 +131,17 @@ internal static class SphynxTests
         Check(Hash(exe) == ticket.Hash && repaired.Hash == ticket.Hash, "repair damaged executable");
         Check(File.ReadAllText(config) == custom && Directory.GetFiles(folder, "*.json").Length == 0,
             "preserve settings and skip repeated import");
+        string trimmed=File.ReadAllText(wardrobe);
+        Check(!File.Exists(drawing) && trimmed.Contains("\"custom\"") && !trimmed.Contains("sphynx-spare-2d") &&
+            trimmed.Contains("\"hasGlb3D\":false") && !File.ReadAllText(seated).Contains("glb3d"),
+            "trim only removed model assets and records");
         Console.WriteLine("KuroCat.exe SHA-256 " + ticket.Hash);
     }
 
     static void Routes(Portable p, string root)
     {
-        const string direct = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/bb36ce8c12adc27c9245509554c780166fa9e9bb/KuroCat-Sphynx-Windows-x64.zip";
-        const string api = "https://github.com/vnenapravo7-source/Orbit/raw/bb36ce8c12adc27c9245509554c780166fa9e9bb/KuroCat-Sphynx-Windows-x64.zip";
+        const string direct = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/d69317885d1906c71d3d3ae5604a18468ad3034b/KuroCat-Sphynx-Windows-x64-selected.zip";
+        const string api = "https://github.com/vnenapravo7-source/Orbit/raw/d69317885d1906c71d3d3ae5604a18468ad3034b/KuroCat-Sphynx-Windows-x64-selected.zip";
         var seen = new List<string>();
         Sphynx.Acquire(p, seen.Add);
         Check(seen.Count == 1 && seen[0] == direct, "direct transfer retried");

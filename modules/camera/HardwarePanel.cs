@@ -20,7 +20,7 @@ partial class Tool
     {
         get{return devices.SelectedIndex>=0 && devices.SelectedIndex<deviceIds.Count ? deviceIds[devices.SelectedIndex]:null;}
     }
-    int CaptureHeight {get{return new[]{720,1080,1440,2160}[Math.Max(0,size.SelectedIndex)];}}
+    int CaptureHeight {get{return new[]{720,1080,1440,2160}[Math.Min(3,Math.Max(0,size.SelectedIndex))];}}
     string HardwareId(Setting p){return (DeviceId??devices.SelectedItem as string)+" / "+p.Name;}
     internal int AntiFlickerMode
     {

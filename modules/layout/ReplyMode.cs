@@ -55,11 +55,6 @@ partial class Tool
         running=true;
         try
         {
-            if(String.IsNullOrWhiteSpace(translation.Endpoint))
-            {
-                Note("Укажите адрес LibreTranslate в разделе «Перевод».");
-                return;
-            }
             TranslationEndpoint(translation.Endpoint);
             var window=GetForegroundWindow();
             for(int i=0;i<100 && !HotkeyReleased(Keys.P);i++) await Task.Delay(10);
@@ -68,7 +63,7 @@ partial class Tool
             var field=await Snapshot(window,false,false,true);
             if(stopping || !ReplyHasFocus(field))
             {
-                if(!stopping) Note("Включите режим в поддерживаемом поле сообщения. На сайтах используйте расширение.");
+                if(!stopping) Note("Включите режим в поддерживаемом поле сообщения. Проверьте фокус поля.");
                 return;
             }
             if(replyHook==IntPtr.Zero)
@@ -151,8 +146,7 @@ partial class Tool
             if(text.Length>0 && !AlreadyInReplyLanguage(options.Language,text))
             {
                 Note("Перевожу ответ…",draft.position);
-                var uri=TranslationEndpoint(options.Endpoint);
-                var translated=await Task.Run(()=>TranslateRequest(uri,text,ReplyLanguage(options.Language)));
+                var translated=await Task.Run(()=>TranslateWith(options,text,ReplyLanguage(options.Language)));
                 RequireReplyField(field,await Snapshot(field.window,false,false,true));
                 if(CurrentModifiers()!=0)
                     throw new InvalidOperationException("Сочетание клавиш изменилось. Нажмите Enter ещё раз.");

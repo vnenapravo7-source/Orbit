@@ -10,7 +10,7 @@ use std::{
 };
 const MAX: u64 = 32 * 1024 * 1024;
 pub fn size(id: &str) -> String {
-    let bytes = include_str!("../packages.sizes")
+    let bytes = include_str!(env!("STOOLS_PACKAGE_SIZES"))
         .lines()
         .filter_map(|line| line.split_once(' '))
         .find(|x| x.0 == id)
@@ -58,7 +58,20 @@ fn decompress(packed: &[u8]) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-const MANIFEST: &str = include_str!("../packages.sha256");
+fn read_archive(path: &Path) -> Result<Vec<u8>, String> {
+    let mut packed = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX + 1)
+        .read_to_end(&mut packed)
+        .map_err(|e| e.to_string())?;
+    if packed.len() as u64 > MAX {
+        return Err("Превышен размер архива".into());
+    }
+    Ok(packed)
+}
+
+const MANIFEST: &str = include_str!(env!("STOOLS_PACKAGE_HASHES"));
 pub fn root() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("sTools")
 }
@@ -110,8 +123,21 @@ pub fn install(id: &str) -> Result<(), String> {
     let tmp = dest.with_extension(format!("{}.part", std::process::id()));
     let archive = tmp.with_extension("gz");
     let result = (|| {
-        let packed = {
-            let file = format!("{id}.exe.gz");
+        let file = format!("{id}.exe.gz");
+        let bundled = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("catalog-packages")
+            .join(&file);
+        let packed = if bundled.try_exists().map_err(|e| e.to_string())? {
+            read_archive(&bundled)?
+        } else {
+            // A staged package set has its own hashes and must never fall
+            // through to the published branch for the same app version.
+            if option_env!("STOOLS_CATALOG_MANIFEST_DIR").is_some() {
+                return Err(format!(
+                    "Нет {file}. Распакуйте папку catalog-packages из архива этой сборки."
+                ));
+            }
             let curl = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет Windows")?)
                 .join("System32/curl.exe");
             let url = format!(
@@ -147,7 +173,7 @@ pub fn install(id: &str) -> Result<(), String> {
             {
                 return Err(format!("Нет доступа к {file} на GitHub. Проверьте сеть."));
             }
-            fs::read(&archive).map_err(|e| e.to_string())?
+            read_archive(&archive)?
         };
         let raw = decompress(&packed)?;
         if format!("{:x}", Sha256::digest(&raw)) != expected(id).unwrap() {
@@ -214,7 +240,10 @@ pub fn command(id: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 pub fn accepts_actions(id: &str) -> bool {
-    matches!(id, "capture" | "studio" | "clicker" | "voice")
+    matches!(
+        id,
+        "capture" | "studio" | "clicker" | "voice" | "timer" | "home"
+    )
 }
 // The first byte carries live theme flags. The rest holds the immutable
 // fonts already bundled in the main EXE, shared with managed modules.
@@ -440,15 +469,21 @@ pub fn update_camera_keys(pid: u32, keys: &str) -> Result<(), String> {
 pub fn show(pid: u32) -> Result<(), String> {
     signal(pid, "open")
 }
+pub(super) fn pass_activation(pid: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    if let Err(e) = unsafe { AllowSetForegroundWindow(pid) } {
+        eprintln!("Windows не передала фокус окну модуля · {e}");
+    }
+}
 // A card click belongs to the hub. Its worker receives a kernel event,
 // which by itself conveys no permission to activate a window on Windows.
 // Never pass ASFW_ANY or grant focus on a background notification.
 fn interactive_target(pid: u32, kind: &str) -> bool {
-    pid != 0 && pid != u32::MAX && matches!(kind, "open" | "folder")
+    pid != 0 && pid != u32::MAX && matches!(kind, "open" | "folder" | "full")
 }
 #[test]
 fn only_user_window_requests_can_pass_activation() {
-    for kind in ["open", "folder"] {
+    for kind in ["open", "folder", "full"] {
         assert!(interactive_target(42, kind));
         assert!(!interactive_target(0, kind));
         assert!(!interactive_target(u32::MAX, kind));
@@ -460,10 +495,7 @@ fn only_user_window_requests_can_pass_activation() {
 pub fn signal(pid: u32, kind: &str) -> Result<(), String> {
     use windows::{
         core::HSTRING,
-        Win32::{
-            Foundation::CloseHandle, System::Threading::*,
-            UI::WindowsAndMessaging::AllowSetForegroundWindow,
-        },
+        Win32::{Foundation::CloseHandle, System::Threading::*},
     };
     let name = HSTRING::from(format!(r"Local\Orbit03-{kind}-{pid}"));
     unsafe {
@@ -471,9 +503,7 @@ pub fn signal(pid: u32, kind: &str) -> Result<(), String> {
         if interactive_target(pid, kind) {
             // Grant before waking the worker. If the user already switched
             // apps, Windows may deny focus. Still deliver the open request.
-            if let Err(e) = AllowSetForegroundWindow(pid) {
-                eprintln!("Windows не передала фокус окну модуля · {e}");
-            }
+            pass_activation(pid);
         }
         let result = SetEvent(event).map_err(|e| e.to_string());
         let _ = CloseHandle(event);

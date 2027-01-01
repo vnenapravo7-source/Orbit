@@ -6,6 +6,10 @@ use std::time::Instant;
 
 const FEATURED: [&str; 4] = ["audio", "brightness", "battery", "camera"];
 
+pub(super) fn workspace(id: &str) -> bool {
+    native(id) || id == "camera"
+}
+
 fn category(id: &str) -> i32 {
     match id {
         "audio" | "battery" | "brightness" | "camera" | "cooling" | "home" => 2,
@@ -51,6 +55,7 @@ impl State {
             ui.get_category()
         };
         let selected = ui.get_selection().id;
+        let mut current = Card::default();
         let mut active = 0;
         let mut cards = Vec::new();
         let mut featured = vec![Card::default(); FEATURED.len()];
@@ -72,6 +77,9 @@ impl State {
             };
             if let Some(i) = FEATURED.iter().position(|&id| id == m.0) {
                 featured[i] = card.clone();
+            }
+            if page == m.0 && workspace(m.0) {
+                current = card.clone();
             }
             if selected == m.0 {
                 detail = card.clone();
@@ -99,21 +107,19 @@ impl State {
             Rc::new(VecModel::from(shortcuts::for_card(&self.db, &detail.id))).into(),
         );
         ui.set_selection(detail);
+        ui.set_workspace_card(current);
         self.refresh_quick(ui);
     }
 
     pub(super) fn appearance(&self, ui: &Hub) {
-        let mint = self.pref("mint", 0) == 1;
+        let mint = true;
         ui.set_mint(mint);
         ui.set_matrix(self.pref("matrix", 0) == 1);
-        ui.set_top_tabs(
-            self.pref(if mint { "mint-tabs" } else { "top-tabs" }, i32::from(mint)) == 1,
-        );
         ui.set_columns(
             self.pref(if mint { "mint-columns" } else { "columns" }, 3)
                 .clamp(2, 4),
         );
-        ui.set_overview(self.pref("overview", 1) != 0);
+        ui.set_overview(self.pref("overview", 0) != 0);
         ui.set_dark(self.pref("dark", 0) != 0);
         self.theme.publish(ui.get_dark(), mint, ui.get_matrix());
         self.fly.set_mint(mint);
@@ -171,7 +177,24 @@ fn command(id: &str, key: &str) -> Option<u8> {
         ("capture", "window") => Some(b'W'),
         ("capture", "screen") => Some(b'M'),
         ("capture", "all") => Some(b'F'),
+        ("home", "favorites") => Some(b'Q'),
+        ("studio", "start") => Some(b'R'),
+        ("studio", "last") => Some(b'L'),
+        ("studio", "folder") => Some(b'F'),
+        ("studio", "screen") => Some(b'S'),
+        ("studio", "window") => Some(b'W'),
+        ("studio", "region") => Some(b'A'),
+        ("studio", "quality") => Some(b'Q'),
+        ("studio", "rate") => Some(b'H'),
+        ("studio", "camera") => Some(b'C'),
+        ("studio", "microphone") => Some(b'M'),
+        ("studio", "system") => Some(b'U'),
         ("studio", "pause") | ("clicker", "point") => Some(b'P'),
+        ("timer", "presets") => Some(b'T'),
+        ("timer", "cards") => Some(b'C'),
+        ("voice", "speech") => Some(b'D'),
+        ("voice", "layout") => Some(b'L'),
+        ("voice", "translation") => Some(b'T'),
         ("voice", "cancel") | ("studio" | "clicker", "stop") => Some(b'X'),
         _ => None,
     }
@@ -180,6 +203,7 @@ fn command(id: &str, key: &str) -> Option<u8> {
 // One short bounded queue per opted-in worker. A slow or blocked child must
 // never stall the GUI, replay old clicks or accept an arbitrary byte.
 struct Commands {
+    pid: u32,
     tx: SyncSender<(u8, Instant)>,
     live: Arc<AtomicBool>,
 }
@@ -210,7 +234,11 @@ impl Commands {
                 }
             })
             .map_err(err)?;
-        Ok(Self { tx, live })
+        Ok(Self {
+            pid: child.id(),
+            tx,
+            live,
+        })
     }
 }
 
@@ -244,18 +272,21 @@ impl Panel {
             ui.set_camera_frame(false);
             ui.set_camera_blur(0);
             ui.set_camera_power(-1);
+            ui.set_camera_rvm(false);
             ui.set_camera_note("".into());
         }
     }
 
     pub(super) fn send(&self, ui: &Hub, id: &str, action: &str) -> Status {
         let byte = command(id, action).ok_or("Действие недоступно")?;
-        let tx = self
-            .channels
-            .get(id)
-            .ok_or("Сначала включите модуль")?
-            .tx
-            .clone();
+        let channel = self.channels.get(id).ok_or("Сначала включите модуль")?;
+        if matches!(id, "home" | "timer")
+            || id == "voice" && action != "cancel"
+            || id == "studio" && !matches!(action, "pause" | "stop" | "system")
+        {
+            packages::pass_activation(channel.pid);
+        }
+        let tx = channel.tx.clone();
         let send = move || {
             tx.try_send((byte, Instant::now()))
                 .map_err(|_| "Модуль занят. Повторите действие.".to_string())
@@ -301,7 +332,7 @@ impl Panel {
         ui.set_camera_note("".into());
     }
     pub(super) fn change(&mut self, ui: &Hub, key: &str, v: i32) -> Status {
-        if ui.get_selection().id != "camera" || !ui.get_selection().active {
+        if !Self::camera_visible(ui) {
             return Err("Сначала включите модуль камеры.".into());
         }
         if key == "preview" && v == 0 {
@@ -309,7 +340,9 @@ impl Panel {
             return Ok(());
         }
         let packet = match key {
+            "snapshot" if v == 0 && self.preview && ui.get_preview_valid() => "snapshot".into(),
             "preview" if v == 1 => "preview=1".to_string(),
+            "rvm" if v == 0 || v == 1 => format!("rvm={v}"),
             "frame" if v == 0 || v == 1 => format!("frame={v}"),
             "blur" if v == -2 => "blur=on".into(),
             "power" if v == -2 => "power=on".into(),
@@ -333,13 +366,19 @@ impl Panel {
         Ok(())
     }
 
+    fn camera_visible(ui: &Hub) -> bool {
+        match ui.get_page().as_str() {
+            "camera" => ui.get_workspace_card().active,
+            "" | "active" => {
+                let selection = ui.get_selection();
+                selection.id == "camera" && selection.active
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn tick(&mut self, ui: &Hub, tick: u64) {
-        if !ui.window().is_visible()
-            || ui.window().is_minimized()
-            || ui.get_selection().id != "camera"
-            || !ui.get_selection().active
-            || !matches!(ui.get_page().as_str(), "" | "active")
-        {
+        if !ui.window().is_visible() || ui.window().is_minimized() || !Self::camera_visible(ui) {
             if self.preview {
                 self.stop_preview(ui);
             }
@@ -362,20 +401,23 @@ impl Panel {
         ui.set_camera_frame(sample.frame);
         ui.set_camera_blur(sample.blur);
         ui.set_camera_power(sample.power);
+        ui.set_camera_rvm(sample.rvm);
         if sample.status == 1 || sample.status == 4 || sample.status == 5 {
             self.stop_preview(ui);
         }
-        let valid = self.preview
-            && sample.preview
-            && sample.active
-            && sample.status == 0
-            && sample.rgb.len() == 320 * 180 * 3;
-        ui.set_preview_valid(valid);
-        if valid {
+        let dimensions = match sample.rgb.len() {
+            172800 => Some((320, 180)),
+            1555200 => Some((960, 540)),
+            _ => None,
+        };
+        let frame = dimensions
+            .filter(|_| self.preview && sample.preview && sample.active && sample.status == 0);
+        ui.set_preview_valid(frame.is_some());
+        if let Some((width, height)) = frame {
             let pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
                 &sample.rgb,
-                320,
-                180,
+                width,
+                height,
             );
             ui.set_thumbnail(slint::Image::from_rgb8(pixels));
         } else {
@@ -388,6 +430,7 @@ impl Panel {
             4 => "Изображение скрыто. Проверьте настройки в окне камеры.",
             5 => "Не удалось изменить настройку. Откройте окно камеры.",
             6 => "Ожидаем обработанный кадр…",
+            7 => "Откройте настройки фона, чтобы загрузить маску RVM.",
             _ => "",
         };
         if !note.is_empty() || sample.status == 0 && ui.get_camera_note().starts_with("Ожидаем")
@@ -415,9 +458,9 @@ mod tests {
         }
     }
     #[test]
-    fn catalog_commands_do_not_activate_recorders() {
+    fn catalog_rejects_unspecified_and_raw_commands() {
         for m in CATALOG {
-            assert_eq!(command(m.0, "start"), None);
+            assert_eq!(command(m.0, "start"), (m.0 == "studio").then_some(b'R'));
             assert_eq!(command(m.0, ""), None);
             assert_eq!(command(m.0, "X"), None);
         }

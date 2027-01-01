@@ -12,8 +12,8 @@ partial class Tool : Orbit
     readonly FanChart chart = new FanChart { Dock=DockStyle.Fill };
     readonly MediaSlider pointT = new MediaSlider("Точка",20,89,65,166," °C"),
         pointV = new MediaSlider("Уровень",20,100,60,166,"%"),
-        band = new MediaSlider("Гистерезис",0,15,3,155," °C"),
-        delay = new MediaSlider("Спад",0,180,15,150," с"),
+        band = new MediaSlider("Запас до снижения",0,15,3,155," °C"),
+        delay = new MediaSlider("Задержка снижения",0,180,15,150," с"),
         temp = new MediaSlider("Нагрев",0,120,60,164," °C");
     readonly MediaCheck manual = new MediaCheck("Тест",91);
     readonly MediaChoice profiles = new MediaChoice("Профиль",202),
@@ -27,6 +27,8 @@ partial class Tool : Orbit
     readonly MediaChoice fanPicker=new MediaChoice("Выберите вентилятор",235);
     readonly Label fanState=Caption(32);
     FanControlProcess controls;
+    LightingBridge lighting;
+    LightingDialog lightingWindow;
     Task<FanTarget[]> scan;
     long nextWrite;
     readonly CoolingProfiles library = new CoolingProfiles(Root);
@@ -61,7 +63,8 @@ partial class Tool : Orbit
         remove=new MediaButton("Удалить",93,RemoveProfile);
         var save=new MediaButton("Сохранить",110,SaveProfile);
         var exchange=new MediaButton("Кривые из файла",159,Exchange);
-        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange});
+        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange,
+            new MediaButton("Подсветка",113,OpenLighting)});
         tips.SetToolTip(save,"Сохранить текущие настройки или создать именованный профиль");
         tips.SetToolTip(exchange,"Открыть кривую из JSON или добавить её в новую копию конфигурации FanControl");
         var controlRow=MediaStyle.Row();
@@ -257,8 +260,29 @@ partial class Tool : Orbit
     {
         stopped=true;
         if (controls!=null) controls.Dispose();
+        if (lightingWindow!=null) lightingWindow.Close();
+        if (lighting!=null) lighting.Dispose();
         tips.Dispose();
         base.StopModule();
+    }
+    void OpenLighting()
+    {
+        if(lightingWindow!=null)return;
+        try
+        {
+            if(lighting==null)
+            {
+                var args=Environment.GetCommandLineArgs();
+                int parent;
+                if(args.Length<2 || !Int32.TryParse(args[1],out parent) || parent<=0)
+                    throw new InvalidOperationException("Откройте «Охлаждение» из каталога sTools.");
+                lighting=new LightingBridge(HostPath(parent));
+            }
+            using(lightingWindow=new LightingDialog(lighting,Path.Combine(Root,"lighting-presets.json")))
+                lightingWindow.ShowDialog(this);
+        }
+        catch(Exception e){fanState.Text=e.GetBaseException().Message;}
+        finally{lightingWindow=null;}
     }
     protected override void Open()
     {

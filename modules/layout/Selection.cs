@@ -23,8 +23,10 @@ partial class Tool
         public int left, top, right, bottom;
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiState info);
+#if !VOICE
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder copy,int length);
+#endif
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd,int index);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageTimeoutW")]
     static extern IntPtr Dispatch(IntPtr h,uint msg,IntPtr wp,IntPtr lp,int flags,int ms,out IntPtr reply);
@@ -39,8 +41,13 @@ partial class Tool
     {
         var name=new StringBuilder(128);
         GetClassName(handle,name,name.Capacity);
-        return String.Equals(name.ToString(),"EDIT",StringComparison.OrdinalIgnoreCase) ||
-            name.ToString().StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase);
+        string value=name.ToString();
+        return value.Equals("EDIT",StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("RichEdit20W",StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("RichEdit50W",StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("RichEditD2DPT",StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("WindowsForms10.RICHEDIT",StringComparison.OrdinalIgnoreCase);
     }
     static bool PlainEdit(IntPtr handle)
     {
@@ -87,7 +94,7 @@ partial class Tool
         if(!native || draft)
         {
             if(nativeOnly && !native) return null;
-            // Keep browser access behind the separate, site-specific permission.
+            // Browser content and password managers are outside the desktop text reader.
             using(var owner=Process.GetProcessById((int)pid))
             {
                 if(Regex.IsMatch(owner.ProcessName,@"^(chrome|msedge|firefox|browser|opera|brave|vivaldi|iexplore|msedgewebview2|keepass|keepassxc|1password|bitwarden)$",RegexOptions.IgnoreCase)) return null;
@@ -250,7 +257,7 @@ partial class Tool
             if(stopping || GetForegroundWindow()!=window || !HotkeyReleased(key)) return;
             var target=await Snapshot(window,true);
             if(stopping || GetForegroundWindow()!=window) return;
-            if(target==null) { Note("Выделите обычный текст в поле ввода. В браузере откройте расширение."); return; }
+            if(target==null) { Note("Выделите текст в поддерживаемом поле ввода Windows."); return; }
             if(key==Keys.L)
             {
                 if(target.text.Length==0) { Note("Выделите слово или поставьте курсор после него."); return; }

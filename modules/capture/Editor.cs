@@ -500,7 +500,8 @@ internal sealed class ShotEditor : Form
         if(item.Kind==Instrument.Lens)
         {
             var sample=item.Source(doc.View);
-            Guide(g,sample,pixel,Color.White,item.RoundLens);
+            Guide(g,sample,pixel,Color.White);
+            if(preview!=null || pending!=null || lensDraft!=null)item.ConnectLens(g,doc.View,1.4f*pixel);
             float x=sample.X+sample.Width/2f,y=sample.Y+sample.Height/2f;
             using(var target=new Pen(accent,1.6f*pixel))
             {

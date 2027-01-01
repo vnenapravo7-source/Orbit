@@ -270,7 +270,7 @@ class Tool : Orbit
     {
         Point cursor=Cursor.Position;
         Rectangle r=Screen.FromPoint(cursor).WorkingArea;
-        int size=Math.Min(Math.Max(430,Font.Height*23),Math.Min(r.Width,r.Height));
+        int size=Math.Min(Math.Max(330,Font.Height*18),Math.Min(r.Width,r.Height));
         ClientSize=new Size(size,size);
         using(var path=new System.Drawing.Drawing2D.GraphicsPath())
         {

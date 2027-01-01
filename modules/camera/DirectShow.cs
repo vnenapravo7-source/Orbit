@@ -532,13 +532,13 @@ public sealed partial class VideoInput : IDisposable
     }
     public VideoInput(int index, int fps = 30, Action ready = null, int requestedHeight = 720,string expected=null,bool qualityFirst=false)
     {
-        try{Connect(index,fps,ready,requestedHeight,expected,qualityFirst,true);}
+        try{Connect(index,fps,ready,requestedHeight,expected,qualityFirst,requestedHeight>0);}
         catch(COMException error)
         {
             // Some capture pins accept an MJPEG/YUY2 profile but the
             // DirectShow decoder cannot connect it to RGB24. Retry only
             // on the same physical device and only on a format error.
-            if(String.IsNullOrEmpty(expected) || !FormatError(error.ErrorCode))throw;
+            if(requestedHeight<=0 || String.IsNullOrEmpty(expected) || !FormatError(error.ErrorCode))throw;
             // One alternate encoding at the same rank (e.g. MJPG to YUY2)
             // before the final driver default. Preserve the device identity.
             if(alternate)

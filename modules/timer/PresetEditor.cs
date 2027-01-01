@@ -12,13 +12,15 @@ sealed class TimerPresetEditor : Orbit
     readonly Action<List<TimerPreset>> commit;
     readonly ListBox list=new ListBox { Dock=DockStyle.Fill,AccessibleName="Список пресетов",IntegralHeight=false };
     readonly TextBox name=new TextBox { MaxLength=32, AccessibleName="Название пресета" };
-    readonly TextBox time=new TextBox { MaxLength=8, AccessibleName="Длительность, часы минуты секунды" };
+    readonly TextBox time=new TextBox { MaxLength=8, AccessibleName="Длительность в минутах" };
     readonly Label status=new Label { Dock=DockStyle.Bottom,Height=33,ForeColor=MediaStyle.Sub };
     readonly MediaButton delete,add;
 
-    internal TimerPresetEditor(IReadOnlyList<TimerPreset> source,int index,Action<List<TimerPreset>> save)
+    internal TimerPresetEditor(IReadOnlyList<TimerPreset> source,int index,Action<List<TimerPreset>> save,bool dark)
     {
         items=source.ToList();commit=save;
+        BackColor=dark?Color.FromArgb(30,32,39):Color.FromArgb(237,234,228);
+        ForeColor=dark?Color.FromArgb(236,238,243):Color.FromArgb(37,37,40);
         Text="Пресеты таймера";
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
         StartPosition=FormStartPosition.CenterParent;
@@ -42,7 +44,7 @@ sealed class TimerPresetEditor : Orbit
         fields.RowStyles.Add(new RowStyle(SizeType.Absolute,24));
         fields.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         fields.Controls.Add(new Label {Text="Название", Dock=DockStyle.Fill},0,0);
-        fields.Controls.Add(new Label {Text="Время · ЧЧ:ММ:СС", Dock=DockStyle.Fill},1,0);
+        fields.Controls.Add(new Label {Text="Минуты", Dock=DockStyle.Fill},1,0);
         fields.Controls.Add(new MediaInput(name){Dock=DockStyle.Fill},0,1);
         fields.Controls.Add(new MediaInput(time){Dock=DockStyle.Fill},1,1);
         Controls.AddRange(new Control[]{list,fields,status,actions});
@@ -66,11 +68,10 @@ sealed class TimerPresetEditor : Orbit
 
     void Save()
     {
-        TimeSpan duration;
-        bool parsed=TimeSpan.TryParseExact(time.Text.Trim(),new[]{@"hh\:mm\:ss",@"m\:ss",@"mm\:ss"},
-            CultureInfo.InvariantCulture,out duration);
-        var preset=new TimerPreset {Name=name.Text.Trim(),Seconds=parsed?(int)duration.TotalSeconds:0};
-        if(!TimerPresets.Valid(preset)) { MediaStyle.Status(status,"Укажите имя и время от 00:00:01 до 23:59:59.");return; }
+        int minutes;
+        bool parsed=Int32.TryParse(time.Text.Trim(),NumberStyles.None,CultureInfo.InvariantCulture,out minutes);
+        var preset=new TimerPreset {Name=name.Text.Trim(),Seconds=parsed && minutes>=1 && minutes<=240?minutes*60:0};
+        if(!TimerPresets.Valid(preset)) { MediaStyle.Status(status,"Укажите имя и длительность от 1 до 240 минут.");return; }
         var result=items.ToList();
         if(list.SelectedIndex>=0)result[list.SelectedIndex]=preset;
         else result.Add(preset);

@@ -46,12 +46,86 @@ static class ProcessWorkspaceTests
         Console.WriteLine("Process signature outcomes and cache verified. Real unsigned fixture: "+actual);
     }
 
+    static void CheckAlertFilter()
+    {
+        var filter=new LaunchFilter{Mode=3};
+        Check(filter.Accept("Запуск","tool.exe") && !filter.Accept("Выход","tool.exe"),
+            "signature filter only checks launches");
+        Check(filter.AcceptSignature(SignatureStatus.Unsigned) && filter.AcceptSignature(SignatureStatus.Untrusted) &&
+            !filter.AcceptSignature(SignatureStatus.Trusted) && !filter.AcceptSignature(SignatureStatus.Unknown),
+            "unknown signature is distinct from unsigned or untrusted");
+        filter.Add("tool.exe");
+        Check(!filter.Accept("Запуск","TOOL.EXE"),"muted executable name suppresses later popups");
+    }
+
     [STAThread]
     public static void Main(string[] args)
     {
+        if(args.Length==2 && args[0]=="--priority-peer")
+        {
+            using(var signal=System.Threading.EventWaitHandle.OpenExisting(args[1]))
+            using(var ready=System.Threading.EventWaitHandle.OpenExisting(args[1]+".ready"))
+            {
+                ready.Set();
+                signal.WaitOne(12000);
+            }
+            return;
+        }
         Application.EnableVisualStyles();
         CheckSignature();
-        if(Array.IndexOf(args,"--ui")>=0)Tool.ExerciseProcessWorkspace(Array.IndexOf(args,"--show")>=0);
+        CheckAlertFilter();
+        if(Array.IndexOf(args,"--ui")>=0)
+        {
+            Tool.ExerciseProcessWorkspace(Array.IndexOf(args,"--show")>=0);
+            TasksWorkspace.ExerciseProcessPriority();
+        }
+    }
+}
+
+sealed partial class TasksWorkspace
+{
+    internal static void ExerciseProcessPriority()
+    {
+        string name=@"Local\sTools-ProcessControls-"+Guid.NewGuid().ToString("N");
+        using(var stop=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name))
+        using(var ready=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name+".ready"))
+        using(var child=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--priority-peer "+name){
+            UseShellExecute=false,CreateNoWindow=true}))
+        {
+            try
+            {
+                ProcessWorkspaceTests.Check(ready.WaitOne(5000),"the fixture finished loading");
+                long started=child.StartTime.ToFileTimeUtc();
+                ProcessWorkspaceTests.Check(LoadedItems(child.Id,started,false).Contains("TID "),"read the fixture's live threads");
+                using(var current=Process.GetCurrentProcess())
+                    ProcessWorkspaceTests.Check(LoadedItems(current.Id,current.StartTime.ToFileTimeUtc(),true)
+                        .IndexOf("ProcessWorkspace.exe",StringComparison.OrdinalIgnoreCase)>=0,"read live module names");
+                IntPtr handle=OpenProcess(0x1200,false,child.Id);
+                ProcessWorkspaceTests.Check(handle!=IntPtr.Zero,"accessible independent test process");
+                try
+                {
+                    uint original=GetPriorityClass(handle);
+                    ProcessWorkspaceTests.Check(original!=0,"read child priority");
+                    uint temporary=original==0x4000?0x20u:0x4000u;
+                    ProcessWorkspaceTests.Check(SetPriorityClass(handle,temporary) && GetPriorityClass(handle)==temporary,
+                        "change priority of the chosen run");
+                    ProcessWorkspaceTests.Check(SetPriorityClass(handle,original),"restore fixture priority");
+                    if(GetActiveProcessorGroupCount()==1)
+                    {
+                        UIntPtr current,allowed;
+                        if(GetProcessAffinityMask(handle,out current,out allowed))
+                        {
+                            using(var form=new ProcessControlDialog("Приоритет и ЦП",child.Id,original,current,allowed,true))
+                                ProcessWorkspaceTests.Check(form.Mask==current.ToUInt64() && form.Priority==original,
+                                    "restore current processor selection in the dialog");
+                        }
+                    }
+                }
+                finally {CloseHandle(handle);}
+            }
+            finally {stop.Set();if(!child.WaitForExit(3000))child.Kill();}
+        }
+        Console.WriteLine("Process priority and affinity UI verified.");
     }
 }
 

@@ -245,19 +245,18 @@ internal sealed class Mark
     }
     internal void SetLens(Point first,Point end,Rectangle view)
     {
-        int w=Math.Abs(end.X-first.X),h=Math.Abs(end.Y-first.Y);
-        int desired=Math.Min(w,h);
-        if(desired<3)
-            desired=Math.Max(w,h)<4?Math.Max(3,Math.Min(54,Math.Min(view.Width,view.Height)/4)):Math.Max(w,h);
         var middle=new Point((first.X+end.X)/2,(first.Y+end.Y)/2);
-        // Keep enough room for at least 2x, even in a narrow crop.
-        Sample=Centred(middle,Math.Min(desired,Math.Min(view.Width,view.Height)/2),view);
+        var selected=Rectangle.Intersect(view,Rectangle.FromLTRB(
+            Math.Min(first.X,end.X),Math.Min(first.Y,end.Y),
+            Math.Max(first.X,end.X),Math.Max(first.Y,end.Y)));
+        Sample=selected.Width>=3 && selected.Height>=3 ? selected :
+            Centred(middle,Math.Max(3,Math.Min(54,Math.Min(view.Width,view.Height)/4)),view);
         ResizeLens(view,middle);
     }
     internal void ResizeLens(Rectangle view,Point center)
     {
         var source=Source(view);
-        int side=Math.Min(source.Width,source.Height)*Math.Max(2,Math.Min(6,Power));
+        int side=Math.Max(source.Width,source.Height)*Math.Max(2,Math.Min(6,Power));
         var target=Centred(center,side,view);
         A=target.Location;
         B=new Point(target.Right,target.Bottom);
@@ -267,13 +266,29 @@ internal sealed class Mark
         int dx=end.X-first.X,dy=end.Y-first.Y;
         int span=Math.Max(Math.Abs(dx),Math.Abs(dy));
         if(Sample.Width<1 || span==0){ResizeLens(view,first);return;}
+        int sourceSize=Math.Max(Sample.Width,Sample.Height);
         int size=Math.Min(Math.Min(view.Width,view.Height),
-            Math.Max(2*Sample.Width,Math.Min(6*Sample.Width,span)));
+            Math.Max(2*sourceSize,Math.Min(6*sourceSize,span)));
         int x=first.X+(dx<0?-size:0),y=first.Y+(dy<0?-size:0);
         A=new Point(Math.Max(view.Left,Math.Min(view.Right-size,x)),
                     Math.Max(view.Top,Math.Min(view.Bottom-size,y)));
         B=new Point(A.X+size,A.Y+size);
-        Power=Math.Max(2,Math.Min(6,(int)Math.Round((double)size/Sample.Width)));
+        Power=Math.Max(2,Math.Min(6,(int)Math.Round((double)size/sourceSize)));
+    }
+    internal void ConnectLens(Graphics g,Rectangle view,float width)
+    {
+        Rectangle area=Box,source=Source(view);
+        if(!Valid || source.IsEmpty || source.IntersectsWith(area))return;
+        var a=new PointF(source.X+source.Width/2f,source.Y+source.Height/2f);
+        var b=new PointF(area.X+area.Width/2f,area.Y+area.Height/2f);
+        float dx=b.X-a.X,dy=b.Y-a.Y;
+        float start=Math.Min(dx==0?float.MaxValue:source.Width/2f/Math.Abs(dx),
+                             dy==0?float.MaxValue:source.Height/2f/Math.Abs(dy));
+        float finish=RoundLens ? area.Width/2f/(float)Math.Sqrt(dx*dx+dy*dy) :
+            Math.Min(dx==0?float.MaxValue:area.Width/2f/Math.Abs(dx),
+                     dy==0?float.MaxValue:area.Height/2f/Math.Abs(dy));
+        using(var line=new Pen(Color,width){DashStyle=DashStyle.Dash})
+            g.DrawLine(line,a.X+dx*start,a.Y+dy*start,b.X-dx*finish,b.Y-dy*finish);
     }
     internal void DrawLens(Graphics g,Bitmap pixels,Rectangle view,Point origin)
     {
@@ -291,7 +306,12 @@ internal sealed class Mark
                 g.SetClip(shape,CombineMode.Intersect);
                 g.InterpolationMode=InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode=PixelOffsetMode.Half;
-                g.DrawImage(pixels,area,source,GraphicsUnit.Pixel);
+                float scale=Math.Min(area.Width/(float)source.Width,area.Height/(float)source.Height);
+                float width=source.Width*scale,height=source.Height*scale;
+                var sample=new RectangleF(area.X+(area.Width-width)/2,area.Y+(area.Height-height)/2,width,height);
+                if(width<area.Width || height<area.Height)
+                    using(var fill=new SolidBrush(Color.FromArgb(24,26,30)))g.FillPath(fill,shape);
+                g.DrawImage(pixels,sample,source,GraphicsUnit.Pixel);
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 rim.Alignment=PenAlignment.Inset;
                 g.DrawPath(rim,shape);
@@ -473,6 +493,8 @@ internal sealed class ShotDocument : IDisposable
             using(var excerpt=Canvas.Clone(sample,PixelFormat.Format32bppArgb))
             using(var g=Graphics.FromImage(Canvas))
             {
+                g.SetClip(View);
+                mark.ConnectLens(g,View,Math.Max(1,mark.Weight));
                 g.SetClip(clip);
                 mark.DrawLens(g,excerpt,View,sample.Location);
             }

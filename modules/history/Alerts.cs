@@ -12,8 +12,12 @@ sealed class LaunchFilter
     internal bool Accept(string kind,string name)
     {
         if(kind!="Запуск" && kind!="Выход")return false;
-        if(Mode==1 && kind!="Запуск" || Mode==2 && kind!="Выход")return false;
+        if((Mode==1 || Mode==3) && kind!="Запуск" || Mode==2 && kind!="Выход")return false;
         return !Muted.Contains(ProcessTransitions.Clean(name));
+    }
+    internal bool AcceptSignature(SignatureStatus? status)
+    {
+        return Mode!=3 || status==SignatureStatus.Unsigned || status==SignatureStatus.Untrusted;
     }
     internal void Add(string name)
     {
@@ -31,7 +35,7 @@ sealed class LaunchFilter
             throw new InvalidDataException("Проверьте список исключений для оповещений.");
         string[] lines=File.ReadAllLines(path);
         int mode;
-        if(lines.Length==0 || !Int32.TryParse(lines[0],out mode) || mode<0 || mode>2)
+        if(lines.Length==0 || !Int32.TryParse(lines[0],out mode) || mode<0 || mode>3)
             throw new InvalidDataException("Не удалось прочитать режим оповещений.");
         var result=new LaunchFilter { Mode=mode };
         foreach(string name in lines.Skip(1))result.Add(name);
@@ -78,10 +82,25 @@ partial class Tool
         }
     }
 
+    void MuteLaunch(string name)
+    {
+        try
+        {
+            var updated=new LaunchFilter{Mode=noticeRules.Mode};
+            updated.Muted.UnionWith(noticeRules.Muted);
+            updated.Add(name);
+            updated.Save(filterFile);
+            noticeRules=updated;
+            ResetNotices();
+        }
+        catch(Exception e){Warn(e.GetBaseException().Message);}
+    }
+
     sealed class LaunchDialog : Orbit
     {
         readonly MediaCheck show=new MediaCheck("Показывать оповещения",239);
-        readonly MediaChoice mode=new MediaChoice("Оповещения",276,"Запуски и завершения","Только запуски","Только завершения");
+        readonly MediaChoice mode=new MediaChoice("Оповещения",276,"Запуски и завершения","Только запуски","Только завершения",
+            "Без подписи или недоверенная");
         readonly MediaChoice muted=new MediaChoice("Нет исключений",380);
         readonly TextBox edit=new TextBox { MaxLength=512,AccessibleName="Имя процесса" };
         readonly MediaButton remove;

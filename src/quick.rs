@@ -132,7 +132,11 @@ impl State {
     fn quick_audio(&self, ui: &Hub) {
         let mut data = Vec::new();
         if !self.quick.audio_failed {
-            for item in endpoints(self.quick_items("audio")) {
+            for item in self.quick_items("audio").iter().filter(|item| {
+                available_row(item)
+                    && !item.0.starts_with("app:")
+                    && hub::routes::virtual_id(&item.1).is_some()
+            }) {
                 let mut d = row(item);
                 d.output = item.0.starts_with("out:");
                 d.primary = primary(item);

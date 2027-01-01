@@ -200,8 +200,47 @@ partial class Tool : Orbit
         catch(Exception e) { Warn(e.Message); }
         finally { picking=false; }
     }
+    delegate IntPtr PreviewHook(int code,IntPtr message,IntPtr data);
+    [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetWindowsHookEx(int type,PreviewHook callback,IntPtr module,uint thread);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr message,IntPtr data);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    IntPtr keyboard;
+    PreviewHook previewHook;
+    System.Threading.Mutex uniquePreview;
+    bool ownsPreview;
+    Keys suppressed=Keys.None;
+
+    IntPtr PreviewKey(int code,IntPtr message,IntPtr data)
+    {
+        if(code<0)return CallNextHookEx(keyboard,code,message,data);
+        int kind=message.ToInt32();
+        var key=(Keys)Marshal.ReadInt32(data);
+        if(suppressed!=Keys.None && key==suppressed)
+        {
+            if(kind==0x101 || kind==0x105)suppressed=Keys.None;
+            return new IntPtr(1);
+        }
+        if((kind==0x100 || kind==0x104) && key==EffectiveKey(Keys.Space) &&
+           (Marshal.ReadInt32(data,8)&0x10)==0 && !Visible && !picking && !querying && Enabled &&
+           CurrentModifiers()==EffectiveModifiers(Keys.Space))
+        {
+            IntPtr origin=GetForegroundWindow();
+            if(CanPreview(origin))
+            {
+                suppressed=key;
+                held=true;
+                BeginInvoke((Action)delegate{if(!Visible && !querying && origin==GetForegroundWindow())OpenSelection(origin);});
+                return new IntPtr(1);
+            }
+        }
+        return CallNextHookEx(keyboard,code,message,data);
+    }
+
     protected override void StartModule()
     {
+        uniquePreview=new System.Threading.Mutex(true,@"Local\sTools.QuickPreview",out ownsPreview);
+        if(!ownsPreview)throw new InvalidOperationException("Быстрый просмотр уже запущен.");
         AutoScaleMode=AutoScaleMode.None;
         FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual;
@@ -234,6 +273,11 @@ partial class Tool : Orbit
                 page=pages=0;
             }
         };
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+        {
+            previewHook=PreviewKey;
+            keyboard=SetWindowsHookEx(13,previewHook,GetModuleHandle(null),0);
+        }
         Every(32, Tick);
     }
     protected override bool ProcessCmdKey(ref Message message, Keys key)
@@ -327,7 +371,16 @@ partial class Tool : Orbit
             prev.Dispose();
         if (!text.IsDisposed) text.Clear();
     }
-    protected override void StopModule() { generation++; Clear(); }
+    protected override void StopModule()
+    {
+        if(keyboard!=IntPtr.Zero){UnhookWindowsHookEx(keyboard);keyboard=IntPtr.Zero;}
+        if(uniquePreview!=null)
+        {
+            if(ownsPreview)uniquePreview.ReleaseMutex();
+            uniquePreview.Dispose();uniquePreview=null;
+        }
+        generation++;Clear();
+    }
     void Turn(int delta)
     {
         if (files.Length != 0 && page + delta >= 0 && page + delta < pages)
@@ -344,8 +397,8 @@ partial class Tool : Orbit
             "\r\n\r\nCtrl + O    Выбрать файл       Esc    Закрыть");
         Reveal();
     }
-    // Observe edges only. No global hook or registered hotkey: keystrokes in
-    // other apps remain theirs, and a visible preview never queries a selection.
+    // A visible preview never queries a selection. The hook consumes only
+    // the configured preview chord when a file list in Explorer has focus.
     bool ShouldOpen(bool trigger,bool space,bool escape,uint modifiers)
     {
         bool start=trigger && !held;
@@ -367,14 +420,21 @@ partial class Tool : Orbit
         var key=EffectiveKey(Keys.Space);
         bool space=Down(Keys.Space);
         bool trigger=key==Keys.Space?space:key!=Keys.None && Down(key);
+        if(suppressed!=Keys.None)return;
         if(!ShouldOpen(trigger,space,Visible && Down(Keys.Escape),CurrentModifiers()))return;
-        IntPtr h = GetForegroundWindow();
-        if (!ExplorerView.Supported(ClassOf(h)))
-            return;
-        var info = new GUI { size = Marshal.SizeOf(typeof(GUI)) };
-        if (!GetGUIThreadInfo(0, ref info) || info.caret != IntPtr.Zero ||
-            !new[] { "DirectUIHWND", "SysListView32" }.Contains(ClassOf(info.focus)))
-            return;
+        if(keyboard!=IntPtr.Zero)return; // The hook owns opening; polling still handles dismissal.
+        var window=GetForegroundWindow();
+        if(CanPreview(window))OpenSelection(window);
+    }
+    bool CanPreview(IntPtr window)
+    {
+        if(!ExplorerView.Supported(ClassOf(window)))return false;
+        var info=new GUI { size=Marshal.SizeOf(typeof(GUI)) };
+        return GetGUIThreadInfo(0,ref info) && info.caret==IntPtr.Zero &&
+            new[]{"DirectUIHWND","SysListView32"}.Contains(ClassOf(info.focus));
+    }
+    void OpenSelection(IntPtr h)
+    {
         querying=true;
         try { PreviewExplorer(h); }
         catch (FileNotFoundException)

@@ -121,6 +121,44 @@ static class LocalSpeech
             }
             throw new IOException("Недопустимое перенаправление при загрузке.");
         }
+        bool FetchWindows(string path,System.Threading.CancellationToken stop,Action<int> progress)
+        {
+            if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return false;
+            var native=Path.Combine(Environment.SystemDirectory,"curl.exe");
+            if(!File.Exists(native))return false;
+            var uri=new Uri(Url);
+            if(!Allowed(uri))throw new IOException("Недопустимый адрес пакета речи.");
+            var info=new ProcessStartInfo(native,"-q -fsSL --proto =https --proto-redir =https --max-redirs 5 "+
+                "--retry 2 --connect-timeout 20 --max-time 900 --max-filesize "+Size+
+                " -o \""+path+"\" \""+uri.AbsoluteUri+"\"") {
+                CreateNoWindow=true,UseShellExecute=false
+            };
+            using(var fetch=Process.Start(info))
+            {
+                try
+                {
+                    int last=-1;
+                    while(!fetch.WaitForExit(150))
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        if(!File.Exists(path))continue;
+                        long bytes=new FileInfo(path).Length;
+                        if(bytes>Size)throw new IOException("Файл больше ожидаемого.");
+                        int value=(int)(bytes*100/Size);
+                        if(value!=last)progress(last=value);
+                    }
+                    stop.ThrowIfCancellationRequested();
+                    if(fetch.ExitCode!=0)
+                        throw new IOException("Не удалось скачать пакет речи. Код curl "+fetch.ExitCode+".");
+                }
+                finally
+                {
+                    if(!fetch.HasExited){fetch.Kill();fetch.WaitForExit(1000);}
+                }
+            }
+            return true;
+        }
+
         public void Install(string folder, string source, System.Threading.CancellationToken stop, Action<int> progress)
         {
             stop.ThrowIfCancellationRequested();
@@ -135,7 +173,10 @@ static class LocalSpeech
                 }
             }
             try {
-                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+                if(source==null && FetchWindows(temp,stop,progress)) {
+                    using(var downloaded=File.OpenRead(temp))Verify(downloaded,stop);
+                }
+                else using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
                     using (var response = source==null ? Download(new Uri(Url),stop) : null)
                     using (var registration = stop.Register(delegate { if (response!=null) response.Close(); }))
                     using (var input = response == null ? File.OpenRead(source) : response.GetResponseStream()) {

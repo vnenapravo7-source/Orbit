@@ -391,9 +391,13 @@ partial class Tool : MonitorWorkspace
                 }).ToArray());
                 if(closing || IsDisposed || versionAtRequest!=noticeVersion || !recording || !launchAlerts)
                     continue;
-                activity.OfferProcesses(items.Select((item,index)=>new ActivityBanner.Notice(
-                    item.kind+"   ·   "+item.name+"   ·   PID "+item.pid,item.kind=="Запуск",
-                    item.start>0?(Action)(()=>FocusRun(item)):Activity,status[index])));
+                var accepted=items.Select((item,index)=>new {Item=item,Signature=status[index]})
+                    .Where(entry=>noticeRules.AcceptSignature(entry.Signature))
+                    .Select(entry=>new ActivityBanner.Notice(
+                        entry.Item.kind+"   ·   "+entry.Item.name+"   ·   PID "+entry.Item.pid,entry.Item.kind=="Запуск",
+                        entry.Item.start>0?(Action)(()=>FocusRun(entry.Item)):Activity,entry.Signature,
+                        ()=>MuteLaunch(entry.Item.name))).ToArray();
+                if(accepted.Length>0)activity.OfferProcesses(accepted);
             }
         }
         catch(Exception e)
@@ -579,10 +583,8 @@ partial class Tool : MonitorWorkspace
         toggle=Command("Запись",176,Toggle);
         var resources=Command("Нагрузка",102,Resources);
         notices=Command("Оповещения",135,ConfigureLaunches);
+        Connect("history");
         buttons.Controls.AddRange(new Control[]{search,kind,period,reset,toggle,
-#if !HISTORY_COMBINED
-            Connect("history"),
-#endif
             info,only,Command("CSV",73,delegate { log.Export(this,"history"); }),
             jump,resources,Command("Очистить",99,ClearHistory),notices,alerts});
         explanations.SetToolTip(notices,"Выбрать события для уведомлений и исключить отдельные приложения.");
@@ -652,7 +654,7 @@ partial class Tool : MonitorWorkspace
         historyTab.Highlighted=true;
         explanations.SetToolTip(historyTab,HotkeyLabel(Keys.I));
         explanations.SetToolTip(tasksTab,HotkeyLabel(Keys.T));
-        tabs.Controls.AddRange(new Control[]{historyTab,tasksTab,Connect("history")});
+        tabs.Controls.AddRange(new Control[]{historyTab,tasksTab});
         Controls.AddRange(new Control[]{historyPage,tasksPage,tabs});
 #else
         Controls.AddRange(new Control[]{body,metrics,devices,buttons});
@@ -1645,10 +1647,11 @@ sealed class ActivityBanner : Form
         internal readonly string Text;
         internal readonly bool? Start;
         internal readonly Action Open;
+        internal readonly Action Mute;
         internal readonly SignatureStatus? Signature;
-        internal Notice(string text,bool? start,Action open,SignatureStatus? signature=null)
+        internal Notice(string text,bool? start,Action open,SignatureStatus? signature=null,Action mute=null)
         {
-            Text=text; Start=start; Open=open; Signature=signature;
+            Text=text; Start=start; Open=open; Signature=signature;Mute=mute;
         }
         internal string Badge
         {
@@ -1665,14 +1668,17 @@ sealed class ActivityBanner : Form
         }
     }
     readonly Timer expiry=new Timer { Interval=5500 };
+    readonly ToolTip actionHelp=new ToolTip{InitialDelay=380};
     readonly Action activate;
     readonly Stopwatch shown=new Stopwatch();
     readonly List<Notice> lines=new List<Notice>();
     Font noticeFont;
     Notice pressed;
+    bool pressedMute;
+    bool hoverMute;
     int hover=-1;
     int total,em;
-    int RowHeight { get { return em*3/2; } }
+    int RowHeight { get { return em*5/2; } }
     Rectangle close;
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     internal static bool Allowed()
@@ -1715,7 +1721,9 @@ sealed class ActivityBanner : Form
         Hide();
         total=0;
         hover=-1;
+        if(hoverMute){hoverMute=false;actionHelp.SetToolTip(this,"");}
         pressed=null;
+        pressedMute=false;
         lines.Clear();
     }
     internal void Offer(IEnumerable<string> messages)
@@ -1771,16 +1779,26 @@ sealed class ActivityBanner : Form
         for(int i=0;i<lines.Count;i++)if(p.Y<2*em+(i+1)*RowHeight)return i;
         return -1;
     }
+    Rectangle MuteBounds(int row)
+    {
+        return new Rectangle(Width-5*em/2,2*em+row*RowHeight+em/3,3*em/2,3*em/2);
+    }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         int next=RowAt(e.Location);
         if(next!=hover) { hover=next; Invalidate(); }
+        bool mute=next>=0 && lines[next].Mute!=null && MuteBounds(next).Contains(e.Location);
+        if(mute!=hoverMute)
+        {
+            hoverMute=mute;
+            actionHelp.SetToolTip(this,mute?"Отключить оповещения этого приложения":"");
+        }
     }
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        hover=-1;Invalidate();
+        hover=-1;hoverMute=false;actionHelp.SetToolTip(this,"");Invalidate();
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1788,7 +1806,7 @@ sealed class ActivityBanner : Form
         g.Clear(BackColor);
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         MediaStyle.Pill(g,new Rectangle(0,0,Width-1,Height-1),em,MediaStyle.Surface,MediaStyle.Edge);
-        var title=total==1?"sTools   ·   Событие":"sTools   ·   Событий   "+total;
+        var title=total==1?"Событие sTools":"События sTools   ·   "+total;
         MediaStyle.Draw(g,title,Font,new Rectangle(em,0,Width-3*em,2*em),MediaStyle.Sub);
         int x=close.Left+em,y=em,r=em/4;
         using(var line=new Pen(MediaStyle.Sub,Math.Max(1f,em/10f)))
@@ -1800,27 +1818,43 @@ sealed class ActivityBanner : Form
         {
             var item=lines[i];
             int top=2*em+i*RowHeight;
-            if(i==hover)
-                using(var brush=new SolidBrush(Color.FromArgb(42,MediaStyle.Accent)))
-                    g.FillRectangle(brush,em/2,top,Width-em,RowHeight);
             Color color=!item.Start.HasValue?MediaStyle.Sub:item.Start.Value?
                 (MediaStyle.Dark?Color.Turquoise:Color.Teal):(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick);
-            using(var brush=new SolidBrush(color))g.FillEllipse(brush,em,top+em/2,em/2,em/2);
+            var row=new Rectangle(em/2,top,Width-em,RowHeight-em/3);
+            MediaStyle.Pill(g,row,em/2,i==hover?MediaStyle.Field:MediaStyle.Surface,MediaStyle.Edge);
+            var icon=new Rectangle(em,top+em/3,em*3/2,em*3/2);
+            MediaStyle.Pill(g,icon,icon.Width/2,Color.FromArgb(45,color),Color.FromArgb(130,color));
+            MediaStyle.Draw(g,!item.Start.HasValue?"•":item.Start.Value?"▶":"■",Font,icon,color,TextFormatFlags.HorizontalCenter);
             int end=Width-em;
+            if(item.Mute!=null)
+            {
+                var button=MuteBounds(i);
+                MediaStyle.Pill(g,button,em/3,MediaStyle.Field,MediaStyle.Edge);
+                int cx=button.Left+button.Width/2,cy=button.Top+button.Height/2,radius=Math.Max(4,em/4);
+                using(var glyph=new Pen(MediaStyle.Sub,Math.Max(1f,em/12f)))
+                {
+                    g.DrawPolygon(glyph,new[]{new Point(cx-radius,cy-2),new Point(cx-1,cy-2),
+                        new Point(cx+2,cy-radius),new Point(cx+2,cy+radius),
+                        new Point(cx-1,cy+2),new Point(cx-radius,cy+2)});
+                    g.DrawLine(glyph,cx-radius,cy+radius,cx+radius,cy-radius);
+                }
+                end=button.Left;
+            }
+            const int textInset=3;
             if(item.Signature.HasValue && Width>=16*em)
             {
                 string text=item.Badge;
                 int badgeWidth=TextRenderer.MeasureText(g,text,Font).Width+em;
-                var badge=new Rectangle(end-badgeWidth,top+em/5,badgeWidth,em*11/10);
+                var badge=new Rectangle(end-badgeWidth-em/3,top+em/2,badgeWidth,em*6/5);
                 Color shade=item.Signature==SignatureStatus.Trusted?color:
                     item.Signature==SignatureStatus.Untrusted?(MediaStyle.Dark?Color.LightSalmon:Color.Firebrick):
                     item.Signature==SignatureStatus.Unsigned?(MediaStyle.Dark?Color.Khaki:Color.SaddleBrown):
                     MediaStyle.Sub;
-                MediaStyle.Pill(g,badge,em/3,MediaStyle.Surface,shade);
+                MediaStyle.Pill(g,badge,em/2,Color.FromArgb(25,shade),Color.FromArgb(120,shade));
                 MediaStyle.Draw(g,text,Font,Rectangle.Inflate(badge,-em/3,0),shade,TextFormatFlags.HorizontalCenter);
                 end=badge.Left-em/2;
             }
-            MediaStyle.Draw(g,item.Text,Font,new Rectangle(2*em,top,Math.Max(0,end-2*em),RowHeight),ForeColor);
+            MediaStyle.Draw(g,item.Text,Font,new Rectangle(textInset*em,top,Math.Max(0,end-textInset*em),row.Height),ForeColor);
         }
         MediaStyle.Draw(g,"Открыть журнал  →",Font,new Rectangle(em,Height-2*em,Width-2*em,2*em),MediaStyle.Accent);
     }
@@ -1829,6 +1863,7 @@ sealed class ActivityBanner : Form
         base.OnMouseDown(e);
         int index=RowAt(e.Location);
         pressed=index<0?null:lines[index];
+        pressedMute=pressed!=null && pressed.Mute!=null && MuteBounds(index).Contains(e.Location);
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -1836,14 +1871,16 @@ sealed class ActivityBanner : Form
         int index=RowAt(e.Location);
         var target=index<0?null:lines[index];
         bool same=Object.ReferenceEquals(target,pressed);
-        var open=target==null?activate:target.Open;
+        bool mute=target!=null && target.Mute!=null && MuteBounds(index).Contains(e.Location);
+        var open=target==null?activate:mute?target.Mute:target.Open;
+        same&=mute==pressedMute;
         Dismiss();
         if(same && e.Button==MouseButtons.Left && ClientRectangle.Contains(e.Location) && !close.Contains(e.Location))
             open();
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing)expiry.Dispose();
+        if(disposing){expiry.Dispose();actionHelp.Dispose();}
         base.Dispose(disposing);
         if(disposing && noticeFont!=null)noticeFont.Dispose();
     }

@@ -112,10 +112,8 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
             } else {
                 (-1, false)
             };
-            rows.push(Item(key, title, level, muted));
-            if flow == eCapture {
-                continue;
-            }
+            rows.push(Item(key.clone(), title, level, muted));
+            let endpoint = key;
             let Ok(sessions) = sessions(&d) else { continue };
             for (key, vol, _, pid) in sessions {
                 if our_stream(pid) {
@@ -136,7 +134,7 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
                 if let (Ok(level), Ok(mute)) = (vol.GetMasterVolume(), vol.GetMute()) {
                     rows.push(Item(
                         key,
-                        format!("{app}\n{name}"),
+                        format!("{app}\n{name}\n{endpoint}"),
                         pct(level),
                         mute.as_bool(),
                     ));
@@ -315,8 +313,8 @@ unsafe fn run(r: Request) -> Win<Vec<Item>> {
         guard(&e, r.value.clamp(5, 100) as f32 / 100.)?;
         Ok(vec![])
     } else {
-        if r.action == "prefer" {
-            select(&e, &r.key)?;
+        if matches!(r.action.as_str(), "prefer" | "prefer-calls") {
+            select(&e, &r.key, r.action == "prefer-calls")?;
         }
         enumerate(&e, &r)
     }
@@ -331,10 +329,12 @@ fn listen(
         let result = serde_json::from_str::<Request>(&line)
             .map_err(|e| e.to_string())
             .and_then(|r| {
-                if matches!(r.action.as_str(), "" | "set" | "prefer" | "mute")
-                    || r.action == "mute-set"
-                        && matches!(r.value, 0 | 1)
-                        && (r.key.starts_with("in:") || r.key.starts_with("out:"))
+                if matches!(
+                    r.action.as_str(),
+                    "" | "set" | "prefer" | "prefer-calls" | "mute"
+                ) || r.action == "mute-set"
+                    && matches!(r.value, 0 | 1)
+                    && (r.key.starts_with("in:") || r.key.starts_with("out:"))
                 {
                     run(r)
                 } else {
@@ -467,7 +467,7 @@ pub struct PolicyVtbl {
     ) -> windows::core::HRESULT,
 }
 windows::core::imp::define_interface!(Policy, PolicyVtbl, 0xf8679f50_850a_41cf_9c72_430f290290c8);
-unsafe fn select(e: &IMMDeviceEnumerator, key: &str) -> Win<()> {
+unsafe fn select(e: &IMMDeviceEnumerator, key: &str, calls: bool) -> Win<()> {
     use windows::core::{Error, GUID, HSTRING};
     let (flow, id) = if let Some(id) = key.strip_prefix("out:") {
         (eRender, id)
@@ -501,9 +501,12 @@ unsafe fn select(e: &IMMDeviceEnumerator, key: &str) -> Win<()> {
     let set = |role| {
         (policy.vtable().set)(policy.as_raw(), windows::core::PCWSTR(new.as_ptr()), role).ok()
     };
-    set(eMultimedia)?;
-    set(eConsole)?;
-    if owned(e.GetDefaultAudioEndpoint(flow, eMultimedia)?.GetId()?) != id {
+    let role = if calls { eCommunications } else { eMultimedia };
+    set(role)?;
+    if !calls {
+        set(eConsole)?;
+    }
+    if owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?) != id {
         return Err(Error::from_hresult(E_FAIL));
     }
     Ok(())

@@ -106,7 +106,8 @@ sealed partial class StudioEditor
         pages[0].Body.Controls.AddRange(new Control[]{aspect,crop,cropX,cropY,background,
             Button("Свой фон…",121,SelectImage),clearPicture=Button("Убрать",121,ResetImage),
             padding,radius,shadow,Note("Экспорт"),resolution,quality});
-        pages[1].Body.Controls.AddRange(new Control[]{instrument,magnify,captionBox,colour,duration,fixedRange,help,
+        pages[1].Body.Controls.AddRange(new Control[]{Button("Новая метка",FieldWidth,NewAnnotation),
+            instrument,magnify,captionBox,colour,duration,fixedRange,help,
             annotations,applyMark=Button("Изменить",121,ApplyAnnotation),remove,
             captionSize,Button("Импорт SRT",121,ImportCaptions),Button("Экспорт SRT",121,ExportCaptions)});
         pages[2].Body.Controls.AddRange(new Control[]{
@@ -151,6 +152,14 @@ sealed partial class StudioEditor
         hint.SetToolTip(applyMark,"Изменить текст, цвет или степень приближения. Для изменения времени перетащите метку над кадрами.");
         hint.SetToolTip(fixedRange,"Для новой метки используйте выделение на шкале. При изменении метки её границы заменятся выделением.");
         hint.SetToolTip(crop,"Растянуть до заполнения кадра и обрезать лишнее по краям.");
+    }
+    void NewAnnotation()
+    {
+        selected=-1;
+        caption.Clear();
+        Tools();
+        timeline.SetPlan(plan,doc.Duration,begin,end,selected);
+        Status("Выберите инструмент и поставьте новую метку на видео.");
     }
     void ShowTools()
     {

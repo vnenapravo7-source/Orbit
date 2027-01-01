@@ -6,6 +6,7 @@ using System.Windows.Forms;
 
 static class TimerDialGeometry
 {
+    internal const int ReferenceSize=410, PopupSize=340;
     internal const float Face=47, Inner=57, Outer=131, ActionInner=141, ActionOuter=195, Gap=3;
     internal static float Radius(PointF p) { return (float)Math.Sqrt(p.X*p.X+p.Y*p.Y); }
 
@@ -41,21 +42,36 @@ sealed class TimerDial : Control
 {
     readonly Action<int> launch,edit;
     readonly Action openEditor;
-    readonly PresetCountdown clock;
     IReadOnlyList<TimerPreset> items=new TimerPreset[0];
     int selected=-1,outer=-1;
     bool expanded,tracking,heldCenter,showActions;
-    Font presetFont,actionFont,clockFont;
-
-    internal TimerDial(PresetCountdown value,Action<int> start,Action<int> change,Action presets)
+    Font presetFont,actionFont;
+    readonly Timer animation=new Timer {Interval=16};
+    long opened, branchOpened;
+    internal bool Dark {get;set;}
+    static long Now {get{return System.Diagnostics.Stopwatch.GetTimestamp();}}
+    static float Progress(long timestamp,int ms)
     {
-        clock=value;launch=start;edit=change;openEditor=presets;
+        if(!SystemInformation.IsMenuAnimationEnabled)return 1;
+        float t=Math.Min(1,Math.Max(0,(float)(Now-timestamp)*1000/System.Diagnostics.Stopwatch.Frequency/ms));
+        return 1-(1-t)*(1-t)*(1-t);
+    }
+
+
+    internal TimerDial(Action<int> start,Action<int> change,Action presets)
+    {
+        launch=start;edit=change;openEditor=presets;
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|
             ControlStyles.UserPaint|ControlStyles.Selectable|ControlStyles.ResizeRedraw,true);
         TabStop=true;
         AccessibleName="Круговой таймер";
         AccessibleDescription="Enter открывает пресеты или запускает выбранный. Стрелки выбирают пресет, E открывает редактирование.";
         Cursor=Cursors.Hand;
+        animation.Tick+=delegate {
+            Invalidate();
+            if(Progress(opened,230+Math.Max(0,items.Count-1)*15)>=1 && (!showActions || Progress(branchOpened,150)>=1))
+                animation.Stop();
+        };
     }
 
     internal void UpdatePresets(IReadOnlyList<TimerPreset> newItems)
@@ -68,14 +84,16 @@ sealed class TimerDial : Control
 
     internal void Collapse()
     {
+        animation.Stop();
         expanded=false;selected=outer=-1;tracking=showActions=false;
         if(Capture)Capture=false;
         AccessibilityNotifyClients(AccessibleEvents.Reorder,-1);
         Invalidate();
     }
 
-    void Expand()
+    internal void Expand()
     {
+        opened=Now;animation.Start();
         expanded=true;selected=outer=-1;
         AccessibilityNotifyClients(AccessibleEvents.Reorder,-1);
         Invalidate();
@@ -96,7 +114,7 @@ sealed class TimerDial : Control
         edit(index);
     }
 
-    float DialScale { get { return Math.Max(.05f,Math.Min(Width,Height)/410f); } }
+    float DialScale { get { return Math.Max(.05f,(float)Math.Min(Width,Height)/TimerDialGeometry.ReferenceSize); } }
     PointF Here(Point p) { return new PointF((p.X-Width/2f)/DialScale,(p.Y-Height/2f)/DialScale); }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -110,7 +128,7 @@ sealed class TimerDial : Control
         bool already=expanded;
         if(!expanded)Expand();
         heldCenter=already && radius<=TimerDialGeometry.Face;
-        tracking=true;showActions=false;
+        tracking=true;
         Capture=true;
         Track(p);
     }
@@ -121,17 +139,33 @@ sealed class TimerDial : Control
         if(items.Count==0)return;
         if(radius>=TimerDialGeometry.Inner && radius<=TimerDialGeometry.Outer)
         {
-            selected=TimerDialGeometry.Sector(p,items.Count);
+            int next=TimerDialGeometry.Sector(p,items.Count);
+            if(next!=selected)showActions=false;
+            selected=next;
             outer=-1;
+            // Reveal actions while the pointer still hits the painted sector.
+            if(radius>=TimerDialGeometry.Outer-12)RevealActions();
         }
-        else if(tracking && selected>=0 && radius>=TimerDialGeometry.Outer+5 &&
+        else if(selected>=0 && radius>=TimerDialGeometry.Outer+5 &&
             TimerDialGeometry.Sector(p,items.Count)==selected)
         {
-            showActions=true;
+            RevealActions();
             outer=TimerDialGeometry.Action(p,selected,items.Count);
         }
-        else outer=-1;
+        else
+        {
+            outer=-1;
+            if(radius<TimerDialGeometry.Inner)showActions=false;
+        }
         Invalidate();
+    }
+
+    void RevealActions()
+    {
+        if(showActions)return;
+        branchOpened=Now;
+        showActions=true;
+        animation.Start();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -151,7 +185,8 @@ sealed class TimerDial : Control
         tracking=false;
         Capture=false;
         float radius=TimerDialGeometry.Radius(p);
-        if(action==1)Edit(target);
+        if(items.Count==0 && radius<=TimerDialGeometry.Face)Edit(-1);
+        else if(action==1)Edit(target);
         else if(action==0 || radius>=TimerDialGeometry.Inner && radius<=TimerDialGeometry.Outer && target>=0)
             Start(target);
         else if(radius>TimerDialGeometry.ActionOuter || wasCenter && radius<=TimerDialGeometry.Face)Collapse();
@@ -213,18 +248,19 @@ sealed class TimerDial : Control
         base.OnKeyDown(e);
     }
 
-    static Color Canvas { get { return SystemInformation.HighContrast?SystemColors.Window:MediaStyle.Surface; } }
-    static Color Field { get { return SystemInformation.HighContrast?SystemColors.Control:MediaStyle.Field; } }
-    static Color Line { get { return SystemInformation.HighContrast?SystemColors.WindowText:MediaStyle.Edge; } }
-    static Color Ink { get { return SystemInformation.HighContrast?SystemColors.WindowText:MediaStyle.Text; } }
-    static Color Muted { get { return SystemInformation.HighContrast?SystemColors.WindowText:MediaStyle.Sub; } }
-    static Color Accent { get { return SystemInformation.HighContrast?SystemColors.Highlight:MediaStyle.Accent; } }
-    static Color SelectedText { get { return SystemInformation.HighContrast?SystemColors.HighlightText:MediaStyle.OnPrimary; } }
+    internal static readonly Color MaskColor=Color.FromArgb(1,2,3);
+    Color Field { get { return SystemInformation.HighContrast?SystemColors.Control:Dark?Color.FromArgb(44,48,59):Color.FromArgb(250,248,244); } }
+    Color Line { get { return SystemInformation.HighContrast?SystemColors.WindowText:Dark?Color.FromArgb(70,74,85):Color.FromArgb(201,195,187); } }
+    Color Ink { get { return SystemInformation.HighContrast?SystemColors.WindowText:Dark?Color.FromArgb(236,238,243):Color.FromArgb(37,37,40); } }
+    Color Muted { get { return SystemInformation.HighContrast?SystemColors.WindowText:Dark?Color.FromArgb(170,175,187):Color.FromArgb(91,86,80); } }
+    Color Accent { get { return SystemInformation.HighContrast?SystemColors.Highlight:Dark?Color.FromArgb(239,102,83):Color.FromArgb(232,90,71); } }
+    Color Active { get { return SystemInformation.HighContrast?SystemColors.Highlight:Dark?Color.FromArgb(57,37,35):Color.FromArgb(81,42,38); } }
+    Color SelectedText { get { return SystemInformation.HighContrast?SystemColors.HighlightText:Color.FromArgb(255,244,238); } }
 
     void ClearFonts()
     {
         if(presetFont==null)return;
-        presetFont.Dispose();actionFont.Dispose();clockFont.Dispose();
+        presetFont.Dispose();actionFont.Dispose();
         presetFont=null;
     }
 
@@ -256,12 +292,14 @@ sealed class TimerDial : Control
 
     void ArcAction(Graphics g,float start,float width,int action,string text)
     {
-        using(var path=Wedge(TimerDialGeometry.ActionInner,TimerDialGeometry.ActionOuter,start+1,width-2))
-        using(var fill=new SolidBrush(action==outer?Accent:Field))
+        float progress=Progress(branchOpened,150);
+        float edgeRadius=TimerDialGeometry.ActionInner+Math.Max(1f,progress*(TimerDialGeometry.ActionOuter-TimerDialGeometry.ActionInner));
+        using(var path=Wedge(TimerDialGeometry.ActionInner,edgeRadius,start+1,width-2))
+        using(var fill=new SolidBrush(action==outer?Active:Field))
         using(var edge=new Pen(action==outer?Accent:Line))
         {
             g.FillPath(fill,path);g.DrawPath(edge,path);
-            Label(g,text,actionFont,action==outer?SelectedText:Ink,
+            if(progress>.64f)Label(g,text,actionFont,action==outer?SelectedText:Ink,
                 TimerDialGeometry.Polar(168,start+width/2),Math.Min(84,4.5f*width*.55f));
         }
     }
@@ -269,26 +307,40 @@ sealed class TimerDial : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g=e.Graphics;
-        g.Clear(Canvas);
+        g.Clear(MaskColor);
         g.SmoothingMode=SmoothingMode.AntiAlias;
         g.TranslateTransform(Width/2f,Height/2f);
-        g.ScaleTransform(DialScale,DialScale);
+        float scale=DialScale*(expanded?.78f+.22f*Progress(opened,190):1);
+        g.ScaleTransform(scale,scale);
         if(presetFont==null)
         {
             presetFont=AppTypeface.Create(15);
             actionFont=AppTypeface.Create(14);
-            clockFont=AppTypeface.Create(23);
         }
         int count=items.Count;
         if(expanded && count>0)
         {
             float sweep=360f/count;
+            using(var tick=new Pen(Line))
+            {
+                for(int i=0;i<60;i++)
+                {
+                    if(i>=60*Progress(opened,230))break;
+                    float angle=-90+i*6;
+                    g.DrawLine(tick,TimerDialGeometry.Polar(134,angle),TimerDialGeometry.Polar(i%5==0?140:137,angle));
+                }
+            }
             for(int i=0;i<count;i++)
             {
+                float motion=Progress(opened+i*System.Diagnostics.Stopwatch.Frequency*15/1000,190);
+                if(motion<=.01f)continue;
+                var slice=g.Save();
+                g.RotateTransform((motion-1)*17);
+                g.ScaleTransform(.65f+.35f*motion,.65f+.35f*motion);
                 float start=TimerDialGeometry.SectorBegin(i,count);
                 using(var path=Wedge(TimerDialGeometry.Inner,TimerDialGeometry.Outer,start+1.5f,sweep-3))
-                using(var fill=new SolidBrush(i==selected?Accent:Field))
-                using(var line=new Pen(i==selected?Accent:Line))
+                using(var fill=new SolidBrush(i==selected?Active:Field))
+                using(var line=new Pen(i==selected?Accent:Line,i==selected?2:1))
                 {
                     g.FillPath(fill,path);g.DrawPath(line,path);
                     float angle=start+sweep/2;
@@ -299,8 +351,9 @@ sealed class TimerDial : Control
                     Label(g,TimerPreset.Duration(items[i].Seconds),actionFont,i==selected?color:Muted,
                         new PointF(text.X,text.Y+10),width);
                 }
+                g.Restore(slice);
             }
-            if(tracking && showActions && selected>=0)
+            if(showActions && selected>=0)
             {
                 float start=TimerDialGeometry.SectorBegin(selected,count);
                 ArcAction(g,start,sweep/2,0,"Старт");
@@ -309,19 +362,15 @@ sealed class TimerDial : Control
         }
         using(var fill=new SolidBrush(Field))g.FillEllipse(fill,Circle(TimerDialGeometry.Face));
         using(var edge=new Pen(Focused?Accent:Line,Focused?2:1))g.DrawEllipse(edge,Circle(TimerDialGeometry.Face));
-        if(clock.Preset==null)
+        if(expanded && selected>=0 && selected<count)
         {
-            DrawClock(g);
-            Label(g,expanded?"Свернуть":"Пресеты",actionFont,Ink,new PointF(0,23),78);
+            Label(g,TimerPreset.Duration(items[selected].Seconds),presetFont,Ink,new PointF(0,-6),82);
+            Label(g,items[selected].Name,actionFont,Muted,new PointF(0,14),78);
         }
         else
         {
-            using(var progress=new Pen(Accent,3)){progress.StartCap=progress.EndCap=LineCap.Round;
-                float arc=(float)(360*clock.Fraction);
-                if(arc>0)g.DrawArc(progress,Circle(TimerDialGeometry.Face-4),-90,arc);
-            }
-            Label(g,TimerPreset.Duration(clock.SecondsLeft),clockFont,Ink,new PointF(0,-6),83);
-            Label(g,expanded?"Свернуть":"Пресеты",actionFont,Muted,new PointF(0,18),79);
+            DrawClock(g);
+            Label(g,items.Count==0?"Добавить":expanded?"Закрыть":"Пресеты",actionFont,Ink,new PointF(0,23),78);
         }
     }
 
@@ -390,6 +439,6 @@ sealed class TimerDial : Control
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if(disposing)ClearFonts();
+        if(disposing){ animation.Dispose();ClearFonts(); }
     }
 }

@@ -19,18 +19,18 @@ static class MintTheme
             Dark=(value&1)!=0;
             Enabled=(value&2)!=0 && !SystemInformation.HighContrast;
             Matrix=(value&4)!=0;
-            Base=Tone(0x151619,0xf5f6f8,0x1b1d21,0xe9e6e2);
-            Card=Tone(0x202226,0xffffff,0x292c31,0xffffff);
-            Low=Tone(0x414650,0xd7dbe0,0x0f1013,0xc7c2bd);
-            Edge=Tone(0x353941,0xdfe2e7,0x393b42,0xd1ccc8);
-            Text=Tone(0xf3f4f6,0x202328,0xf5f4f3,0x262528);
-            Sub=Tone(0xb2b7c0,0x575f69,0xbbbcc2,0x625f60);
-            Accent=Tone(0x83dcca,0x006b60,0xff794e,0xbc3710);
-            Primary=Tone(0xe5e8ee,0x222831,0xff794e,0xce4014);
-            Tint=Tone(0x343b43,0xe7edf0,0x382923,0xf5ded3);
-            Hover=Tone(0x2c3037,0xeef0f4,0x32363d,0xf6f3ef);
-            OnPrimary=Tone(0x1b2025,0xffffff,0x321308,0xffffff);
-            Well=Tone(0x282b31,0xfafbfc,0x16181c,0xf7f6f4);
+            Base=Tone(0x242031,0xf9f8fc,0x1b1d21,0xe9e6e2);
+            Card=Tone(0x2d283d,0xffffff,0x292c31,0xffffff);
+            Low=Tone(0x544965,0xccc6d9,0x0f1013,0xc7c2bd);
+            Edge=Tone(0x453d59,0xdedbe6,0x393b42,0xd1ccc8);
+            Text=Tone(0xf6efff,0x252035,0xf5f4f3,0x262528);
+            Sub=Tone(0xc0b5d2,0x665f77,0xbbbcc2,0x625f60);
+            Accent=Tone(0xd4bdff,0x553d91,0xff794e,0xbc3710);
+            Primary=Tone(0xdecaff,0x4c3586,0xff794e,0xce4014);
+            Tint=Tone(0x413357,0xeee9fb,0x382923,0xf5ded3);
+            Hover=Tone(0x393149,0xf3effa,0x32363d,0xf6f3ef);
+            OnPrimary=Tone(0x261a3d,0xffffff,0x321308,0xffffff);
+            Well=Tone(0x302940,0xf5f2fa,0x16181c,0xf7f6f4);
         }
         // Same order as Theme in controls.slint.
         Color Tone(int mintNight,int mintDay,int night,int day)
@@ -290,7 +290,8 @@ abstract class Orbit : Form
         return GetAsyncKeyState((int)k) < 0;
     }
     protected static string Root =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sTools");
+        Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ??
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sTools");
     static bool Dark { get { return MintTheme.Dark; } }
     protected static Color Surface { get { return MintTheme.Base; } }
     protected static Color Ink { get { return MintTheme.Text; } }
@@ -496,7 +497,7 @@ abstract class Orbit : Form
                 return false;
             case 0x0084: // WM_NCHITTEST
                 if (!framed) return false;
-                int edge = !fixedSize && WindowState == FormWindowState.Normal
+                int edge = !fullscreen && !fixedSize && WindowState == FormWindowState.Normal
                     ? HitEdge(PointToClient(new Point(unchecked((int)m.LParam.ToInt64()))), ClientSize, windowDpi)
                     : 0;
                 m.Result = (IntPtr)(edge == 0 ? 1 : edge); // HTCLIENT, or a resize edge
@@ -691,6 +692,60 @@ abstract class Orbit : Form
             ? FormWindowState.Normal : FormWindowState.Maximized;
     }
 
+    bool fullscreen;
+    Rectangle beforeFullscreen;
+    FormWindowState beforeFullscreenState;
+    TitleAction leaveFullscreen;
+
+    void SetFullscreen(bool value)
+    {
+        if(!framed || fixedSize || !MaximizeBox || fullscreen==value)return;
+        if(value)
+        {
+            var screen=Screen.FromControl(this);
+            beforeFullscreenState=WindowState;
+            beforeFullscreen=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            fullscreen=true;
+            WindowState=FormWindowState.Normal;
+            title.Hide();
+            leaveFullscreen=new TitleAction(CaptionCommand.Maximize) {
+                Dock=DockStyle.None,Anchor=AnchorStyles.Top|AnchorStyles.Right,
+                Size=new Size(ThemePixels(36),ThemePixels(34))
+            };
+            leaveFullscreen.Restoring(true);
+            leaveFullscreen.Click+=delegate { SetFullscreen(false); };
+            Controls.Add(leaveFullscreen);
+            Bounds=screen.Bounds;
+            leaveFullscreen.Location=new Point(ClientSize.Width-leaveFullscreen.Width-ThemePixels(8),ThemePixels(6));
+            leaveFullscreen.BringToFront();
+        }
+        else
+        {
+            fullscreen=false;
+            Controls.Remove(leaveFullscreen);
+            leaveFullscreen.Dispose();
+            leaveFullscreen=null;
+            title.Show();
+            var area=Screen.FromRectangle(beforeFullscreen).WorkingArea;
+            var size=new Size(Math.Min(beforeFullscreen.Width,area.Width),Math.Min(beforeFullscreen.Height,area.Height));
+            Bounds=new Rectangle(
+                Math.Max(area.Left,Math.Min(beforeFullscreen.Left,area.Right-size.Width)),
+                Math.Max(area.Top,Math.Min(beforeFullscreen.Top,area.Bottom-size.Height)),size.Width,size.Height);
+            WindowState=beforeFullscreenState==FormWindowState.Maximized?beforeFullscreenState:FormWindowState.Normal;
+        }
+        UpdateCorners();
+    }
+
+    protected override bool ProcessCmdKey(ref Message message,Keys key)
+    {
+        if((key==Keys.F11 && framed && !fixedSize && MaximizeBox) || (key==Keys.Escape && fullscreen))
+        {
+            SetFullscreen(!fullscreen);
+            return true;
+        }
+        return base.ProcessCmdKey(ref message,key);
+    }
+
     protected Control CaptionTools {get;set;}
     protected int ThemePixels(int logical) { return (logical*windowDpi+48)/96; }
     protected void ReplaceCaptionTools(Control next)
@@ -808,7 +863,7 @@ abstract class Orbit : Form
     void UpdateCorners()
     {
         if(!framed || preparing || changingDpi || !Windows || !IsHandleCreated || IsDisposed || WindowState==FormWindowState.Minimized)return;
-        if(WindowState==FormWindowState.Maximized)
+        if(fullscreen || WindowState==FormWindowState.Maximized)
         {
             roundedSize=Size.Empty;
             if(Region!=null)Region=null;
@@ -1107,8 +1162,11 @@ abstract class Orbit : Form
         switch(id)
         {
             case "capture":return "SWMF";
-            case "clicker":case "studio":return "PX";
-            case "voice":return "X";
+            case "clicker":return "PX";
+            case "studio":return "RPXLFSWAQHCMU";
+            case "home":return "Q";
+            case "voice":return "XDLT";
+            case "timer":return "TC";
             default:return "";
         }
     }
@@ -1313,6 +1371,7 @@ abstract class Orbit : Form
         base.WndProc(ref m);
     }
     struct NativeRect { public int left, top, right, bottom; }
+#if !TIMER_FORK
     [STAThread]
     static int Main(string[] args)
     {
@@ -1371,6 +1430,7 @@ abstract class Orbit : Form
             // The hub owns one process per module. Key IPC by its PID so that
             // an orphan from a previous launch cannot receive this window request.
             int self = Process.GetCurrentProcess().Id;
+            using (var full = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,IpcPrefix+"full-"+self))
             using (var signal = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
                                                                      IpcPrefix + "open-" + self))
             {
@@ -1405,6 +1465,11 @@ abstract class Orbit : Form
                                 if(theme!=null)app.ApplyTheme(theme.ReadByte(0));
                                 char code=app.TakeAction(Environment.TickCount);
                                 if(code!=0)app.CatalogAction(code,pid);
+                                else if(full.WaitOne(0))
+                                {
+                                    app.Open();
+                                    app.SetFullscreen(true);
+                                }
                                 else if(signal.WaitOne(0))app.Open();
                             }
                             catch (Exception ex) { Warn(ex.Message); }
@@ -1440,4 +1505,5 @@ abstract class Orbit : Form
         }
         return Environment.ExitCode;
     }
+#endif
 }

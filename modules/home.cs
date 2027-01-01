@@ -36,6 +36,7 @@ partial class Tool : Orbit
     HouseData data;
     Timer timer;
     bool confirming,building,stopping,resizing;
+    string renderedCards;
     string Home {get{return houses.SelectedIndex>0 && houses.SelectedIndex<=homeIds.Length?
                              homeIds[houses.SelectedIndex-1]:"";}}
     string Room {get{return rooms.SelectedIndex>0 && rooms.SelectedIndex<=roomIds.Length?
@@ -43,7 +44,7 @@ partial class Tool : Orbit
     public Tool()
     {
         Text="sTools · Умный дом";
-        Size=new Size(930,595);MinimumSize=new Size(728,430);
+        Size=new Size(738,500);MinimumSize=new Size(665,426);
         connect=new MediaButton("Подключить",133,()=>Send(null),true);
         update=new MediaButton("Обновить",110,()=>Send(null));
         logout=new MediaButton("Выйти",84,Logout);
@@ -129,6 +130,14 @@ partial class Tool : Orbit
         timer=Every(1000,RefreshWhenDue);
         RestoreToken();
     }
+    protected override void CatalogAction(char action,int pid)
+    {
+        if(action=='Q' && connected && data!=null && !stopping) {
+            RefreshQuick();
+            quick.Show(Cursor.Position);
+        }
+    }
+
     protected override void Open()
     {
         Reveal();
@@ -325,17 +334,30 @@ partial class Tool : Orbit
     void BuildCards(bool reset)
     {
         if(data==null || building)return;
+        var visible=data.Items.Values.Where(Matches).OrderByDescending(Favorite)
+            .ThenBy(t=>t.Location).ThenBy(t=>t.Name).ToArray();
+        string signature=page+"\n"+new JavaScriptSerializer().Serialize(visible.Select(item=>new[]{
+            item.Key,item.Name,item.Location,item.Status,Favorite(item).ToString(),
+            State(Switch(item.Data)).ToString()
+        }).ToArray());
+        if(!reset && signature==renderedCards)return;
+        renderedCards=signature;
         building=true;
         cards.Body.SuspendLayout();
         try
         {
             ClearCards();
             for(int i=0;i<categories.Length;i++)categories[i].Highlighted=page==i;
-            foreach(var item in data.Items.Values.Where(Matches).OrderByDescending(Favorite)
-                .ThenBy(t=>t.Location).ThenBy(t=>t.Name))
+            foreach(var item in visible)
             {
                 var target=item;
-                var tile=new Tile(target,Favorite(target),()=>ShowTarget(target));
+                Action show=delegate { Target current;if(data!=null && data.Items.TryGetValue(target.Key,out current))ShowTarget(current); };
+                Action<bool> set=on=> {
+                    Target current;
+                    if(data!=null && data.Items.TryGetValue(target.Key,out current) && Current(current))
+                        Send(Command.Action(current,Power,"on",on));
+                };
+                var tile=new Tile(target,Favorite(target),show,set);
                 help.SetToolTip(tile,target.Title+"\n"+target.Status);
                 cards.Body.Controls.Add(tile);
             }

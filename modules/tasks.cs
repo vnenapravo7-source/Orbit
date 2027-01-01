@@ -12,9 +12,9 @@ using System.Net;
 using System.Threading.Tasks;
 
 #if HISTORY_COMBINED
-sealed class TasksWorkspace : MonitorWorkspace
+sealed partial class TasksWorkspace : MonitorWorkspace
 #else
-class Tool : MonitorWorkspace
+partial class Tool : MonitorWorkspace
 #endif
 {
 #if HISTORY_COMBINED
@@ -306,6 +306,9 @@ class Tool : MonitorWorkspace
         KeyPreview=true;
         KeyDown+=(s,e)=> MonitorKey(e);
 #endif
+#if !HISTORY_COMBINED
+        Connect("tasks");
+#endif
         var top=MediaStyle.Row();
         layout.SelectedIndexChanged+=delegate { view.ToStart();Render(); };
         var pause=Command("Пауза",122,delegate {});
@@ -324,13 +327,11 @@ class Tool : MonitorWorkspace
         top.Controls.AddRange(new Control[]{search,scope,layout,pause,
             Command("Сброс",87,delegate { SetOwners(null,null,""); scope.SelectedIndex=0; filter.Clear(); view.ToStart(); Render(); }),
             Command("CSV",70,delegate { view.Export(WorkspaceOwner,"processes"); }),
-#if !HISTORY_COMBINED
-            Connect("tasks"),
-#endif
             details,SelectedAction("Папка",86,ShowFolder),
             SelectedAction("История",98,History),files,
             Command("Автозагрузка",147,delegate { Process.Start("ms-settings:startupapps"); }),
-            Command("Ограничения",148,ManageRules),closeWindow});
+            Command("Ограничения",148,ManageRules),
+            SelectedAction("Приоритет и ЦП",141,ProcessControls),closeWindow});
         AllowDrop=true;
         DragEnter+=(s,e)=>{e.Effect=DropFile(e.Data)==null?DragDropEffects.None:DragDropEffects.Copy;};
         DragDrop+=(s,e)=>{string file=DropFile(e.Data);if(file!=null)FindOwners(file);};
@@ -441,11 +442,13 @@ class Tool : MonitorWorkspace
         readonly TextBox ports=new TextBox { ReadOnly=true,Dock=DockStyle.Fill,Multiline=true,BorderStyle=BorderStyle.None,
             ScrollBars=ScrollBars.Vertical,AccessibleName="Порты и соединения" };
         readonly MediaChoice mode=new MediaChoice("Показатель",165,"ЦП","GPU","ОЗУ","Чтение","Запись");
+        readonly MediaChoice inspection=new MediaChoice("Сведения о процессе",154,"Соединения","Модули","Потоки");
         readonly Chart plot=new Chart { Height=96,Dock=DockStyle.Top,Cursor=Cursors.Cross,AccessibleName="График последних двух минут" };
         readonly Timer timer=new Timer { Interval=900 };
         readonly string version;
         Sample[] chart=new Sample[0];
         int cursor=-1;
+        Row latest;
         static Label Caption(int height)
         {
             return new Label { Height=height,Dock=DockStyle.Top,UseMnemonic=false,
@@ -461,9 +464,10 @@ class Tool : MonitorWorkspace
             Size=new Size(730,610);
             var file=new TextBox { ReadOnly=true,Text=path,Multiline=true,Height=48,Dock=DockStyle.Top,
                 BorderStyle=BorderStyle.None,AccessibleName="Файл программы" };
-            var title=Caption(36);
-            title.ForeColor=MediaStyle.Sub;
-            title.Text="Адреса и порты";
+            var title=MediaStyle.Row();
+            title.Controls.Add(inspection);
+            inspection.SelectedIndexChanged+=delegate { Inspect(); };
+            inspection.SelectionRepeated+=delegate { Inspect(); };
             var tools=MediaStyle.Row();
             tools.Controls.AddRange(new Control[]{mode,
                 new MediaButton("Родитель",139,()=>DialogResult=DialogResult.Yes) { Enabled=parent },
@@ -496,15 +500,36 @@ class Tool : MonitorWorkspace
         }
         void Set(Row row)
         {
+            latest=row;
             summary.Text=version+"\r\nЦП  "+Sample.Format(row.cpu,0)+"    ·    GPU  "+Sample.Format(row.gpu,1)+
                 "    ·    ОЗУ  "+Sample.Format(row.memory>0?row.memory:-1,2)+"    ·    Потоки  "+(row.threads>0?row.threads.ToString():"—");
+            if(inspection.SelectedIndex==0)Connections();
+            chart=row.samples==null?new Sample[0]:row.samples.ToArray();
+            DrawReading();
+            plot.Invalidate();
+        }
+        void Connections()
+        {
+            if(latest==null)return;
+            var row=latest;
             string addresses=String.IsNullOrWhiteSpace(row.endpoints)?"":row.endpoints.Replace(", ","\r\n");
             if(!String.IsNullOrWhiteSpace(row.networkNote))addresses=row.networkNote.Trim()+"\r\n"+addresses;
             if(addresses.Length==0)addresses="Нет доступных соединений.";
             if(ports.Text!=addresses)ports.Text=addresses;
-            chart=row.samples==null?new Sample[0]:row.samples.ToArray();
-            DrawReading();
-            plot.Invalidate();
+        }
+        async void Inspect()
+        {
+            int kind=inspection.SelectedIndex;
+            ports.AccessibleName=inspection.SelectedItem.ToString();
+            if(kind==0){Connections();return;}
+            var row=latest;
+            if(row==null)return;
+            inspection.Enabled=false;
+            ports.Text="Читаю сведения о процессе…";
+            string result;
+            try {result=await Task.Run(()=>LoadedItems(row.id,row.start,kind==1));}
+            catch(Exception e) {result=e.GetBaseException().Message;}
+            if(!IsDisposed){ports.Text=result;inspection.Enabled=true;}
         }
         int Selected()
         {

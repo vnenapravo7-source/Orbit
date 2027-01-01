@@ -59,7 +59,7 @@ internal sealed class Portable : IDisposable
             return BitConverter.ToString(sha.Hash).Replace("-","").ToLowerInvariant();
         }
     }
-    bool Matches(string path,long size,string hash)
+    internal bool Matches(string path,long size,string hash)
     {
         if(!File.Exists(path))return false;
         CheckLink(path);
@@ -80,20 +80,45 @@ internal sealed class Portable : IDisposable
         Directory.CreateDirectory(path);
         CheckLink(path);
     }
+    internal string InstallResource(string resource,string destination)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        DirectoryFor(Path.GetDirectoryName(destination));
+        using(var input=typeof(Portable).Assembly.GetManifestResourceStream(resource))
+        {
+            if(input==null)throw new InvalidDataException("В сборке отсутствует ресурс "+resource+".");
+            string digest=CheckedHash(input);
+            if(Matches(destination,input.Length,digest))return digest;
+            string temporary=destination+"."+Guid.NewGuid().ToString("N")+".new";
+            try
+            {
+                input.Position=0;
+                using(var output=File.Open(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    Copy(input,output,input.Length);
+                stop.Token.ThrowIfCancellationRequested();
+                Replace(temporary,destination);
+                return digest;
+            }
+            finally { if(File.Exists(temporary))File.Delete(temporary); }
+        }
+    }
     // Only the pinned r5 asset may use the GitHub API. Never allow arbitrary
     // API routes, metadata, or untrusted header values from module settings.
     internal sealed class CurlFailure : IOException
     {
         internal readonly int Code;
         internal CurlFailure(int code)
-            :base("Не удалось загрузить релиз с GitHub (curl "+code+"). Проверьте сеть и системные сертификаты.")
+            :base("Не удалось скачать пакет (curl "+code+"). Проверьте сеть и системные сертификаты.")
         { Code=code; }
     }
     internal void Fetch(string url,long size,string digest,string path)
     {
         stop.Token.ThrowIfCancellationRequested();
         if(String.IsNullOrEmpty(url) || !(url.StartsWith("https://github.com/",StringComparison.Ordinal) ||
-             url.StartsWith("https://raw.githubusercontent.com/vnenapravo7-source/Orbit/",StringComparison.Ordinal)) ||
+             url.StartsWith("https://raw.githubusercontent.com/vnenapravo7-source/Orbit/",StringComparison.Ordinal) ||
+             url=="https://nodejs.org/dist/v22.20.0/win-x64/node.exe" ||
+             url.StartsWith("https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9/",StringComparison.Ordinal) ||
+             url.StartsWith("https://storage.googleapis.com/bergamot-models-sandbox/0.3.3/",StringComparison.Ordinal)) ||
             url.IndexOfAny(new[]{' ','"', '\n','\r','?','#','\\'})>=0 || size<=0 || size>256*1024*1024)
             throw new InvalidDataException("Неверная ссылка на релиз.");
         DirectoryFor(Path.GetDirectoryName(path));
@@ -186,7 +211,7 @@ internal sealed class Portable : IDisposable
         }
         return normalized;
     }
-    internal void Extract(string archive,string digest,string root,long maximum)
+    internal void Extract(string archive,string digest,string root,long maximum,Predicate<string> include=null)
     {
         stop.Token.ThrowIfCancellationRequested();
         DirectoryFor(root);
@@ -204,6 +229,7 @@ internal sealed class Portable : IDisposable
                     string key=Members(entry.FullName);
                     if(!names.Add(key) || entry.Length>maximum)throw new InvalidDataException("Повреждённый архив.");
                     maximum-=entry.Length;
+                    if(include!=null && !include(key))continue;
                     string dest=root;
                     bool dir=entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\");
                     string[] parts=key.Split('/');
@@ -398,7 +424,7 @@ internal sealed class Portable : IDisposable
         }
     }
 
-    internal void RemoveArchive(string home,string archiveName,string folder,string digest,bool cat)
+    internal void RemoveArchive(string home,string archiveName,string folder,string digest,bool cat,Predicate<string> include=null)
     {
         stop.Token.ThrowIfCancellationRequested();
         using(var tree=new CleanTree(home))
@@ -419,6 +445,7 @@ internal sealed class Portable : IDisposable
                     {
                         stop.Token.ThrowIfCancellationRequested();
                         string key=Members(entry.FullName);
+                        if(include!=null && !include(key))continue;
                         if(entry.FullName.EndsWith("/")||entry.FullName.EndsWith("\\"))
                         {
                             if(!cat)tree.Folder(dest+"/"+key);
@@ -455,7 +482,7 @@ internal sealed class Portable : IDisposable
                 }
                 tree.EmptyDirectories();
                 stop.Token.ThrowIfCancellationRequested();
-                CleanTree.Erase(file.SafeFileHandle,archiveName);
+                if(include==null)CleanTree.Erase(file.SafeFileHandle,archiveName);
             }
             tree.EmptyDirectories();
         }

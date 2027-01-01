@@ -202,39 +202,44 @@ impl State {
         if page != "routing" {
             return;
         }
-        let bus = ui.get_bus().clamp(0, 2) as usize;
-        let active = plan.target(bus, items);
-        let list = plan.list(bus, items);
-        let rows: Vec<_> = list
-            .iter()
-            .map(|id| {
-                let item = items.iter().find(|r| r.0 == *id);
+        let columns = std::array::from_fn::<_, 3, _>(|bus| {
+            let active = plan.target(bus, items);
+            let mut primary = Vec::new();
+            let mut excluded = Vec::new();
+            for id in plan.list(bus, items) {
+                let item = items.iter().find(|r| r.0 == id);
                 let name = item
                     .map(|r| endpoint_name(&r.1))
-                    .or_else(|| plan.labels.get(id).map(|s| s.as_str()))
+                    .or_else(|| plan.labels.get(&id).map(String::as_str))
                     .unwrap_or("Неизвестное устройство");
-                RouteRow {
-                    key: id.as_str().into(),
+                let hidden = plan.is_excluded(bus, &id);
+                let selected = active.as_ref() == Some(&id);
+                let row = RouteRow {
+                    key: id.into(),
                     title: name.into(),
                     online: item.is_some(),
-                    selected: active.as_ref() == Some(id),
-                    excluded: plan.is_excluded(bus, id),
+                    selected,
+                    excluded: hidden,
+                };
+                if hidden {
+                    excluded.push(row);
+                } else {
+                    primary.push(row);
                 }
+            }
+            RouteColumn {
+                primary: Rc::new(VecModel::from(primary)).into(),
+                excluded: Rc::new(VecModel::from(excluded)).into(),
+            }
+        });
+        let old = ui.get_route_columns();
+        if old.row_count() != 3
+            || !old.iter().zip(&columns).all(|(a, b)| {
+                a.primary.iter().eq(b.primary.iter()) && a.excluded.iter().eq(b.excluded.iter())
             })
-            .collect();
-        if !ui.get_priorities().iter().eq(rows.iter().cloned()) {
-            ui.set_priorities(Rc::new(VecModel::from(rows)).into());
+        {
+            ui.set_route_columns(Rc::new(VecModel::from(columns.to_vec())).into());
         }
-        let apps: Vec<_> = plan
-            .assignments
-            .iter()
-            .filter(|(_, group)| **group as usize == bus + 1)
-            .map(|(name, _)| slint::SharedString::from(name.as_str()))
-            .collect();
-        if !ui.get_assigned().iter().eq(apps.iter().cloned()) {
-            ui.set_assigned(Rc::new(VecModel::from(apps)).into());
-        }
-        ui.set_cycle_key(shortcuts::label(shortcuts::cycle(&self.db, bus)).into());
         ui.set_cycle_all_key(shortcuts::label(shortcuts::cycle_all(&self.db)).into());
         ui.set_routing_note(self.router.status.message.as_str().into());
     }
@@ -247,6 +252,8 @@ impl State {
         let all_outputs = action == "route-cycle-all";
         let bus = if all_outputs {
             0
+        } else if action == "route-drop" {
+            (value / 10000).clamp(0, 2) as usize
         } else if action == "route-cycle" {
             value.clamp(0, 2) as usize
         } else {
@@ -279,25 +286,22 @@ impl State {
                     return Err("Нет другого выхода, разрешённого для обоих каналов".into());
                 }
             }
-            "route-move" => {
-                let mut order = next.list(bus, items);
-                let i = order
-                    .iter()
-                    .position(|k| k == key)
-                    .ok_or("Устройство отключено")?;
-                let dest = i.saturating_add_signed(value as isize).min(order.len() - 1);
-                order.swap(i, dest);
-                next.priority[bus] = order;
-            }
-            "route-exclude" => {
-                if !next.list(bus, items).iter().any(|device| device == key) {
-                    return Err("Неизвестное устройство".into());
+            "route-drop" => {
+                let list = next.list(bus, items);
+                if !list.iter().any(|id| id == key) {
+                    return Err("Устройство отключено".into());
                 }
-                if next.is_excluded(bus, key) {
-                    next.excluded[bus].retain(|k| k != key);
-                } else {
-                    next.excluded[bus].push(key.to_owned());
-                }
+                let hidden = value % 10000 >= 5000;
+                let index = (value % 5000).max(0) as usize;
+                let (mut included, mut excluded): (Vec<_>, Vec<_>) = list
+                    .into_iter()
+                    .filter(|id| id != key)
+                    .partition(|id| !next.is_excluded(bus, id));
+                let lane = if hidden { &mut excluded } else { &mut included };
+                lane.insert(index.min(lane.len()), key.to_owned());
+                next.excluded[bus] = excluded.clone();
+                included.extend(excluded);
+                next.priority[bus] = included;
             }
             "route-forget" => {
                 next.priority[bus].retain(|k| k != key);

@@ -5,6 +5,7 @@ use windows::Win32::{
     Graphics::Gdi::*,
     UI::{HiDpi::*, WindowsAndMessaging::GetCursorPos},
 };
+mod nvidia;
 
 fn identity(key: &str) -> &str {
     key.strip_prefix("shade:")
@@ -237,7 +238,7 @@ fn geometry(
     }
 }
 
-fn pending_level(item: &Item, pending: &VecDeque<Request>) -> i32 {
+pub(super) fn pending_level(item: &Item, pending: &VecDeque<Request>) -> i32 {
     if item.2 < 0 || item.0.starts_with("shade:") {
         return item.2;
     }
@@ -457,6 +458,14 @@ impl State {
             }
             // Consecutive wheel events should accumulate while the driver reads
             // back the last write. Only the view advances, not the hardware cache.
+            if ui.get_page() == "brightness" {
+                let current = ui.get_devices();
+                if let Some((i, mut screen)) = current.iter().enumerate().find(|(_, d)| d.key == id)
+                {
+                    screen.level = v;
+                    current.set_row_data(i, screen);
+                }
+            }
             let model = self.fly.get_screens();
             if let Some((i, mut screen)) = model.iter().enumerate().find(|(_, d)| d.key == id) {
                 screen.level = v;
@@ -490,6 +499,25 @@ impl State {
         let name = alias(&self.db, key).map_err(err)?;
         ui.set_display_name(name.unwrap_or_default().into());
         ui.set_display_id(key.into());
+        let source = ui
+            .get_display_tiles()
+            .iter()
+            .find(|tile| tile.key == key)
+            .map(|tile| tile.source)
+            .unwrap_or_default();
+        let options: Vec<slint::SharedString> = display_modes(&source)
+            .iter()
+            .map(|mode| mode_label(mode).into())
+            .collect();
+        ui.set_display_signal(signal_depth(&source).into());
+        let depths = nvidia::choices(&source)
+            .into_iter()
+            .map(|bits| format!("{bits} бит/канал").into())
+            .collect::<Vec<slint::SharedString>>();
+        ui.set_display_depths(Rc::new(VecModel::from(depths)).into());
+        ui.set_display_source(source);
+        ui.set_display_modes(Rc::new(VecModel::from(options)).into());
+
         ui.set_minimum(self.pref(&format!("lo/{key}"), 0));
         ui.set_maximum(self.pref(&format!("hi/{key}"), 100));
         self.go(ui, "display")
@@ -592,6 +620,250 @@ pub fn connect(ui: &Hub, panel: &BrightPanel) {
             ui.invoke_nav("brightness".into());
         }
     });
+}
+
+fn display_number(source: &str) -> i32 {
+    source
+        .to_ascii_uppercase()
+        .strip_prefix(r"\\.\DISPLAY")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_default()
+}
+
+fn label_number(label: &str) -> i32 {
+    let lowercase = label.to_lowercase();
+    lowercase
+        .rsplit_once("экран ")
+        .and_then(|(_, tail)| {
+            tail.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+pub fn topology(ui: &Hub, items: &[Item]) {
+    let screens = shade::desktop();
+    let left = screens
+        .iter()
+        .map(|(_, r)| r.left)
+        .min()
+        .unwrap_or_default();
+    let top = screens.iter().map(|(_, r)| r.top).min().unwrap_or_default();
+    let mut tiles: Vec<_> = screens
+        .iter()
+        .map(|(source, r)| {
+            let number = display_number(source);
+            let key = items
+                .iter()
+                .find(|row| {
+                    row.0
+                        .strip_prefix("shade:")
+                        .and_then(|s| s.split_once('|'))
+                        .is_some_and(|(name, _)| name.eq_ignore_ascii_case(source))
+                })
+                .or_else(|| {
+                    if number > 0 {
+                        items.iter().find(|row| label_number(&row.1) == number)
+                    } else {
+                        None
+                    }
+                });
+            DisplayTile {
+                key: key.map_or_else(Default::default, |item| item.0.as_str().into()),
+                source: source.as_str().into(),
+                number,
+                left: r.left - left,
+                top: r.top - top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            }
+        })
+        .collect();
+    tiles.sort_by_key(|t| t.number);
+    ui.set_desktop_width(tiles.iter().map(|t| t.left + t.width).max().unwrap_or(1));
+    ui.set_desktop_height(tiles.iter().map(|t| t.top + t.height).max().unwrap_or(1));
+    if !ui.get_display_tiles().iter().eq(tiles.iter().cloned()) {
+        ui.set_display_tiles(Rc::new(VecModel::from(tiles)).into());
+    }
+}
+
+fn display_modes(source: &str) -> Vec<DEVMODEW> {
+    use windows::core::HSTRING;
+    if !shade::desktop().iter().any(|(id, _)| id == source) {
+        return Vec::new();
+    }
+    let source = HSTRING::from(source);
+    let mut modes = Vec::new();
+    for index in 0..2048 {
+        let mut mode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe { EnumDisplaySettingsW(&source, ENUM_DISPLAY_SETTINGS_MODE(index), &mut mode) }
+            .as_bool()
+        {
+            break;
+        }
+        let fields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        if mode.dmFields.contains(fields)
+            && mode.dmPelsWidth >= 640
+            && mode.dmPelsHeight >= 480
+            && mode.dmDisplayFrequency > 1
+            && mode.dmBitsPerPel >= 16
+        {
+            mode.dmFields = fields;
+            modes.push(mode);
+        }
+    }
+    modes.sort_by_key(mode_key);
+    modes.dedup_by_key(|m| mode_key(m));
+    modes
+}
+
+fn mode_key(mode: &DEVMODEW) -> (u32, u32, u32, u32) {
+    (
+        mode.dmPelsWidth,
+        mode.dmPelsHeight,
+        mode.dmDisplayFrequency,
+        mode.dmBitsPerPel,
+    )
+}
+
+fn mode_label(mode: &DEVMODEW) -> String {
+    let (w, h, hz, bpp) = mode_key(mode);
+    format!("{w} × {h} · {hz} Гц · {bpp} бит/пиксель")
+}
+
+fn signal_depth(source: &str) -> String {
+    let mut depths = hub::display_paths::active()
+        .iter()
+        .filter(|p| hub::display_paths::source(p).is_some_and(|id| id.eq_ignore_ascii_case(source)))
+        .filter_map(hub::display_paths::signal_depth)
+        .collect::<Vec<_>>();
+    depths.sort_unstable();
+    depths.dedup();
+    if depths.is_empty() {
+        return "Глубина выходного сигнала · нет данных от Windows".into();
+    }
+    let values = depths
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(" / ");
+    format!("Глубина выходного сигнала · {values} бит на канал")
+}
+
+pub struct ModeChange {
+    change: DisplayChange,
+    started: std::time::Instant,
+}
+enum DisplayChange {
+    Resolution(ResolutionChange),
+    Color(nvidia::ColorChange),
+}
+struct ResolutionChange {
+    source: String,
+    original: DEVMODEW,
+    new: DEVMODEW,
+    pending: bool,
+}
+impl ModeChange {
+    pub fn remaining(&self) -> i32 {
+        15i32.saturating_sub(self.started.elapsed().as_secs().min(15) as i32)
+    }
+}
+impl Drop for ResolutionChange {
+    fn drop(&mut self) {
+        if self.pending {
+            if let Err(e) = set_mode(&self.source, &self.original, CDS_TYPE(0)) {
+                eprintln!("Не удалось вернуть режим монитора: {e}");
+            }
+        }
+    }
+}
+
+fn set_mode(source: &str, mode: &DEVMODEW, flags: CDS_TYPE) -> Status {
+    let name = windows::core::HSTRING::from(source);
+    let result = unsafe { ChangeDisplaySettingsExW(&name, Some(mode), None, flags, None) };
+    if result == DISP_CHANGE_SUCCESSFUL {
+        Ok(())
+    } else {
+        Err(format!("Windows отклонила видеорежим ({})", result.0))
+    }
+}
+
+impl State {
+    pub(super) fn test_display_mode(&mut self, ui: &Hub, label: &str) -> Status {
+        if ui.get_page() != "display" || self.display_mode.is_some() {
+            return Err("Сначала завершите предыдущую проверку.".into());
+        }
+        let source = ui.get_display_source().to_string();
+        let new = display_modes(&source)
+            .into_iter()
+            .find(|mode| mode_label(mode) == label)
+            .ok_or("Режим недоступен")?;
+        let name = windows::core::HSTRING::from(source.as_str());
+        let mut original = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe { EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut original) }.as_bool() {
+            return Err("Не удалось прочитать текущий режим.".into());
+        }
+        original.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        set_mode(&source, &new, CDS_TEST)?;
+        set_mode(&source, &new, CDS_TYPE(0))?;
+        self.display_mode = Some(ModeChange {
+            change: DisplayChange::Resolution(ResolutionChange {
+                source,
+                original,
+                new,
+                pending: true,
+            }),
+            started: std::time::Instant::now(),
+        });
+        ui.set_display_seconds(15);
+        Ok(())
+    }
+
+    pub(super) fn test_display_depth(&mut self, ui: &Hub, label: &str) -> Status {
+        if ui.get_page() != "display" || self.display_mode.is_some() {
+            return Err("Сначала завершите предыдущую проверку.".into());
+        }
+        let bits = label
+            .strip_suffix(" бит/канал")
+            .and_then(|v| v.parse().ok())
+            .ok_or("Недоступная глубина цвета")?;
+        let color = nvidia::ColorChange::start(&ui.get_display_source(), bits)?;
+        self.display_mode = Some(ModeChange {
+            change: DisplayChange::Color(color),
+            started: std::time::Instant::now(),
+        });
+        ui.set_display_seconds(15);
+        Ok(())
+    }
+
+    pub(super) fn end_display_mode(&mut self, ui: &Hub, keep: bool) -> Status {
+        let Some(mode) = self.display_mode.take() else {
+            return Ok(());
+        };
+        ui.set_display_seconds(0);
+        let keep = keep && mode.remaining() > 0;
+        match mode.change {
+            DisplayChange::Resolution(mut change) => {
+                if keep {
+                    set_mode(&change.source, &change.new, CDS_UPDATEREGISTRY)?;
+                } else {
+                    set_mode(&change.source, &change.original, CDS_TYPE(0))?;
+                }
+                change.pending = false;
+            }
+            DisplayChange::Color(change) => change.finish(keep)?,
+        }
+        self.go(ui, "brightness")
+    }
 }
 
 // Enumerate independently of the DDC/WMI worker, including when it times out.

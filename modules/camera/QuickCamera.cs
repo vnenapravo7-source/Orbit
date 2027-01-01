@@ -105,7 +105,7 @@ sealed class QuickCamera
         }
     }
 
-    internal const int Width=320,Height=180,Bytes=Width*Height*3;
+    internal const int Width=960,Height=540,Bytes=Width*Height*3;
     internal static unsafe void Render(Bitmap filtered,byte[] dest,int offset)
     {
         // Composite cutouts on opaque black. Never copy RGB behind alpha=0.
@@ -154,9 +154,10 @@ partial class Tool
     byte[] QuickPacket(int status,Bitmap filtered=null)
     {
         int count=filtered==null?0:QuickCamera.Bytes;
-        string header=String.Format(CultureInfo.InvariantCulture,"Q {0} {1} {2} {3} {4} {5} {6}\n",
+        string header=String.Format(CultureInfo.InvariantCulture,"Q {0} {1} {2} {3} {4} {5} {6} {7}\n",
             status,session==null?0:1,quickPreview?1:0,Selected(Effect.Framing)?1:0,
-            mode.SelectedIndex==(int)Backdrop.Blur?blur.Value:0,boostBlur.Checked?diffusion.Value:-1,count);
+            mode.SelectedIndex==(int)Backdrop.Blur?blur.Value:0,boostBlur.Checked?diffusion.Value:-1,count,
+            Selected(Effect.VideoMatte)?1:0);
         byte[] packet=new byte[header.Length+count];
         Encoding.ASCII.GetBytes(header,0,header.Length,packet,0);
         if(filtered!=null)QuickCamera.Render(filtered,packet,header.Length);
@@ -236,6 +237,17 @@ partial class Tool
                 if(session==null){quickPreview=quickOwner=false;return 1;}
             }
             else if(!quickPreview){quickPreview=true;Configure(false,freshDisplay:true);}
+        }
+        else if(command=="snapshot")
+        {
+            if(!quickPreview || !quickReady || session==null || hidden || quickOriginal)return QuickStatus();
+            Snapshot(false);
+        }
+        else if(command=="rvm=0" || command=="rvm=1")
+        {
+            bool on=command=="rvm=1";
+            if(on && Missing(Effect.VideoMatte)>0)return 7;
+            if(Selected(Effect.VideoMatte)!=on)SetEffect(Effect.VideoMatte,on);
         }
         else if(command=="frame=0" || command=="frame=1")
         {

@@ -85,7 +85,7 @@ partial class Tool
             ui.personInstalled=true;
             check(ui.QuickAction("frame=1")==0 && ui.QuickAction("blur=5")==0 &&
                 ui.QuickAction("blur=100")==0,"available quick controls");
-            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 100 -1 0\n","state header");
+            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 100 -1 0 0\n","state header");
             for(int i=0;i<=100;i++)
             {
                 check(ui.QuickAction("power="+i)==0 && ui.BlurPower==i && ui.boostBlur.Checked,
@@ -93,7 +93,7 @@ partial class Tool
                 check(ui.QuickAction("blur="+Math.Max(5,100-i))==0 && ui.BlurPower==i &&
                     ui.mode.SelectedIndex==(int)Backdrop.Blur && ui.session==null,"independent radius");
             }
-            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 5 100 0\n",
+            check(System.Text.Encoding.ASCII.GetString(ui.QuickPacket(0))=="Q 0 0 0 1 5 100 0 0\n",
                 "explicit 100 differs from off");
             check(ui.QuickAction("frame=0")==0 && ui.QuickAction("blur=0")==0 &&
                 !ui.Selected(Effect.Framing) && ui.mode.SelectedIndex==0,"disable quick controls");
@@ -126,11 +126,11 @@ partial class Tool
                 }
                 var packet=ui.QuickPacket(0,image);
                 int start=Array.IndexOf(packet,(byte)10)+1;
-                check(packet.Length-start==172800,"RGB frame size");
-                int top=start+3*(60*320+160),bottom=start+3*(120*320+160);
+                check(packet.Length-start==QuickCamera.Bytes,"RGB frame size");
+                int top=start+3*((QuickCamera.Height/3)*QuickCamera.Width+QuickCamera.Width/2),bottom=start+3*((QuickCamera.Height*2/3)*QuickCamera.Width+QuickCamera.Width/2);
                 check(packet[top]==255 && packet[top+2]==0 && packet[bottom]==0 && packet[bottom+2]==255,
                     "top down RGB order");
-                check(packet[top-480]==0 && packet[start+3*(10*320+160)]==0,"black bars and transparent cutout");
+                check(packet[top-QuickCamera.Width*3/2]==0 && packet[start+3*(10*QuickCamera.Width+QuickCamera.Width/2)]==0,"black bars and transparent cutout");
             }
         }
 
@@ -148,7 +148,13 @@ partial class Tool
             var previewHandle=ui.preview.Handle;
             var cameraBounds=ui.Bounds;
             var selected=ui.profiles.SelectedIndex;
-            ui.pages[FrameSection].SetExpanded(true);
+            check(ui.pages.All(group=>!group.Visible && !group.Expanded),
+                "camera opens without a settings panel");
+            ui.SelectTab(FrameSection);
+            Application.DoEvents();
+            var workbench=ui.rail.Parent;
+            check(workbench.Visible && workbench.Bottom<=ui.start.Parent.Parent.Top &&
+                ui.pages[FrameSection].Body.Visible,"frame settings open above the toolbar");
             foreach(byte value in new byte[]{0xa3,0xa2,0xa0,0xa1,originalTheme})
             {
                 ui.ApplyTheme(value);
@@ -156,16 +162,21 @@ partial class Tool
                 check(ui.preview.Handle==previewHandle && ui.Bounds==cameraBounds &&
                     ui.profiles.SelectedIndex==selected && ui.pages[FrameSection].Expanded,
                     "live theme preserves preview, geometry, preset and inspector");
-                check(ui.start.Parent!=null && ui.refresh.Parent==ui.start.Parent &&
-                    ui.saveView.Parent==ui.profiles.Parent &&
-                    (ui.targetMode.Parent==ui.devices.Parent)==MintTheme.Enabled &&
-                    (ui.CaptionTools!=null)==MintTheme.Enabled && ui.saveView.Primary==MintTheme.Enabled,
-                    "camera controls follow theme");
+                check(ui.start.Parent!=ui.refresh.Parent && ui.refresh.Parent==ui.devices.Parent &&
+                    ui.saveView.Parent==ui.profiles.Parent && ui.targetMode.Parent.Parent==workbench &&
+                    ui.qualityMode.Parent.Parent==workbench && workbench.Visible,
+                    "theme changes preserve the settings overlay and actions");
             }
-            ui.pages[FrameSection].SetExpanded(false);
+            var key=new Message();
+            check(ui.ProcessCmdKey(ref key,Keys.Escape) && !workbench.Visible &&
+                ui.pages.All(group=>!group.Visible),"Escape closes the overlay");
+            ui.SelectTab(OutputSection);
+            check(workbench.Visible && ui.pages[OutputSection].Body.Visible,
+                "a direct link opens its section from the closed overlay");
+            ui.pages[OutputSection].SetExpanded(false);
             Application.DoEvents();
             check(ui.pages.All(group=>group.Visible && !group.Expanded && !group.Body.Visible),
-                "all settings start folded under reachable headings");
+                "all settings stay reachable once the panel opens");
             foreach(int index in ui.navigation)
             {
                 ui.SelectTab(index);Application.DoEvents();
@@ -252,18 +263,17 @@ partial class Tool
             ui.ApplyView(ui.views[0]);
             ui.Size=ui.MinimumSize;
             Application.DoEvents();
-            int railX=ui.rail.PointToScreen(Point.Empty).X;
-            int previewX=ui.preview.PointToScreen(Point.Empty).X;
-            check(MintTheme.Enabled?railX+ui.rail.Width<=previewX:previewX+ui.preview.Width<=railX,
-                "settings and preview follow selected style");
-            check((ui.CaptionTools!=null)==MintTheme.Enabled,"preset bar follows selected style");
+            var overlayBounds=workbench.RectangleToScreen(workbench.ClientRectangle);
+            var previewBounds=ui.preview.RectangleToScreen(ui.preview.ClientRectangle);
+            check(previewBounds.Contains(overlayBounds) && overlayBounds.Width<previewBounds.Width,
+                "settings float above the full-width preview at the minimum size");
             foreach(Control item in new Control[]{ui.start,ui.refresh,ui.devices,ui.rate,ui.size,
                 ui.targetMode,ui.qualityMode,ui.profiles,ui.saveView,ui.navigate})
                 check(item.Visible && item.Parent.ClientRectangle.Contains(item.Bounds),
                     "minimum width clips "+item.AccessibleName+" "+item.Text);
             ui.ShowTelemetry("1280 × 720 → 2560 × 1440","вход 59,8  ·  экран 59,1 к/с  ·  7,9 мс");
             Application.DoEvents();
-            check(ui.stats.Width==ui.preview.Width && ui.stats.Height>=ui.stats.Font.Height*2,"two-line telemetry at minimum width");
+            check(ui.stats.Width==ui.preview.Width && ui.stats.Text.Contains("экран 59,1"),"full-width telemetry at minimum width");
             ui.Reflow();
             foreach(int index in ui.navigation)ui.pages[index].SetExpanded(true);
             ui.SelectTab(0);Application.DoEvents();ui.Reflow();

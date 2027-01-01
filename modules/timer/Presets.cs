@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -25,7 +24,7 @@ sealed class TimerPreset
 sealed class TimerPresets
 {
     internal const int Limit=8;
-    internal const int MaxSeconds=24*3600-1;
+    internal const int MaxSeconds=240*60;
     const int MaxBytes=8192;
     readonly string file;
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer {MaxJsonLength=MaxBytes,RecursionLimit=8};
@@ -35,10 +34,10 @@ sealed class TimerPresets
     internal static List<TimerPreset> Defaults()
     {
         return new List<TimerPreset> {
-            new TimerPreset {Name="Минута",Seconds=60},
             new TimerPreset {Name="Пауза",Seconds=300},
             new TimerPreset {Name="Перерыв",Seconds=900},
             new TimerPreset {Name="Фокус",Seconds=1500},
+            new TimerPreset {Name="Задача",Seconds=2700},
             new TimerPreset {Name="Час",Seconds=3600}
         };
     }
@@ -46,7 +45,7 @@ sealed class TimerPresets
     internal static bool Valid(TimerPreset item)
     {
         return item!=null && !String.IsNullOrWhiteSpace(item.Name) && item.Name==item.Name.Trim() &&
-            item.Name.Length<=32 && !item.Name.Any(Char.IsControl) && item.Seconds>0 && item.Seconds<=MaxSeconds;
+            item.Name.Length<=32 && !item.Name.Any(Char.IsControl) && item.Seconds>=60 && item.Seconds<=MaxSeconds && item.Seconds%60==0;
     }
 
     static void Check(IEnumerable<TimerPreset> items)
@@ -76,6 +75,9 @@ sealed class TimerPresets
                 using(var reader=new StreamReader(stream,new UTF8Encoding(false,true)))
                 {
                     var items=Json.Deserialize<List<TimerPreset>>(reader.ReadToEnd());
+                    if(items!=null)foreach(var preset in items)
+                        if(preset!=null && preset.Seconds>0 && preset.Seconds<24*3600)
+                            preset.Seconds=Math.Min(MaxSeconds,((preset.Seconds+59)/60)*60);
                     Check(items);
                     return items;
                 }
@@ -105,70 +107,5 @@ sealed class TimerPresets
             else File.Move(temporary,file);
         }
         finally { File.Delete(temporary); }
-    }
-}
-
-sealed class PresetCountdown
-{
-    readonly Func<long> time;
-    readonly long frequency;
-    long target,paused,total;
-    internal TimerPreset Preset { get; private set; }
-    internal bool Running { get; private set; }
-    internal bool Finished { get; private set; }
-    internal bool Active { get { return Preset!=null && !Finished; } }
-    internal long TicksLeft { get { return Running?Math.Max(0,target-time()):paused; } }
-    internal int SecondsLeft { get { return (int)Math.Ceiling((double)TicksLeft/frequency); } }
-    internal double Fraction { get { return total==0?0:Math.Min(1,(double)TicksLeft/total); } }
-
-    internal PresetCountdown():this(Stopwatch.GetTimestamp,Stopwatch.Frequency) {}
-    internal PresetCountdown(Func<long> ticker,long ticksPerSecond)
-    {
-        time=ticker;
-        frequency=ticksPerSecond;
-    }
-
-    internal void Start(TimerPreset preset)
-    {
-        Preset=preset;
-        total=paused=preset.Seconds*frequency;
-        Finished=false;
-        Running=true;
-        target=time()+total;
-    }
-
-    bool Finish()
-    {
-        Running=false;
-        paused=0;
-        Finished=true;
-        return true;
-    }
-
-    internal bool Expire() { return Running && TicksLeft==0 && Finish(); }
-
-    internal bool Toggle()
-    {
-        if(!Active)return false;
-        if(Running)
-        {
-            paused=TicksLeft;
-            if(paused==0)return Finish();
-            Running=false;
-        }
-        else
-        {
-            target=time()+paused;
-            Running=true;
-        }
-        return false;
-    }
-
-    internal void Reset()
-    {
-        Preset=null;
-        Running=false;
-        Finished=false;
-        paused=total=0;
     }
 }

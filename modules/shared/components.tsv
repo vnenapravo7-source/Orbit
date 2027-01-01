@@ -22,12 +22,28 @@ voice	ggml-parakeet-tdt-0.6b-v3-q8_0	Parakeet-q8_0	voice-models/ggml-parakeet-td
 voice	ggml-large-v3-q5_0	large-v3-q5_0	voice-models/ggml-large-v3-q5_0.bin	1081140203	d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1	-
 voice	gigaam-v3	GigaAM v3 · русский	voice-models/gigaam-v3-ru-e2e-ctc-int8.tar.bz2	163282594	20e41e160efa6f2460a7ef6554cdbbb9e8fffb2b92e6bc708e9406bd8b9256ea	-
 voice	gigaam-v3	GigaAM v3 · русский	voice-models/sherpa-onnx-v2.0.4-win-x64-c-api.tar.bz2	7168064	b4bd82e3e7aa3ea41e1f2f086fbcf6bc0189dbef86e7fd1cfc813c90e434e302	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/node.exe	85588976	fdddbf4581e046b8102815d56208d6a248950bb554570b81519a8a5dacfee95d	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/translator.mjs	30661	b46f0ccf834392caf097cf4eed968d72e3ec8a855faaabe1b57bcc5f661994a5	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/worker/bergamot-translator-worker.js	80474	748b2418418a2ffc6e70721aeb10098d8e6fb589ea156b91f4ae8bc3490d8f7a	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/worker/bergamot-translator-worker.wasm	5174294	95a2b58dd6773bf1b3f345d71f9149928b9f75f4ec9c9064c0b3e42c298671b2	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/model.enru.intgemm.alphas.bin	17140836	4a45186a93b8a2dd9301c66a3b3dad580b1bcfa74aadda583ca383f9fe0dea93	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/lex.50.50.enru.s2t.bin	3049096	7bd3e2c0a72286fe1f3da65c56c49a7cd77efa5f1d1a444e2a9e769480b96ff3	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/vocab.enru.spm	937157	feca2d44f01b946c85faba3b15b5eb53344bec84cd14a1a4d4a82ddd774c5edd	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/model.ruen.intgemm.alphas.bin	17140836	3b6a0305e3d232fadd54f5a765365b7b96ad6d8f2e818cba594b02fbd8fadb3d	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/lex.50.50.ruen.s2t.bin	5090836	e6667e22f5f86be4872e3768b7184727f5dd8c9f2ccfb0639baabcb1176f5d11	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/vocab.ruen.spm	936576	aaf9a325c0a988c507d0312cb6ba1a02bac7a370bcd879aedee626a40bfbda78	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/run.mjs	1965	1d001e21dc9de1ab7130e382ad9fdc2c5462946f2be930c8bbaac6d8422cddad	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/worker/translator-worker.js	17282	124c4bf163151a19223b6613e9f1b40315a940437c699a768e6100c558abcb4b	-
+voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/LICENSE-Bergamot	16725	1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5	-
 desktop	smooth	Smooth 0.6.0	Smooth/0.6.0/smooth.exe	4145664	bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8	-
-cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64.zip	12457493	be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd	KuroCat/sphynx-5.2.5-r5/app
+cat	sphynx-legacy	KuroCat Sphynx r5 · прежний архив	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64.zip	12457493	be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd	KuroCat/sphynx-5.2.5-r5/app
+cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-selected.zip	10446485	edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564	KuroCat/sphynx-5.2.5-r5/app
 wall	asciilive	AsciiLive 1.7.1	AsciiLive/1.7.1.zip	54989293	a6afaa2e4b6cbf2d544c9836a10adc77c7c14ab24104f9b915e0c7a2d9f9c1e3	AsciiLive/1.7.1
 timer	timer	Task Timer 1.0.0	TaskTimer/1.0.0.zip	298223	02ae5eabd14b405ee372304ef290b6e1d2e5c3e558151b5d75011c4aca6ee40e	TaskTimer
-pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app.zip	62243681	38222c2349525f23975406fde814f5d8aacb6d4887e1ba6c8d725d0e5abec053	CodexPets/0.13.1
-pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes.zip	59118123	0f275546c8f100716e2702b273f482caee65702f7ae92ff4374349858cdf2719	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets · прежние архивы	CodexPets/0.13.1/CodexPets-0.13.1-app.zip	62243681	38222c2349525f23975406fde814f5d8aacb6d4887e1ba6c8d725d0e5abec053	CodexPets/0.13.1
+pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-app-selected.zip	42311396	a7c7a83149463332bea2ccaa1a0ea7a41eda3d4622ca5aaec1dea0fefc0db741	CodexPets/0.13.1
+pets	codexpets-legacy	Codex Pets · прежние архивы	CodexPets/0.13.1/CodexPets-0.13.1-themes.zip	59118123	0f275546c8f100716e2702b273f482caee65702f7ae92ff4374349858cdf2719	CodexPets/0.13.1
+pets	codexpets	Codex Pets и темы	CodexPets/0.13.1/CodexPets-0.13.1-themes-selected.zip	31038374	8ac500bc61dd2c5b77cacf712b44905db89da13bd608b5a0269797ad67180c8c	CodexPets/0.13.1
 history	argus	Argus · расширенный монитор процессов	Argus/0.9.2/Argus_0.9.2_x64.exe	63747464	839be7cef06f5ce3321eb036329ff177396bd10995528fd63c2571c21d61eb1f	-
 trace	stuttometer	Stuttometer 0.16.2	Stuttometer/0.16.2/windows-x64.zip	1373504	34dbe5ce0130618394561fbbb873aed72a535a2e79468e412190f659877836d0	Stuttometer/0.16.2/app
 cooling	fancontrol	FanControl 291	FanControl/291/FanControl_291_net_4_8.zip	13484881	718af5b7424be90a69b13af0a7977eff333467b14b002d7c21fdaa845fecb4be	FanControl/291/app

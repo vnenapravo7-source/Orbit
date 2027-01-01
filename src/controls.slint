@@ -1,22 +1,24 @@
+export struct DisplayTile {key:string,source:string,number:int,left:int,top:int,width:int,height:int}
 export struct Shortcut {title:string,binding:string}
 export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool,excluded:bool}
-export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool}
+export struct RouteColumn {primary:[RouteRow],excluded:[RouteRow]}
+export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool,endpoint:string}
 export global Theme {
  in-out property<bool> dark;
  in-out property<bool> mint;
  in-out property<bool> matrix;
- out property<color> base:mint ? (dark ? #151619:#f5f6f8) : (dark ? #1b1d21:#e9e6e2);
- out property<color> high:mint ? (dark ? #202226:#ffffff) : (dark ? #292c31:#ffffff);
- out property<color> low:mint ? (dark ? #414650:#d7dbe0) : (dark ? #0f1013:#c7c2bd);
- out property<color> edge:mint ? (dark ? #353941:#dfe2e7) : (dark ? #393b42:#d1ccc8);
- out property<color> ink:mint ? (dark ? #f3f4f6:#202328) : (dark ? #f5f4f3:#262528);
- out property<color> sub:mint ? (dark ? #b2b7c0:#575f69) : (dark ? #bbbcc2:#625f60);
- out property<color> accent:mint ? (dark ? #83dcca:#006b60) : (dark ? #ff794e:#bc3710);
- out property<color> primary:mint ? (dark ? #e5e8ee:#222831) : (dark ? #ff794e:#ce4014);
- out property<color> on-primary:dark ? (mint ? #1b2025:#321308) : #ffffff;
- out property<color> tint:mint ? (dark ? #343b43:#e7edf0) : (dark ? #382923:#f5ded3);
- out property<color> hover:mint ? (dark ? #2c3037:#eef0f4) : (dark ? #32363d:#f6f3ef);
+ out property<color> base:mint ? (dark ? #242031:#f9f8fc) : (dark ? #1b1d21:#e9e6e2);
+ out property<color> high:mint ? (dark ? #2d283d:#ffffff) : (dark ? #292c31:#ffffff);
+ out property<color> low:mint ? (dark ? #544965:#ccc6d9) : (dark ? #0f1013:#c7c2bd);
+ out property<color> edge:mint ? (dark ? #453d59:#dedbe6) : (dark ? #393b42:#d1ccc8);
+ out property<color> ink:mint ? (dark ? #f6efff:#252035) : (dark ? #f5f4f3:#262528);
+ out property<color> sub:mint ? (dark ? #c0b5d2:#665f77) : (dark ? #bbbcc2:#625f60);
+ out property<color> accent:mint ? (dark ? #d4bdff:#553d91) : (dark ? #ff794e:#bc3710);
+ out property<color> primary:mint ? (dark ? #decaff:#4c3586) : (dark ? #ff794e:#ce4014);
+ out property<color> on-primary:dark ? (mint ? #261a3d:#321308) : #ffffff;
+ out property<color> tint:mint ? (dark ? #413357:#eee9fb) : (dark ? #382923:#f5ded3);
+ out property<color> hover:mint ? (dark ? #393149:#f3effa) : (dark ? #32363d:#f6f3ef);
  out property<color> card:mint ? high : base;
  out property<color> danger: dark ? #ff9a87 : #b52e25;
 }

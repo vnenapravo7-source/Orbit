@@ -25,9 +25,7 @@ struct View {
     display: String,
 }
 impl View {
-    // A device shortcut can take us to its download card while the
-    // catalogue is already visible. Preserve the old filter and offset.
-    // Opening the running camera in its own window leaves both intact.
+    // Only the catalogue carries a filter and an inspector in its history.
     fn navigated(&self, page: &str, query: &str, selection: &str) -> bool {
         self.page != page
             || (matches!(page, "" | "active")

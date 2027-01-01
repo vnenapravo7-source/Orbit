@@ -178,6 +178,23 @@ partial class Tool
     }
     internal static void TestAssistant(string[] args)
     {
+        if(args.Length==2 && args[0]=="--offline")
+        {
+            System.Net.ServicePointManager.SecurityProtocol=System.Net.SecurityProtocolType.SystemDefault;
+            var local=new LocalTranslator(args[1]);
+            try
+            {
+                local.Install((done,total)=>Console.WriteLine("Translation files {0}/{1}",done,total));
+                Check(local.Installed,"local model and runtime files");
+                string english=local.Translate("Пожалуйста, пришлите мне файл завтра.","en","ru");
+                string russian=local.Translate("The meeting will start tomorrow at ten.","ru","en");
+                Check(english.ToLowerInvariant().Contains("tomorrow"),"offline Russian to English");
+                Check(russian.ToLowerInvariant().Contains("завтра"),"offline English to Russian");
+                Console.WriteLine("Local translation OK "+checks);
+            }
+            finally {local.Stop(null);}
+            return;
+        }
         if(args.Length==2 && args[0]=="--reply-recipient") { ReplyRecipient(args[1]); return; }
         if(args.Length>=2 && args[0]=="--reply") { ReplyTest(args[1],args.Contains("--change")); return; }
         if(args.Contains("--target")) {RunTarget(args[1]); return;}
@@ -196,12 +213,10 @@ partial class Tool
                 app.StartModule();
                 try
                 {
-                    Check(app.tabs.Select(t=>t.Text).SequenceEqual(new[]{"Раскладка","Перевод","Браузер"}),"settings tabs");
-                    app.Switch(2);
-                    var path=app.page.Body.Controls.OfType<Control>()
-                        .SelectMany(c=>c.Controls.OfType<TextBox>())
-                        .Single(c=>c.AccessibleName=="Папка расширения");
-                    Check(path.ReadOnly && path.Text==app.browserFolder,"visible browser path");
+                    Check(app.tabs.Select(t=>t.Text).SequenceEqual(new[]{"Раскладка","Перевод"}),"settings tabs");
+                    app.Switch(1);
+                    Check(!app.GetType().Assembly.GetManifestResourceNames().Contains("sTools.manifest.json"),
+                        "browser extension is not bundled");
                     Console.WriteLine("Assistant settings OK "+checks);
                     if(args.Contains("--show"))
                     {

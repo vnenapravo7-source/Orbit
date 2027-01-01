@@ -5,7 +5,15 @@
 pub mod chrome;
 use slint::{ComponentHandle, LogicalSize, Model, ModelRc, VecModel};
 use std::rc::Rc;
-slint::slint! {export {Hub} from "src/app.slint";export {Device} from "src/controls.slint";}
+slint::slint! {export {Hub} from "src/app.slint";export {Card,Device} from "src/controls.slint";}
+
+fn active_card(page: &str) -> Card {
+    Card {
+        id: page.into(),
+        active: true,
+        ..Default::default()
+    }
+}
 
 fn rows(list: Vec<Device>) -> ModelRc<Device> {
     Rc::new(VecModel::from(list)).into()
@@ -13,6 +21,7 @@ fn rows(list: Vec<Device>) -> ModelRc<Device> {
 fn show(ui: &Hub, page: &str) {
     ui.set_scroll_y(0.);
     ui.set_page(page.into());
+    ui.set_workspace_card(active_card(page));
     ui.set_heading(
         match page {
             "battery" => "Заряд",
@@ -50,7 +59,7 @@ fn show(ui: &Hub, page: &str) {
                 title: (*name).into(),
                 level: [100, 38, 45, 11, -1][i],
                 output: page == "audio" && i < 3,
-                primary: i == 0,
+                primary: i == 0 || page == "audio" && i == 3,
                 included: i != 3,
                 symbol: (i % 5) as i32,
                 ..Default::default()
@@ -67,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .select()?;
     let ui = Hub::new()?;
     let flag = |name: &str| std::env::args().any(|a| a == name);
-    ui.set_top_tabs(flag("top"));
+    ui.set_mint(true);
     ui.set_dark(flag("dark"));
     ui.set_widget_enabled(true);
     ui.set_mixer(true);
@@ -99,6 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 Device {
                     key: format!("test{i}").into(),
+                    endpoint: format!("device{}", i % 5).into(),
                     name: name.into(),
                     detail: details.into(),
                     title: format!("{name}\n{details}").into(),
@@ -124,7 +134,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "guard" => ui.set_guarded(!ui.get_guarded()),
             "columns" => ui.set_columns(n),
             "widget" => ui.set_widget_enabled(!ui.get_widget_enabled()),
-            "top-tabs" => ui.set_top_tabs(n == 1),
             "frame" | "exit" => slint::quit_event_loop().unwrap(),
             _ => {
                 let model = ui.get_sessions();

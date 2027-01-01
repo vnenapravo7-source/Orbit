@@ -27,13 +27,13 @@ pub const CATALOG: &[Module] = &[
     Module(
         "cat",
         "Сфинкс",
-        "KuroCat · пять вариантов 2D и 3D",
+        "Портрет в 2D и 3D, сидячий вариант в 2D",
         "KuroCat Sphynx Sphinx",
     ),
     Module(
         "pets",
         "Codex Pets",
-        "Оригинал 0.13.1 и 11 питомцев",
+        "Три питомца с плавной анимацией",
         "BB Pets темы",
     ),
     Module(
@@ -80,11 +80,10 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "voice",
-        "Диктовка",
-        "Запись и вставка текста голосом",
-        "Handy",
+        "Диктовка и раскладка",
+        "Речь в текст, автосмена RU ↔ EN и перевод",
+        "Handy, Clover",
     ),
-    Module("layout", "Помощник", "Раскладка, текст и браузер", "Clover"),
     Module("convert", "Конвертер", "Фото, видео и документы", "Filee"),
     Module(
         "trace",

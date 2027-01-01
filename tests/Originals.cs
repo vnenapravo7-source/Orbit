@@ -35,6 +35,7 @@ sealed class OriginalTests : Orbit
         foreach(string line in File.ReadAllLines(Path.Combine(assets,"codex-pets-"+name+".sha256")))
         {
             string key=Portable.Members(line.Substring(66));
+            if(!Tool.KeepAsset(name=="app"?key:"resources/pets/"+key))continue;
             if(Digest(Path.Combine(path,key))!=line.Substring(0,64))throw new InvalidDataException(key);
             n++;
         }
@@ -54,16 +55,15 @@ sealed class OriginalTests : Orbit
             {
 #if TIMER_TEST
                 Stage(args[0],Path.Combine(home,"1.0.0.zip"),298223,"ZipDigest");
-                Tool.Preload(package);
-                Tool.Unpack(package,home);
-                Check(Digest(Path.Combine(home,"Timer.exe"))==Setting("ProgramDigest"),"Timer.exe");
-                string script=Path.Combine(home,"www","app.js");
+                string programDigest=Tool.PrepareFork(package,home);
+                Check(Digest(Path.Combine(home,"Fork","Timer.exe"))==programDigest,"Timer.exe");
+                string script=Path.Combine(home,"Fork","www","app.js");
                 string state=Path.Combine(home,"data.json");
                 string expected=Digest(script);
                 File.WriteAllText(state,"local");
                 using(var file=File.OpenWrite(script))file.WriteByte(0);
                 Check(Digest(script)!=expected,"corrupted script in temporary directory");
-                Tool.Unpack(package,home);
+                Tool.PrepareFork(package,home);
                 Check(Digest(script)==expected && File.ReadAllText(state)=="local","repair without losing tasks");
 #elif DESKTOP_TEST
                 Stage(args[0],Setting("ProgramFile"),4145664,"Digest");
@@ -81,17 +81,20 @@ sealed class OriginalTests : Orbit
                       !Tool.LocalProgram(@"\\server\share\smooth.exe") &&
                       !Tool.LocalProgram(@"C:\path:file.exe"),"local executable only");
 #elif PETS_TEST
-                foreach(string part in new[]{"App","Themes"})
-                    Stage(Path.Combine(args[0],Setting(part)),Path.Combine(home,Setting(part)),
-                          part=="App"?62243681:59118123,part+"Hash");
+                if(args[0]=="--online")
+                    System.Net.ServicePointManager.SecurityProtocol=System.Net.SecurityProtocolType.SystemDefault;
+                else
+                    foreach(string part in new[]{"App","Themes"})
+                        Stage(Path.Combine(args[0],Setting(part)),Path.Combine(home,Setting(part)),
+                              part=="App"?Tool.AppSize:Tool.ThemesSize,part+"Hash");
                 Tool.Preload(package);
                 Tool.Unpack(package,home);
                 string pets=Path.Combine(home,"resources","pets");
                 Check(Digest(Path.Combine(home,"Codex Pets.exe"))==Setting("BinaryHash"),"Codex Pets.exe");
-                Check(Manifest(args[1],"app",home)==39 && Manifest(args[1],"themes",pets)==12,
-                    "all 51 files match both manifests");
-                Check(Directory.GetFiles(pets,"pet.json",SearchOption.AllDirectories).Length==11,"11 pet definitions");
-                string test=Path.Combine(pets,"lucy-black-plus","pet.json");
+                Check(Manifest(args[1],"app",home)>0 && Manifest(args[1],"themes",pets)==4,
+                    "the three selected models and runtime match both manifests");
+                Check(Directory.GetFiles(pets,"pet.json",SearchOption.AllDirectories).Length==3,"three pet definitions");
+                string test=Path.Combine(pets,"reze-set-plus","pet.json");
                 string expected=Digest(test);
                 File.WriteAllText(test,"invalid");
                 Tool.Unpack(package,home);

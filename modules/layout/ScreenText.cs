@@ -60,8 +60,8 @@ partial class Tool
             const string label="Выделите область для перевода    ·    Esc — отмена";
             var size=TextRenderer.MeasureText(label,Font);
             var prompt=new Rectangle(Math.Max(0,(Width-size.Width-24)/2),18,size.Width+24,36);
-            e.Graphics.FillRectangle(Brushes.Black,prompt);
-            TextRenderer.DrawText(e.Graphics,label,Font,prompt,Color.White,
+            MediaStyle.Pill(e.Graphics,prompt,12,MediaStyle.Field,MediaStyle.Edge);
+            TextRenderer.DrawText(e.Graphics,label,Font,prompt,MediaStyle.Text,
                 TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
         }
 

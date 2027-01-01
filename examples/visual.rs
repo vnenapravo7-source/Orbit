@@ -15,7 +15,6 @@ fn main() {
     let flag = |name: &str| std::env::args().any(|a| a == name);
     ui.set_mint(flag("mint"));
     ui.set_matrix(flag("matrix"));
-    ui.set_top_tabs(flag("top"));
     ui.set_dark(flag("dark"));
     ui.set_page("audio".into());
     ui.set_heading("Аудиохаб".into());

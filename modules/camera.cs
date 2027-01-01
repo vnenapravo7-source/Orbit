@@ -21,7 +21,7 @@ partial class Tool : Orbit
     sealed partial class Settings
     {
         public string Device,DeviceId;
-        public int Rate,Resolution,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
+        public int Rate,Resolution=4,Preset=1,Engine=2,Vision,Turns,Zoom,Mode,Blur=48,Photo;
         public bool BoostBlur;
         public int Diffusion=45,Separation=50,EdgeStability=50,DepthAmount=75;
         public int Exposure,Contrast=5,Saturation=9,Warmth,Detail=35,Noise=43,Shadows=16,Highlights=-8;
@@ -34,7 +34,7 @@ partial class Tool : Orbit
 
     readonly MediaChoice devices=new MediaChoice("Выберите камеру",224),
         rate=new MediaChoice("Частота",90,"30 к/с","60 к/с"),
-        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p"),
+        size=new MediaChoice("Вход",141,"Вход · 720p","Вход · 1080p","Вход · 1440p","Вход · 2160p","Вход · как у драйвера"),
         orientation=new MediaChoice("Поворот",86,"0°","90°","180°","270°"),
         zoom=new MediaChoice("Масштаб",90,"100 %","125 %","150 %","175 %","200 %"),
         engine=new MediaChoice("Обработка",94,"GPU","CPU","Авто"),
@@ -94,6 +94,8 @@ partial class Tool : Orbit
     string empty="Камера выключена";
     string telemetryRate="",shownFormat="",shownRate="";
     int measuredWidth;
+    Action<int> revealSettings;
+    Func<bool> dismissSettings;
 
     public Tool():this(Root){}
     Tool(string root)
@@ -113,108 +115,107 @@ partial class Tool : Orbit
         sliders=new[]{exposure,contrast,saturation,warmth,shadows,highlights,noise,detail,temporal};
         var top=MediaStyle.Row();
         var body=new Panel{Dock=DockStyle.Fill};
-        bool mint=MintTheme.Enabled;
-        var sidebar=new Panel{Dock=mint?DockStyle.Left:DockStyle.Right,Width=WidthSide,
-            Padding=mint?new Padding(0,0,10,0):new Padding(10,0,0,0)};
-        var buttons=CreateWorkbench(sidebar);
-        FlowLayoutPanel actions=null;
+        var settings=new Panel{Visible=false,Padding=new Padding(10),BackColor=MintTheme.Card,
+            BorderStyle=BorderStyle.FixedSingle};
+        CreateWorkbench(settings);
         refresh=Button("Обновить",99,RefreshDevices);
         start=Button("Включить",112,Toggle,true);
-        if(mint)
-        {
-            var presets=MediaStyle.Row();
-            presets.Dock=DockStyle.Right;
-            presets.WrapContents=false;
-            presets.Padding=new Padding(0,3,10,0);
-            saveView.Primary=true;
-            presets.Controls.AddRange(new Control[]{profiles,saveView});
-            CaptionTools=presets;
-            start.Width=169;refresh.Width=165;
-            actions=MediaStyle.Row();
-            actions.Controls.AddRange(new Control[]{start,refresh});
-            sidebar.Controls.Add(actions);
-            devices.Width=177;size.Width=141;targetMode.Width=180;qualityMode.Width=126;
-            top.Controls.AddRange(new Control[]{devices,size,rate,targetMode,qualityMode});
-        }
-        else top.Controls.AddRange(new Control[]{devices,size,rate,refresh,start,profiles,saveView});
-        var tools=MediaStyle.Row();
-        tools.Dock=DockStyle.Bottom;
-        tools.Padding=new Padding(0,9,0,0);
+        devices.Width=191;
+        size.Width=129;
+        refresh.Width=92;
+        profiles.Width=148;
+        saveView.Width=144;
+        top.Controls.AddRange(new Control[]{devices,size,rate,refresh,profiles,saveView});
+        var tools=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=49,ColumnCount=2,RowCount=1,Padding=new Padding(0,5,0,0)};
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
         privacy=Button(PrivacyTitle(),222,Black);
         shot=Button("Снимок",92,()=>Snapshot(true));
         compare=Button("До / после",117,ToggleComparison);
+        var captureTools=MediaStyle.Row();
+        captureTools.Dock=DockStyle.None;
+        captureTools.Anchor=AnchorStyles.Left;
+        captureTools.AutoSize=true;
+        captureTools.WrapContents=false;
+        var pictureTools=MediaStyle.Row();
+        pictureTools.Dock=DockStyle.None;
+        pictureTools.Anchor=AnchorStyles.Right;
+        pictureTools.AutoSize=true;
+        pictureTools.WrapContents=false;
+        int opened=-1;
+        Action placeSettings=delegate{
+            if(!settings.Visible)return;
+            int width=Math.Min(ThemePixels(WidthSide+22),body.ClientSize.Width);
+            int bottom=tools.Top-ThemePixels(6);
+            int height=Math.Min(ThemePixels(490),Math.Max(0,bottom-metrics.Bottom));
+            settings.SetBounds(body.ClientSize.Width-width,bottom-height,width,height);
+        };
+        var settingsHeader=MediaStyle.Row();
+        MediaButton frame=null,processing=null;
+        Action closeSettings=delegate{
+            var anchor=opened==FrameSection?frame:processing;
+            settings.Hide();
+            frame.Highlighted=processing.Highlighted=false;
+            opened=-1;
+            anchor.Focus();
+        };
+        var close=Button("Закрыть",97,closeSettings);
+        revealSettings=delegate(int index){
+            if(settings.Visible){Jump(index);return;}
+            opened=index;
+            frame.Highlighted=index==FrameSection;
+            processing.Highlighted=!frame.Highlighted;
+            foreach(var group in pages)group.SetExpanded(false);
+            settings.Show();
+            placeSettings();
+            settings.BringToFront();
+            close.Focus();
+            Jump(index);
+        };
+        Action<int> toggleSettings=delegate(int index){
+            if(settings.Visible && opened==index){closeSettings();return;}
+            if(settings.Visible)closeSettings();
+            revealSettings(index);
+        };
+        frame=Button("Кадр",86,()=>toggleSettings(FrameSection));
+        processing=Button("Обработка",122,()=>toggleSettings(BackgroundSection));
+        dismissSettings=delegate{
+            if(!settings.Visible)return false;
+            closeSettings();
+            return true;
+        };
+        settingsHeader.Controls.AddRange(new Control[]{MediaStyle.Label("Настройки камеры",255,34),close});
+        settings.Controls.Add(settingsHeader);
+        settingsHeader.SendToBack();
+        // Keep the frame settings over the preview while leaving the toolbar usable.
+        body.Layout+=delegate{placeSettings();};
+        tools.LocationChanged+=delegate{placeSettings();};
+        tools.SizeChanged+=delegate{placeSettings();};
+        captureTools.Controls.AddRange(new Control[]{start,compare});
+        pictureTools.Controls.AddRange(new Control[]{frame,processing,shot});
+        tools.Controls.Add(captureTools,0,0);
+        tools.Controls.Add(pictureTools,1,0);
         hint.SetToolTip(compare,"Перетягивайте границу на кадре. В звонок и запись идёт только результат.");
         inspect.SelectedIndexChanged+=delegate{preview.Zoom(1<<Math.Max(0,inspect.SelectedIndex));};
         preview.ZoomChanged=delegate(int level){inspect.SelectedIndex=level==4?2:level==2?1:0;};
         hint.SetToolTip(inspect,"Колесо мыши приближает участок под курсором. Масштаб предпросмотра не меняет видео.");
-        tools.Controls.AddRange(new Control[]{privacy,shot,compare,inspect});
         metrics.Controls.Add(stats);
         recovery.Visible=false;
         recovery.Dock=DockStyle.Bottom;
         var release=Button("Освободить камеру",191,ReleaseCamera,true);
         hint.SetToolTip(release,"Перезапустить только выбранную камеру в Windows. Видео в других программах временно прервётся. Потребуется подтверждение Windows.");
         recovery.Controls.Add(release);
-        body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight});
-        Controls.AddRange(new Control[]{body,sidebar,profileForm});
-        if(mint)body.Controls.Add(top);
-        else Controls.Add(top);
-        AppearanceChanged+=delegate(bool styleChanged){
+        body.Controls.AddRange(new Control[]{preview,metrics,tools,recovery,state,insight,top,settings});
+        settings.BringToFront();
+        Controls.AddRange(new Control[]{body,profileForm});
+        AppearanceChanged+=delegate{
             foreach(var group in pages)group.RefreshColors();
-            if(!styleChanged){Reflow();return;}
-            // Move existing controls only. Never rebuild a device list, preset or preview.
-            SuspendLayout();
-            sidebar.SuspendLayout();
-            top.SuspendLayout();
-            try
-            {
-                bool left=MintTheme.Enabled;
-                int gap=ThemePixels(10);
-                sidebar.Dock=left?DockStyle.Left:DockStyle.Right;
-                sidebar.Padding=left?new Padding(0,0,gap,0):new Padding(gap,0,0,0);
-                devices.Width=ThemePixels(left?177:224);
-                targetMode.Width=ThemePixels(left?180:188);
-                qualityMode.Width=ThemePixels(left?126:146);
-                start.Width=ThemePixels(left?169:112);
-                refresh.Width=ThemePixels(left?165:99);
-                saveView.Primary=left;
-                if(left)
-                {
-                    var captionRow=MediaStyle.Row();
-                    captionRow.Dock=DockStyle.Right;
-                    captionRow.WrapContents=false;
-                    captionRow.Padding=new Padding(0,ThemePixels(3),gap,0);
-                    captionRow.Controls.AddRange(new Control[]{profiles,saveView});
-                    ReplaceCaptionTools(captionRow);
-                    actions=MediaStyle.Row();
-                    actions.Padding=new Padding(ThemePixels(1));
-                    actions.Controls.AddRange(new Control[]{start,refresh});
-                    sidebar.Controls.Add(actions);
-                    top.Controls.AddRange(new Control[]{targetMode,qualityMode});
-                    body.Controls.Add(top);
-                }
-                else
-                {
-                    buttons.Controls.AddRange(new Control[]{targetMode,qualityMode});
-                    buttons.Controls.SetChildIndex(targetMode,0);
-                    buttons.Controls.SetChildIndex(qualityMode,1);
-                    top.Controls.AddRange(new Control[]{refresh,start,profiles,saveView});
-                    ReplaceCaptionTools(null);
-                    actions.Dispose();
-                    actions=null;
-                    Controls.Add(top);
-                    Controls.SetChildIndex(top,Controls.GetChildIndex(profileForm)+1);
-                }
-            }
-            finally
-            {
-                top.ResumeLayout(true);
-                sidebar.ResumeLayout(true);
-                ResumeLayout(true);
-            }
+            placeSettings();
             Reflow();
         };
 
-        pages[FrameSection].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom});
+        pages[FrameSection].Body.Controls.AddRange(new Control[]{mirror,orientation,zoom,privacy,inspect});
         pages[ColorSection].Body.Controls.AddRange(new Control[]{improve,preset,auto,exposure,shadows,
             highlights,contrast,protect,balance,warmth,saturation,protectSkin,
             Help("Дважды нажмите на шкалу, чтобы сбросить значение.")});
@@ -285,6 +286,11 @@ partial class Tool : Orbit
             else if(session!=null)Configure(false);
         };
     }
+    protected override bool ProcessCmdKey(ref Message message,Keys key)
+    {
+        if(key==Keys.Escape && dismissSettings!=null && dismissSettings())return true;
+        return base.ProcessCmdKey(ref message,key);
+    }
     static Label Help(string value)
     {
         var label=MediaStyle.Label(value,FieldWidth,64);
@@ -319,7 +325,7 @@ partial class Tool : Orbit
     }
     void SelectTab(int index)
     {
-        Jump(index);
+        revealSettings(index);
     }
     void LoadConfig()
     {
@@ -666,7 +672,8 @@ partial class Tool : Orbit
         int id=++generation;
         try
         {
-            int height=RetryHeight(CaptureHeight,attempt);
+            bool driverMode=size.SelectedIndex==4 && attempt==0;
+            int height=driverMode?0:RetryHeight(CaptureHeight,attempt);
             session=new CameraPipeline(devices.SelectedIndex,attempt==0 && rate.SelectedIndex==1?60:30,
                 height,Models,
                 text=>Post(id,()=>State(text)),
@@ -680,7 +687,7 @@ partial class Tool : Orbit
             Size format=session.Input.Size;
             double actual=session.Input.NegotiatedRate;
             int fps=rate.SelectedIndex==1?60:30;
-            if(attempt>0 || format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75)
+            if(!driverMode && (attempt>0 || format.Height!=CaptureHeight || format.Width!=CaptureHeight*16/9 || actual>0 && Math.Abs(actual-fps)>.75))
                 State("Запрошено "+CaptureHeight+"p, "+fps+" к/с. Камера выдаёт "+format.Width+" × "+format.Height+
                     (actual>0?", "+actual.ToString("0.#")+"\u00a0к/с.":". Частота неизвестна."));
             else State("Изображение обрабатывается в sTools. Для звонков откройте «Передача видео».");
@@ -846,10 +853,10 @@ partial class Tool : Orbit
         telemetryRate=String.Format("вход {0:0.#}  ·  экран {1:0.#} к/с  ·  {2}",input/seconds,shown/seconds,speed);
         RefreshTelemetry();
         string scaling=new[]{"полное качество","снижена нагрузка","приоритет частоты"}[session.QualityTier];
-        string info="Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". Режим устройства "+
+        string info=(size.SelectedIndex==4?"Вход · формат драйвера. ":"Запрошено "+CaptureHeight+"p, "+rate.SelectedItem+". ")+"Режим устройства "+
             camera.Size.Width+" × "+camera.Size.Height+(camera.NegotiatedRate>0?", "+camera.NegotiatedRate.ToString("0.#")+" к/с. ":". Частота не указана. ")+
             "Обработка кадра "+speed+" · "+scaling+".";
-        if(camera.Size.Height!=CaptureHeight)
+        if(size.SelectedIndex!=4 && camera.Size.Height!=CaptureHeight)
             info+=" Изменение размера на выходе не меняет режим камеры.";
         if(input>0 && input/seconds<camera.NegotiatedRate*.8)
             info+=" На входе меньше кадров, чем заявлено. Проверьте освещение, выдержку и подключение USB.";

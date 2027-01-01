@@ -276,81 +276,45 @@ pub fn remember_duplicates(all: &mut [Screen], folder: &std::path::Path) -> std:
 }
 
 pub unsafe fn topology() -> Vec<Screen> {
-    for _ in 0..3 {
-        let flags = QDC_ONLY_ACTIVE_PATHS;
-        let (mut n, mut m) = (0, 0);
-        if GetDisplayConfigBufferSizes(flags, &mut n, &mut m) != ERROR_SUCCESS
-            || n == 0
-            || n > 512
-            || m > 4096
-        {
-            break;
+    let mut all = Vec::new();
+    for p in hub::display_paths::active() {
+        let Some(source) = hub::display_paths::source(&p) else {
+            continue;
+        };
+        let mut dst = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        dst.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            size: std::mem::size_of_val(&dst) as u32,
+            adapterId: p.targetInfo.adapterId,
+            id: p.targetInfo.id,
+        };
+        if DisplayConfigGetDeviceInfo(std::ptr::addr_of_mut!(dst).cast()) != 0 {
+            continue;
         }
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); m as usize];
-        match QueryDisplayConfig(
-            flags,
-            &mut n,
-            paths.as_mut_ptr(),
-            &mut m,
-            modes.as_mut_ptr(),
-            None,
-        ) {
-            ERROR_INSUFFICIENT_BUFFER => continue,
-            ERROR_SUCCESS => {}
-            _ => break,
-        }
-        let mut all = vec![];
-        for p in paths.iter().take(n as usize) {
-            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: std::mem::size_of_val(&src) as u32,
-                adapterId: p.sourceInfo.adapterId,
-                id: p.sourceInfo.id,
-            };
-            let mut dst = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            dst.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-                size: std::mem::size_of_val(&dst) as u32,
-                adapterId: p.targetInfo.adapterId,
-                id: p.targetInfo.id,
-            };
-            if DisplayConfigGetDeviceInfo(std::ptr::addr_of_mut!(src).cast()) != 0
-                || DisplayConfigGetDeviceInfo(std::ptr::addr_of_mut!(dst).cast()) != 0
-            {
-                continue;
-            }
-            let source = wide(&src.viewGdiDeviceName);
-            if source.is_empty() {
-                continue;
-            }
-            let interface = wide(&dst.monitorDevicePath);
-            let mut display = Screen::new(
-                source,
-                instance(&interface),
-                wide(&dst.monitorFriendlyDeviceName),
-            );
-            display.interface = interface;
-            (display.connector, display.internal) = match dst.outputTechnology {
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => ("HDMI", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => ("DP", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_USB_TUNNEL => ("DP · USB", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => ("DVI", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => ("VGA", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED => ("eDP", true),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS => ("LVDS", true),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => ("Встроенный экран", true),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST => ("Miracast", false),
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL => ("Виртуальный экран", false),
-                _ => ("", false),
-            };
-            all.push(display);
-        }
-        return all;
+        let interface = wide(&dst.monitorDevicePath);
+        let mut display = Screen::new(
+            source,
+            instance(&interface),
+            wide(&dst.monitorFriendlyDeviceName),
+        );
+        display.interface = interface;
+        (display.connector, display.internal) = match dst.outputTechnology {
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => ("HDMI", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => ("DP", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_USB_TUNNEL => ("DP · USB", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => ("DVI", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => ("VGA", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED => ("eDP", true),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS => ("LVDS", true),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => ("Встроенный экран", true),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST => ("Miracast", false),
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL => ("Виртуальный экран", false),
+            _ => ("", false),
+        };
+        all.push(display);
     }
-    vec![]
+    all
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -135,7 +135,7 @@ partial class Tool
         public Settings Values;
         public override string ToString(){return Name;}
     }
-    FlowLayoutPanel CreateWorkbench(Panel sidebar)
+    void CreateWorkbench(Panel settings)
     {
         foreach(int i in navigation)
         {
@@ -161,14 +161,15 @@ partial class Tool
             };
         }
         var buttons=MediaStyle.Row();
-        if(!MintTheme.Enabled)buttons.Controls.AddRange(new Control[]{targetMode,qualityMode});
         buttons.Controls.AddRange(new Control[]{navigate,Button("Все эффекты",169,OpenTable)});
         navigate.Set(new[]{"К разделу"}.Concat(navigation.Select(i=>headings[i])),0);
         navigate.SelectedIndexChanged+=delegate{
             if(jumping || navigate.SelectedIndex<1)return;
             SelectTab(navigation[navigate.SelectedIndex-1]);
         };
-        sidebar.Controls.Add(rail);sidebar.Controls.Add(buttons);
+        var outputFormat=MediaStyle.Row();
+        outputFormat.Controls.AddRange(new Control[]{targetMode,qualityMode});
+        settings.Controls.AddRange(new Control[]{rail,buttons,outputFormat});
         rail.VisibleChanged+=delegate{if(rail.Visible)Reflow();};
         Shown+=delegate{Reflow();};
         saveView=Button("Сохранить пресет",170,EditView);
@@ -194,7 +195,6 @@ partial class Tool
         };
         profiles.SelectedIndexChanged+=recall;
         profiles.SelectionRepeated+=recall;
-        return buttons;
     }
     void Reflow()
     {

@@ -49,16 +49,23 @@ fn index() -> &'static [Asset] {
 }
 
 pub fn bundled_program(id: &str) -> bool {
-    matches!(id, "cat" | "wall" | "pets" | "desktop")
+    matches!(id, "cat" | "wall" | "pets" | "desktop" | "timer")
+}
+
+fn required_asset(asset: &Asset, id: &str) -> bool {
+    asset.owner == id && !asset.key.ends_with("-legacy")
 }
 
 pub fn extra_size(id: &str) -> u64 {
+    if id == "timer" {
+        return 0; // The fork adapter already embeds its verified dependency archive.
+    }
     if !bundled_program(id) {
         return 0;
     }
     index()
         .iter()
-        .filter(|a| a.owner == id)
+        .filter(|a| required_asset(a, id))
         .map(|a| a.bytes)
         .sum()
 }
@@ -109,7 +116,7 @@ pub fn ready(id: &str) -> bool {
     let root = packages::root();
     index()
         .iter()
-        .filter(|a| a.owner == id)
+        .filter(|a| required_asset(a, id))
         .all(|a| matches!(regular(&root, a.path), Ok(Some((_, len))) if len == a.bytes))
 }
 
@@ -383,12 +390,14 @@ mod tests {
                 assert_eq!(prev, a.owner)
             }
         }
-        assert_eq!(extra_size("cat"), 12_457_493);
+        assert_eq!(extra_size("cat"), 10_446_485);
         assert_eq!(extra_size("wall"), 54_989_293);
+        assert_eq!(extra_size("timer"), 0);
+        assert_eq!(extra_size("pets"), 73_349_770);
         assert_eq!(extra_size("camera"), 0);
         let voice = index()
             .iter()
-            .filter(|a| a.owner == "voice")
+            .filter(|a| a.owner == "voice" && a.key != "translation-ru-en")
             .collect::<Vec<_>>();
         let converter = index()
             .iter()
@@ -397,6 +406,13 @@ mod tests {
         assert_eq!(
             (voice.len(), voice.iter().map(|a| a.bytes).sum::<u64>()),
             (14, 4_393_576_679)
+        );
+        assert_eq!(
+            index()
+                .iter()
+                .filter(|a| a.owner == "voice" && a.key == "translation-ru-en")
+                .count(),
+            13
         );
         assert_eq!(
             (

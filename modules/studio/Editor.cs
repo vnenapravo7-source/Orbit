@@ -36,7 +36,7 @@ sealed partial class StudioEditor : Orbit
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=33,Padding=new Padding(5,0,4,0),
             ForeColor=MediaStyle.Sub,TextAlign=ContentAlignment.MiddleLeft},
         time=MediaStyle.Label("",182),help=MediaStyle.Label("",FieldWidth,64);
-    readonly MediaButton undo,redo,full,save,export,play,remove;
+    readonly MediaButton undo,redo,save,export,play,remove;
     readonly FlowLayoutPanel bar=MediaStyle.Row(),transport=MediaStyle.Row();
     readonly Panel sidebar=new Panel{Dock=DockStyle.Right,Width=293,Padding=new Padding(10,0,0,0)};
     readonly Timer ticker=new Timer{Interval=15};
@@ -89,7 +89,7 @@ sealed partial class StudioEditor : Orbit
             for(int i=0;i<tabs.Length;i++)
             {
                 int id=i;
-                tabs[i]=Button(new[]{"Кадр","Метки","Звук","Курсор","Камера","Монтаж"}[i],81,()=>Page(id));
+                tabs[i]=Button(new[]{"Изображение","Метки","Звук","Курсор","Камера","Монтаж"}[i],81,()=>Page(id));
                 navigation.Controls.Add(tabs[i]);
                 if(i==2)navigation.SetFlowBreak(tabs[i],true);
             }
@@ -102,10 +102,17 @@ sealed partial class StudioEditor : Orbit
             BuildTools();
             bar.Controls.AddRange(new Control[]{
                 undo=Button("Отменить",99,()=>History(-1)),redo=Button("Вернуть",88,()=>History(1)),
-                Button("Сброс",87,ResetPlan),
+                Button("Сброс",87,ResetPlan)});
+            var delivery=MediaStyle.Row();
+            delivery.Dock=DockStyle.Right;
+            delivery.AutoSize=false;
+            delivery.Width=353;
+            delivery.Controls.AddRange(new Control[]{
                 save=Button("Сохранить правки",163,SavePlan),
-                full=Button("На весь экран · F11",172,Fullscreen),
                 export=Button("Экспорт проекта",158,()=>Export(false),true)});
+            var header=new Panel{Dock=DockStyle.Top,Height=48};
+            bar.Dock=DockStyle.Fill;
+            header.Controls.AddRange(new Control[]{bar,delivery});
             transport.Controls.AddRange(new Control[]{
                 play=Button("Пуск",78,Play),time,
                 chooseRange=Button("Выделить",108,()=>Page(RangePage)),
@@ -116,7 +123,7 @@ sealed partial class StudioEditor : Orbit
             bar.Padding=new Padding(1,1,1,8);
             transport.Dock=DockStyle.Bottom;
             transport.Padding=new Padding(1,6,1,0);
-            Controls.AddRange(new Control[]{view,transport,resultBar,state,bar});
+            Controls.AddRange(new Control[]{view,transport,resultBar,state,header});
             hint.SetToolTip(undo,"Отменить правку · Ctrl + Z");
             hint.SetToolTip(redo,"Вернуть правку · Ctrl + Y");
             hint.SetToolTip(timeline,"Щелчок перемещает курсор. В режиме «Выделить» протяните мышью по кадрам. На любой вкладке действуют Shift и перетягивание границ.");
@@ -542,7 +549,6 @@ sealed partial class StudioEditor : Orbit
             WindowState=FormWindowState.Normal;
             Bounds=normalBounds;
             WindowState=previousState;
-            full.Text="На весь экран · F11";
         }
         else
         {
@@ -552,7 +558,6 @@ sealed partial class StudioEditor : Orbit
             WindowState=FormWindowState.Normal;
             Bounds=screen.Bounds;
             TopMost=true;
-            full.Text="В окне · F11";
         }
         fullScreen=!fullScreen;
     }

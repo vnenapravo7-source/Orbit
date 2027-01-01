@@ -33,6 +33,7 @@ internal sealed class Tool : Orbit
     internal Timer Poll() { return Every(5000, delegate { }); }
     internal void RevealAgain() { Reveal(); }
     internal void Rebuild() { RecreateHandle(); }
+    internal bool Key(Keys key) { var message=new Message();return ProcessCmdKey(ref message,key); }
 
     internal void ChangeDpi(int dpi, Rectangle suggested)
     {
@@ -261,6 +262,11 @@ internal static class WindowChromeTests
             Application.DoEvents();
             Styles(form, true);
             ReturnFromCatalog(form);
+            var prior=form.Bounds;
+            var monitor=Screen.FromControl(form).Bounds;
+            Check(form.Key(Keys.F11) && form.Bounds==monitor && !Header(form).Visible,"full mode uses the monitor and hides the header");
+            Check(form.Key(Keys.Escape) && form.Bounds==prior && Header(form).Visible,"escape restores the original window");
+            Check(!form.Key(Keys.Escape),"escape stays available to a normal module");
             Check(Header(form) != null && Header(form).Controls.Count == 3, "missing window controls");
             Check(!form.CaptionSample.UseCompatibleTextRendering && !form.SampleAction.UseCompatibleTextRendering,
                 "different text engines");
@@ -334,9 +340,10 @@ internal static class WindowChromeTests
     static void Main(string[] args)
     {
         Geometry();
-        Check(Orbit.CatalogKeys("voice")=="X" && Orbit.CatalogKeys("studio")=="PX" &&
+        Check(Orbit.CatalogKeys("voice")=="XDLT" && Orbit.CatalogKeys("studio")=="RPXLFSWAQHCMU" &&
             Orbit.CatalogKeys("clicker")=="PX" && Orbit.CatalogKeys("capture")=="SWMF" &&
-            Orbit.CatalogKeys("camera")=="" && Orbit.CatalogKeys("timer")=="","catalog allowlist");
+            Orbit.CatalogKeys("camera")=="" && Orbit.CatalogKeys("timer")=="TC" &&
+            Orbit.CatalogKeys("home")=="Q","catalog allowlist");
         if (Array.IndexOf(args, "--window") >= 0)
         {
             Orbit.ConfigureDpi();

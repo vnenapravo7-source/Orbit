@@ -9,7 +9,6 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 
 // Process selection belongs to this hub instance. The launcher no longer
 // publishes the old "history"/"tasks" events, so each monitor owns one signal.
@@ -135,13 +134,6 @@ struct ProcessTotals
 
 abstract class MonitorWorkspace : Orbit
 {
-    const string Release="https://github.com/Ray-lea/Argus/releases/download/v0.9.2/Argus_0.9.2_x64.exe";
-    const string Digest="839be7cef06f5ce3321eb036329ff177396bd10995528fd63c2571c21d61eb1f";
-    const long Bytes=63747464;
-    readonly string path=Path.Combine(Root,"Argus","0.9.2","Argus_0.9.2_x64.exe");
-    readonly Portable package=new Portable();
-    Process argus;
-    MediaButton open;
     System.Windows.Forms.Timer bridgeTimer;
     protected ProcessLink bridge;
     protected bool closing;
@@ -176,89 +168,25 @@ abstract class MonitorWorkspace : Orbit
             catch(Exception e) { Warn(e.Message); }
         },primary);
     }
-    protected MediaButton Connect(string topic)
+    protected void Connect(string topic)
     {
         int hub;
         if(!Int32.TryParse(Environment.GetCommandLineArgs().ElementAtOrDefault(1),out hub))
             using(var current=Process.GetCurrentProcess()) hub=current.Id;
         bridge=new ProcessLink(hub,topic);
-        open=Command(Available()?"Открыть Argus":"Argus · 60,8 МиБ",174,Full,true);
         bridgeTimer=Every(160,delegate {
             int pid;long start;
             if(bridge.Read(out pid,out start)) ReceiveProcess(pid,start);
         });
-        return open;
     }
-    bool Available()
-    {
-        var file=new FileInfo(path);
-        return file.Exists && file.Length==Bytes && (file.Attributes&FileAttributes.ReparsePoint)==0;
-    }
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int action);
-    async void Full()
-    {
-        if(closing || !open.Enabled) return;
-        try
-        {
-            if(argus!=null && !argus.HasExited)
-            {
-                argus.Refresh();
-                var window=argus.MainWindowHandle;
-                if(window!=IntPtr.Zero) { ShowWindowAsync(window,9); SetForegroundWindow(window); return; }
-                Warn("Argus работает в трее. Откройте его по значку или нажмите Ctrl + Alt + Esc.");
-                return;
-            }
-            bool local=Available();
-            if(!Ask("Argus 0.9.2",(local?"Запустить портативный Argus?":
-                "Скачать портативный Argus с GitHub (60,8 МиБ) и открыть его?")+
-                "\r\n\r\nОригинал открывается отдельно. В нём доступны дерево процессов, подробные графики, история, файлы и сеть. "+
-                "История sTools остаётся в этом окне.\r\n\r\nЗапуск без установки служб и драйверов. "+
-                "Для системной замены диспетчера используйте защищённую установку от разработчика.",
-                local?"Открыть Argus":"Скачать и открыть")) return;
-            open.Enabled=false;
-            open.Text=local?"Проверка…":"Загрузка…";
-            await Task.Run(delegate {
-                if(!local) package.Fetch(Release,Bytes,Digest,path);
-                if(package.Cancelled)return;
-                using(var file=File.OpenRead(path))
-                    if(file.Length!=Bytes || Portable.Hash(file)!=Digest || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
-                        throw new InvalidDataException("Проверка SHA-256 Argus не пройдена. Удалите изменённый EXE и повторите.");
-            });
-            if(closing || IsDisposed) return;
-            if(argus!=null) argus.Dispose();
-            argus=Portable.Start(new ProcessStartInfo(path){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)},Digest);
-            await Task.Delay(750);
-            if(!closing && argus.HasExited && argus.ExitCode!=0)
-                Warn("Argus завершился с кодом "+argus.ExitCode+". Проверьте поддержку DirectX 11 и версию Windows.");
-        }
-        catch(Exception e) { if(!closing && !IsDisposed) Warn(e.Message); }
-        finally
-        {
-            if(!closing && !IsDisposed)
-            {
-                open.Text=Available()?"Открыть Argus":"Argus · 60,8 МиБ";
-                open.Enabled=true;
-            }
-        }
-    }
+
     protected override void StopModule()
     {
         closing=true;
-        package.Dispose();
-        if(bridgeTimer!=null) bridgeTimer.Dispose();
-        if(bridge!=null) bridge.Dispose();
-        if(argus==null) return;
-        using(argus)
-        {
-            try
-            {
-                // A second invocation may hand off to an independently running
-                // copy and exit. Never find or terminate processes by name.
-                if(!argus.HasExited) { argus.Refresh(); argus.CloseMainWindow(); }
-            }
-            catch(Exception e) { Console.Error.WriteLine("Argus: "+e.Message); }
-        }
+        if(bridgeTimer!=null)bridgeTimer.Dispose();
+        if(bridge!=null)bridge.Dispose();
     }
+
     protected sealed class Search : UserControl
     {
         public readonly TextBox Edit=new TextBox { BorderStyle=BorderStyle.None,ForeColor=Ink,BackColor=MediaStyle.Field };

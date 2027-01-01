@@ -31,7 +31,7 @@ class Shortcuts
         Check((string)Call("HotkeyLabel",Keys.Space)=="Ctrl + Alt + Shift + Пробел","named key");
         Check((string)Call("HotkeyLabel",Keys.X)=="Ctrl + Alt + X" &&
               (uint)Call("EffectiveModifiers",Keys.F)==3,"invalid and absent bindings");
-        if (Path.GetFileNameWithoutExtension(args[0]).Equals("layout",StringComparison.OrdinalIgnoreCase))
+        if (Path.GetFileNameWithoutExtension(args[0]).Equals("voice",StringComparison.OrdinalIgnoreCase))
         {
             var tool=orbit.Assembly.GetType("Tool",true);
             var flags=BindingFlags.NonPublic|BindingFlags.Static;
@@ -41,17 +41,8 @@ class Shortcuts
             var hint=tool.GetMethod("Hint",flags);
             Check((string)hint.Invoke(null,new object[]{"ghbdtn"})=="привет" &&
                 hint.Invoke(null,new object[]{"abc123"})==null && hint.Invoke(null,new object[]{"привет"})==null,"optional suggestions");
-            var sites=tool.GetMethod("Sites",flags);
-            var unique=(string[])sites.Invoke(null,new object[]{"example.org, https://EXAMPLE.ORG; example.org:443"});
-            Check(unique.Length==1 && unique[0]=="https://example.org","exact origin");
-            foreach(string address in new[]{"*","http://example.org","https://u@a.example","https://a.example/p","*.example.org","https://a.example?ref=b"})
-            {
-                try {sites.Invoke(null,new object[]{address});throw new Exception("allowed unsafe address");}
-                catch(TargetInvocationException ex){Check(ex.InnerException is FormatException,"reject "+address);}
-            }
-            var resources=orbit.Assembly.GetManifestResourceNames();
-            foreach(var name in new[]{"manifest.json","popup.css","popup.html","popup.js","page.js","language.js"})
-                Check(Array.IndexOf(resources,"sTools."+name)>=0,"browser resource "+name);
+            Check(Array.IndexOf(orbit.Assembly.GetManifestResourceNames(),"sTools.manifest.json")<0,
+                "browser extension removed from the combined module");
         }
     }
 }

@@ -34,9 +34,10 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<(), String> {
                 tx.execute_batch(
                     "DELETE FROM settings WHERE id IN ('auto','limit');
                      DELETE FROM preferred WHERE flow IN ('in','out');
-                     DELETE FROM profiles WHERE device IN ('global','user:global')
+                     DELETE FROM profiles WHERE device IN ('global','user:global','presets:global')
                         OR device GLOB 'in:*' OR device GLOB 'out:*'
-                        OR device GLOB 'user:in:*' OR device GLOB 'user:out:*';",
+                        OR device GLOB 'user:in:*' OR device GLOB 'user:out:*'
+                        OR device GLOB 'presets:in:*' OR device GLOB 'presets:out:*';",
                 )?;
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_master
@@ -46,6 +47,9 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<(), String> {
                 )? {
                     tx.execute("DELETE FROM audio_routing WHERE id=1", [])?;
                 }
+            }
+            "voice" => {
+                tx.execute("DELETE FROM hotkeys WHERE action GLOB 'layout.*'", [])?;
             }
             "battery" => tx.execute_batch(
                 "DELETE FROM settings WHERE id IN ('battery.widget','battery.scale',
@@ -102,6 +106,7 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
         "cooling" => &[
             ("cooling-settings.json", "new"),
             ("cooling-presets.json", "new"),
+            ("lighting-presets.json", "new"),
         ],
         "home" => &[
             ("home-favorites.txt", "tmp"),
@@ -109,7 +114,12 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
             ("home-oauth.protected", "tmp"),
         ],
         "wall" => &[("wall.json", "new"), ("AsciiLive/mode.txt", "")],
-        "voice" => &[("voice-models/preferences.txt", "tmp")],
+        "voice" => &[
+            ("voice-models/preferences.txt", "tmp"),
+            ("layout-hints.txt", "tmp"),
+            ("layout-auto.txt", "tmp"),
+            ("translation.json", "tmp"),
+        ],
         "layout" => &[
             ("text-templates.json", "tmp"),
             ("layout-hints.txt", "tmp"),
@@ -138,6 +148,14 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
             ("TaskTimer/window.json", ""),
             ("TaskTimer/data.json", ""),
             ("TaskTimer/data.json.tmp", ""),
+            ("TaskTimer/1.0.0.zip", "new"),
+            ("TaskTimer/Fork/Timer.exe", "new"),
+            ("TaskTimer/Fork/Microsoft.Web.WebView2.Core.dll", "new"),
+            ("TaskTimer/Fork/Microsoft.Web.WebView2.WinForms.dll", "new"),
+            ("TaskTimer/Fork/WebView2Loader.dll", "new"),
+            ("TaskTimer/Fork/www/index.html", "new"),
+            ("TaskTimer/Fork/www/app.js", "new"),
+            ("TaskTimer/Fork/www/styles.css", "new"),
         ],
         _ => &[],
     }
@@ -567,10 +585,14 @@ fn choose<'n>(id: &str, dir: &str, name: &'n str, path: &str) -> Action<'n> {
         }
         let ext = match id {
             "camera" => "download",
+            "voice" if asset.key == "translation-ru-en" => "part",
             "voice" => "",
             _ => "part",
         };
         if staged(path, asset.path, ext) {
+            return File;
+        }
+        if asset.key == "translation-ru-en" && staged(path, asset.path, "new") {
             return File;
         }
     }
@@ -1489,10 +1511,10 @@ mod tests {
             .iter()
             .filter(|a| a.owner == "voice" || a.owner == "camera")
         {
-            let ext = if asset.owner == "voice" {
-                ""
-            } else {
-                ".download"
+            let ext = match asset.owner {
+                "voice" if asset.key == "translation-ru-en" => ".part",
+                "voice" => "",
+                _ => ".download",
             };
             let rel = format!("{}.{NONCE}{ext}", asset.path);
             let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
@@ -1500,6 +1522,10 @@ mod tests {
             assert_eq!(choose("preview", dir, name, &rel), Keep, "{rel}");
             assert_eq!(choose(asset.owner, dir, name, &format!("{rel}.user")), Keep);
         }
+        let rel = format!("translation-models/bergamot-0.4.9/run.mjs.{NONCE}.new");
+        let (dir, name) = rel.rsplit_once('/').unwrap();
+        assert_eq!(choose("voice", dir, name, &rel), File);
+        assert_eq!(choose("preview", dir, name, &rel), Keep);
         assert_eq!(
             previous("v0.5.2", "audio"),
             Some("b11af3803e4f82012a1f3f4d4a9e4aa97408febdd06debd9101fa3437bca69a0")
@@ -1618,6 +1644,28 @@ mod tests {
         ] {
             dir.left(name, true);
         }
+    }
+
+    #[test]
+    fn timer_removal_cleans_fork_and_its_partial_install() {
+        let dir = Scratch::new();
+        let owned = [
+            "TaskTimer/Fork/Timer.exe",
+            "TaskTimer/Fork/WebView2Loader.dll",
+            "TaskTimer/Fork/www/index.html",
+            "TaskTimer/Fork/www/app.js.4a7b3a5bb75242029123cb19df83d05d.new",
+            "TaskTimer/data.json",
+            "timer-presets.json",
+        ];
+        for path in owned {
+            dir.put(path);
+        }
+        dir.put("TaskTimer/Fork/notes.txt");
+        remove(&dir.0, "timer").unwrap();
+        for path in owned {
+            dir.left(path, false);
+        }
+        dir.left("TaskTimer/Fork/notes.txt", true);
     }
 
     #[cfg(unix)]

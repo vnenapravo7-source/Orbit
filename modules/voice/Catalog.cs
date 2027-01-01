@@ -98,10 +98,10 @@ partial class Tool
         noise.ValueChanged+=delegate{Save();};
         download.Click+=delegate{Install(false);};importButton.Click+=delegate{Install(true);};
         remove.Click+=delegate{Remove();};refresh.Click+=delegate{Discover();};
-        tip.SetToolTip(importButton,"Проверенные локальные файлы модели и движка.");
-        tip.SetToolTip(action,"В первом режиме отпустите сочетание до 300 мс для переключения. Удерживайте дольше для записи до отпускания.");
-        tip.SetToolTip(delivery,"Вставка по хоткею возможна в исходное поле Edit или RichEdit. Пароли и другие поля остаются в предпросмотре.");
-        tip.SetToolTip(trim,"Перед распознаванием удаляются начальная и конечная тишина с запасом 250 мс.");
+        voiceTip.SetToolTip(importButton,"Проверенные локальные файлы модели и движка.");
+        voiceTip.SetToolTip(action,"В первом режиме отпустите сочетание до 300 мс для переключения. Удерживайте дольше для записи до отпускания.");
+        voiceTip.SetToolTip(delivery,"Вставка по хоткею возможна в исходное поле Edit или RichEdit. Пароли и другие поля остаются в предпросмотре.");
+        voiceTip.SetToolTip(trim,"Перед распознаванием удаляются начальная и конечная тишина с запасом 250 мс.");
     }
     void LoadSettings()
     {
@@ -177,8 +177,8 @@ partial class Tool
             if(!Cached(engine))needed+=(needed==""?"":" + ")+engine.Amount+" для движка";
             summary.Text=(ready?"Установлено":needed)+(model.Gigaam?" · русский, CPU":model.Parakeet?" · автоязык":" · Whisper");
         }
-        if(!windows)tip.SetToolTip(summary,model.Name+" · "+model.Url);
-        else tip.SetToolTip(summary,"Встроенный голосовой пакет Windows");
+        if(!windows)voiceTip.SetToolTip(summary,model.Name+" · "+model.Url);
+        else voiceTip.SetToolTip(summary,"Встроенный голосовой пакет Windows");
         Report(ready?"Запишите фразу кнопкой или сочетанием клавиш.":"Скачайте модель или выберите локальные файлы. Голос остаётся на компьютере.");
     }
     void Save()

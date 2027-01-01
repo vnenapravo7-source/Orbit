@@ -24,7 +24,7 @@ impl Peaks {
         }
     }
     pub fn tick(&mut self, ui: &Hub) {
-        if ui.get_page() != "audio" || ui.get_mixer() || !ui.window().is_visible() {
+        if ui.get_page() != "audio" || !ui.window().is_visible() {
             self.meters.clear();
             self.retry = 0;
             self.finish();
@@ -68,7 +68,7 @@ impl Peaks {
                     return -1;
                 };
                 match unsafe { m.GetPeakValue() } {
-                    Ok(v) => (v.clamp(0., 1.).sqrt() * 100.).round() as i32,
+                    Ok(v) => (v.clamp(0., 1.) * 100.).round() as i32,
                     Err(_) => {
                         self.meters.remove(d.key.as_str());
                         -1

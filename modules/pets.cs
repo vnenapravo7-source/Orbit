@@ -10,10 +10,11 @@ using System.Windows.Forms;
 // themes, character picker, Codex integration, tray and settings.
 class Tool : Orbit
 {
-    const string Source="https://raw.githubusercontent.com/vnenapravo7-source/Orbit/7cfb3b27aba052ac5ca916b7b262c6fd1bf77e00/";
-    const string App="CodexPets-0.13.1-app.zip",Themes="CodexPets-0.13.1-themes.zip";
-    const string AppHash="38222c2349525f23975406fde814f5d8aacb6d4887e1ba6c8d725d0e5abec053";
-    const string ThemesHash="0f275546c8f100716e2702b273f482caee65702f7ae92ff4374349858cdf2719";
+    const string Source="https://raw.githubusercontent.com/vnenapravo7-source/Orbit/94509ae155016d8afc6b3eafe393703a7e1c989c/";
+    const string App="CodexPets-0.13.1-app-selected.zip",Themes="CodexPets-0.13.1-themes-selected.zip";
+    internal const long AppSize=42311396,ThemesSize=31038374;
+    const string AppHash="a7c7a83149463332bea2ccaa1a0ea7a41eda3d4622ca5aaec1dea0fefc0db741";
+    const string ThemesHash="8ac500bc61dd2c5b77cacf712b44905db89da13bd608b5a0269797ad67180c8c";
     const string BinaryHash="2475cf009f9940a76e424c9f6427db51ab8607b743938df9c0714f2de8491fcd";
     static readonly string Home=Path.Combine(Root,"CodexPets","0.13.1");
     readonly Portable package=new Portable();
@@ -43,14 +44,25 @@ class Tool : Orbit
     {
         if(p.Cancelled)throw new OperationCanceledException();
         Portable.DirectoryFor(Path.GetDirectoryName(Home));
-        p.Fetch(Source+App,62243681,AppHash,Path.Combine(Home,App));
-        p.Fetch(Source+Themes,59118123,ThemesHash,Path.Combine(Home,Themes));
+        p.Fetch(Source+App,AppSize,AppHash,Path.Combine(Home,App));
+        p.Fetch(Source+Themes,ThemesSize,ThemesHash,Path.Combine(Home,Themes));
     }
     internal static void Preload(Portable p){Download(p);}
+    internal static bool KeepAsset(string key)
+    {
+        const string prefix="resources/pets/";
+        if(!key.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))return true;
+        string model=key.Substring(prefix.Length).Split('/')[0];
+        switch(model.ToLowerInvariant())
+        {
+            case "fern-goth-plus":case "reze-set-plus":case "reze-torn-plus":return true;
+            default:return false;
+        }
+    }
     internal static void Unpack(Portable p,string path)
     {
-        p.Extract(Path.Combine(path,App),AppHash,path,130*1024*1024);
-        p.Extract(Path.Combine(path,Themes),ThemesHash,path,65*1024*1024);
+        p.Extract(Path.Combine(path,App),AppHash,path,110L*1024*1024,KeepAsset);
+        p.Extract(Path.Combine(path,Themes),ThemesHash,path,32L*1024*1024,KeepAsset);
     }
     protected override async void StartModule()
     {

@@ -362,7 +362,7 @@ class Tool : Orbit
         var args=Environment.GetCommandLineArgs();
         if(args.Length>2 && args[2]==Stuttometer.Mode)
         {
-            host=new Stuttometer.Host(full,args);
+            host=new Stuttometer.Host(args);
             Every(240,delegate { if(host.Complete())Application.ExitThread(); });
             return;
         }
@@ -461,7 +461,6 @@ class Tool : Orbit
         ControlsForSource();
         Note("Для трассировки нужен доступ администратора. Готовые отчёты открываются локально.");
         Every(1000,Poll);
-        Open();
     }
     void Welcome()
     {
@@ -489,16 +488,19 @@ class Tool : Orbit
     }
     protected override void Open()
     {
-        if(host==null && !closed) Reveal();
+        if(host==null && !closed)StartFull();
     }
     async void StartFull()
     {
         try
         {
             await full.Open(this,original);
-            if(!closed && full.Running)Note("Stuttometer открыт. Выберите приложение. Ctrl + F11 переключает захват ETW.");
+            if(!closed && full.Running)Hide();
         }
-        catch(Exception e) { if(!closed)Note(e.Message); }
+        catch(Exception e)
+        {
+            if(!closed)MessageBox.Show(e.GetBaseException().Message,"Stuttometer",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }
     }
     void PaintEvent(int index,Graphics graphics,Rectangle r,bool active)
     {
@@ -679,7 +681,12 @@ class Tool : Orbit
     {
         if(closed)return;
         string message;
-        if(full.Collect(out message)){Note(message);original.Text=full.Title;}
+        int code;
+        if(full.Collect(out message,out code))
+        {
+            Note(message);original.Text=full.Title;
+            if(code!=0)MessageBox.Show(message,"Stuttometer",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }
         if(capture!=null && !stopping && capture.Finished)
         {
             Note(capture.Error??"Запись завершена. Файл CSV сохранён.");

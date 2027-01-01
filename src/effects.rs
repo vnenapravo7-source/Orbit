@@ -1,6 +1,7 @@
 mod response;
 use super::*;
 use response::draw_response;
+use slint::SharedString;
 use std::io::{BufRead, Write};
 
 use hub::equalizer::{HIGH_PASS, NOTCH, PEAK, SLOTS};
@@ -122,7 +123,7 @@ impl State {
                 || active.iter().take(2).any(|k| k == &self.eq)
                 || self.selected_bus().is_some()
             {
-                "EQ действует в Gaming и Chat на выбранных выходах. Назначьте приложения в микшере."
+                "EQ действует в Gaming и Chat на выбранных выходах. Приложения показаны под выбранным устройством."
             } else {
                 "Чтобы применить EQ, выберите этот выход в Gaming или Chat."
             }
@@ -140,19 +141,41 @@ impl State {
             .find(|r| r.0 == self.eq)
             .and_then(|r| hub::routes::virtual_id(&r.1))
     }
-    fn saved_preset(&self) -> Result<Option<Profile>, String> {
-        let id = format!("user:{}", self.eq);
-        let raw: Option<String> = self
-            .db
-            .0
-            .query_row(
-                "SELECT (SELECT data FROM profiles WHERE device=?)",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(err)?;
-        raw.map(|s| serde_json::from_str(&s).map_err(err))
-            .transpose()
+    fn saved_presets(&self) -> Result<Vec<(String, Profile)>, String> {
+        let read = |key: String| -> Result<Option<String>, String> {
+            self.db
+                .0
+                .query_row(
+                    "SELECT (SELECT data FROM profiles WHERE device=?)",
+                    [key],
+                    |row| row.get(0),
+                )
+                .map_err(err)
+        };
+        if let Some(raw) = read(format!("presets:{}", self.eq))? {
+            return serde_json::from_str(&raw).map_err(err);
+        }
+        let legacy = read(format!("user:{}", self.eq))?
+            .map(|raw| serde_json::from_str(&raw).map_err(err))
+            .transpose()?;
+        Ok(legacy
+            .into_iter()
+            .map(|p| ("Мой пресет".into(), p))
+            .collect())
+    }
+    fn show_presets(&self, ui: &Hub) {
+        let names = ["Ровно", "Бас", "Голос", "Игры", "Кино", "Ночь"]
+            .into_iter()
+            .chain(self.eq_saved.iter().map(|(name, _)| name.as_str()))
+            .map(SharedString::from)
+            .collect::<Vec<_>>();
+        ui.set_eq_presets(Rc::new(VecModel::from(names)).into());
+    }
+    fn current_preset(&self, p: &Profile) -> i32 {
+        self.eq_saved
+            .iter()
+            .position(|(_, saved)| preset_index(p, Some(saved)) == 6)
+            .map_or_else(|| preset_index(p, None), |index| 6 + index as i32)
     }
     pub fn flush_profile(&mut self) -> Status {
         if let Some((id, json, _)) = &self.last_profile {
@@ -194,9 +217,9 @@ impl State {
                 initial
             }
         };
-        self.eq_saved = self.saved_preset()?;
-        ui.set_personal_preset(self.eq_saved.is_some());
-        ui.set_preset_index(preset_index(&p, self.eq_saved.as_ref()));
+        self.eq_saved = self.saved_presets()?;
+        self.show_presets(ui);
+        ui.set_preset_index(self.current_preset(&p));
         apply(ui, p);
         ui.set_eq_title(name);
         ui.set_mic(key.starts_with("in:"));
@@ -265,31 +288,51 @@ impl State {
             "noise" => ui.set_noise(value.clamp(0, 100)),
             "preamp" => ui.set_preamp(value.clamp(-24, 6)),
             "bypass" => ui.set_bypass(!ui.get_bypass()),
+            "preset-save" => {
+                let name = key.trim();
+                if name.is_empty()
+                    || name.chars().count() > 40
+                    || name.chars().any(char::is_control)
+                {
+                    return Err("Введите название пресета от 1 до 40 символов.".into());
+                }
+                let mut saved = self.eq_saved.clone();
+                let p = profile(ui);
+                let index = saved.iter().position(|(existing, _)| existing == name);
+                if let Some(i) = index {
+                    saved[i].1 = p;
+                } else {
+                    if saved.len() >= 30 {
+                        return Err("Для устройства уже сохранено 30 пресетов.".into());
+                    }
+                    saved.push((name.into(), p));
+                }
+                let raw = serde_json::to_string(&saved).map_err(err)?;
+                self.db
+                    .0
+                    .execute(
+                        "INSERT OR REPLACE INTO profiles(device,data) VALUES(?,?)",
+                        [format!("presets:{}", self.eq), raw],
+                    )
+                    .map_err(err)?;
+                self.eq_saved = saved;
+                self.show_presets(ui);
+                ui.set_preset_index(6 + index.unwrap_or(self.eq_saved.len() - 1) as i32);
+                ui.set_eq_preset_name("".into());
+                ui.set_status(format!("Пресет «{name}» сохранён.").into());
+                return Ok(());
+            }
             "preset" => {
                 let mut p = match value {
                     0..=5 => preset(value),
-                    6 if ui.get_personal_preset() => {
-                        self.saved_preset()?.ok_or("Пресет больше не доступен")?
-                    }
-                    6 | 7 => {
-                        let key = format!("user:{}", self.eq);
-                        let raw = serde_json::to_string(&profile(ui)).map_err(err)?;
-                        self.db
-                            .0
-                            .execute(
-                                "INSERT OR REPLACE INTO profiles(device,data) VALUES(?,?)",
-                                [key, raw],
-                            )
-                            .map_err(err)?;
-                        self.eq_saved = Some(profile(ui));
-                        ui.set_personal_preset(true);
-                        ui.set_preset_index(6);
-                        ui.set_status("Ваш пресет сохранён для этого устройства.".into());
-                        return Ok(());
-                    }
+                    6.. => self
+                        .eq_saved
+                        .get((value - 6) as usize)
+                        .map(|(_, p)| p.clone())
+                        .ok_or("Пресет больше не доступен")?,
                     _ => return Err("Нет такого пресета".into()),
                 };
-                if value != 6 {
+                if value < 6 {
                     p.denoise = ui.get_noise();
                     p.gate = ui.get_gate();
                 }
@@ -304,7 +347,7 @@ impl State {
         if matches!(action, "bypass" | "preset") {
             self.eq_status(ui);
         }
-        ui.set_preset_index(preset_index(&p, self.eq_saved.as_ref()));
+        ui.set_preset_index(self.current_preset(&p));
         ui.set_response(draw_response(&p));
         ui.set_point_count(p.shape.iter().filter(|&&k| k > 0).count() as i32);
         let json = serde_json::to_string(&p).map_err(err)?;

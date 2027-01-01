@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+sealed class LightingBridge : IDisposable
+{
+    internal sealed class Reply
+    {
+        public Device[] devices { get; set; }
+        public string error { get; set; }
+        public bool applied { get; set; }
+    }
+
+    internal sealed class Device
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+        public override string ToString(){return String.IsNullOrWhiteSpace(name)?"RGB-устройство":name;}
+    }
+
+    readonly string host;
+    readonly SemaphoreSlim channel=new SemaphoreSlim(1,1);
+    Process worker;
+    internal LightingBridge(string host){this.host=host;}
+
+    internal async Task<Reply> Ask(object request)
+    {
+        await channel.WaitAsync();
+        try{return await Query(request);}
+        finally{channel.Release();}
+    }
+
+    async Task<Reply> Query(object request)
+    {
+        if(worker==null || worker.HasExited)
+        {
+            Dispose();
+            worker=Process.Start(new ProcessStartInfo(host,"--lighting") {
+                WorkingDirectory=Path.GetDirectoryName(host),UseShellExecute=false,CreateNoWindow=true,
+                RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
+            });
+        }
+        var format=new JavaScriptSerializer {MaxJsonLength=131072};
+        await worker.StandardInput.WriteLineAsync(format.Serialize(request));
+        await worker.StandardInput.FlushAsync();
+        var input=worker.StandardOutput.ReadLineAsync();
+        if(await Task.WhenAny(input,Task.Delay(6000))!=input)
+        {
+            Dispose();
+            throw new IOException("Windows слишком долго отвечает на запрос подсветки.");
+        }
+        string line=await input;
+        if(String.IsNullOrEmpty(line))throw new IOException("Не удалось открыть «Динамическое освещение» Windows.");
+        var result=format.Deserialize<Reply>(line);
+        if(result==null)throw new IOException("Нет ответа от подсветки.");
+        if(!String.IsNullOrEmpty(result.error))throw new IOException(result.error);
+        return result;
+    }
+
+    public void Dispose()
+    {
+        if(worker==null)return;
+        try
+        {
+            if(!worker.HasExited)
+            {
+                worker.StandardInput.Close();
+                if(!worker.WaitForExit(350))worker.Kill();
+            }
+        }
+        catch(InvalidOperationException){}
+        finally{worker.Dispose();worker=null;}
+    }
+}
+
+sealed class LightingDialog : Orbit
+{
+    public sealed class Preset
+    {
+        public string Name { get; set; }
+        public int Rgb { get; set; }
+        public int Brightness { get; set; }
+        public bool Enabled { get; set; }
+        public override string ToString(){return Name;}
+    }
+
+    readonly LightingBridge bridge;
+    readonly string file;
+    readonly JavaScriptSerializer format=new JavaScriptSerializer {MaxJsonLength=65536};
+    readonly MediaChoice device=new MediaChoice("Устройство",314);
+    readonly MediaChoice saved=new MediaChoice("Профиль",225);
+    readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,307,"%");
+    readonly MediaCheck power=new MediaCheck("Подсветка включена",194,true);
+    readonly TextBox name=new TextBox {AccessibleName="Имя профиля",Width=201,MaxLength=40};
+    readonly Label state=MediaStyle.Label("",403,54);
+    readonly MediaButton colorButton, apply, refresh;
+    List<Preset> profiles=new List<Preset>();
+    Color color=Color.FromArgb(110,207,189);
+    bool busy;
+
+    internal LightingDialog(LightingBridge bridge,string file)
+    {
+        this.bridge=bridge;this.file=file;
+        Text="Подсветка";
+        StartPosition=FormStartPosition.CenterParent;
+        Size=new Size(508,364);MinimumSize=new Size(485,335);
+        var page=new MediaPage();
+        var rows=page.Body.Controls;
+        refresh=new MediaButton("Найти",90,Scan);
+        colorButton=new MediaButton("Цвет",104,PickColor);
+        apply=new MediaButton("Применить",165,Apply,true){Enabled=false};
+        rows.AddRange(new Control[]{device,refresh,brightness,colorButton,power,apply,saved,
+            new MediaButton("Удалить профиль",176,RemovePreset),
+            new MediaInput(name),new MediaButton("Сохранить профиль",194,SavePreset),state});
+        foreach(var index in new[]{1,3,5,7,9,10})page.Body.SetFlowBreak(rows[index],true);
+        Controls.Add(page);
+        saved.SelectedIndexChanged+=delegate{UsePreset();};
+        try
+        {
+            if(File.Exists(file) && new FileInfo(file).Length<=65536)
+                profiles=format.Deserialize<List<Preset>>(File.ReadAllText(file))??profiles;
+        }
+        catch(Exception e){MediaStyle.Status(state,e.GetBaseException().Message);}
+        profiles=profiles.Where(p=>p!=null && !String.IsNullOrWhiteSpace(p.Name)).Take(24).ToList();
+        Colors();
+        Shown+=delegate{Scan();};
+    }
+
+    void PickColor()
+    {
+        using(var dialog=new ColorDialog{Color=color,FullOpen=true})
+            if(dialog.ShowDialog(this)==DialogResult.OK){color=dialog.Color;UpdateColorLabel();}
+    }
+
+    void UpdateColorLabel()
+    {
+        colorButton.Text="#"+(color.ToArgb()&0xffffff).ToString("X6");
+        colorButton.AccessibleName="Цвет подсветки "+colorButton.Text;
+    }
+
+    void Colors()
+    {
+        saved.Set(new object[]{"Профили"}.Concat(profiles),0);
+        UpdateColorLabel();
+    }
+
+    void UsePreset()
+    {
+        var entry=saved.SelectedItem as Preset;
+        if(entry==null)return;
+        name.Text=entry.Name;
+        color=Color.FromArgb(unchecked((int)0xff000000)|(entry.Rgb&0xffffff));
+        brightness.Value=Math.Max(0,Math.Min(100,entry.Brightness));
+        power.Checked=entry.Enabled;
+        UpdateColorLabel();
+    }
+
+    void SavePreset()
+    {
+        string title=name.Text.Trim();
+        if(title.Length==0){MediaStyle.Status(state,"Введите имя профиля.");return;}
+        var copy=new List<Preset>(profiles);
+        int index=copy.FindIndex(p=>String.Equals(p.Name,title,StringComparison.CurrentCultureIgnoreCase));
+        var entry=new Preset{Name=title,Rgb=color.ToArgb()&0xffffff,Brightness=brightness.Value,Enabled=power.Checked};
+        if(index<0)
+        {
+            if(copy.Count==24){MediaStyle.Status(state,"Доступно до 24 профилей.");return;}
+            copy.Add(entry);
+        }
+        else copy[index]=entry;
+        Store(copy,"Профиль сохранён.");
+    }
+
+    void RemovePreset()
+    {
+        var entry=saved.SelectedItem as Preset;
+        if(entry==null)return;
+        Store(profiles.Where(p=>p!=entry).ToList(),"Профиль удалён.");
+    }
+
+    void Store(List<Preset> copy,string message)
+    {
+        string temporary=file+"."+Guid.NewGuid().ToString("N")+".new";
+        try
+        {
+            var bytes=new UTF8Encoding(false).GetBytes(format.Serialize(copy));
+            using(var output=File.Open(temporary,FileMode.CreateNew,FileAccess.Write))
+                output.Write(bytes,0,bytes.Length);
+            if(File.Exists(file))File.Replace(temporary,file,null);
+            else File.Move(temporary,file);
+            profiles=copy;Colors();
+            MediaStyle.Status(state,message);
+        }
+        catch(Exception e){MediaStyle.Status(state,e.GetBaseException().Message);}
+        finally{if(File.Exists(temporary))File.Delete(temporary);}
+    }
+
+    async void Scan()
+    {
+        if(busy)return;
+        busy=true;refresh.Enabled=apply.Enabled=false;
+        try
+        {
+            var selection=device.SelectedItem as LightingBridge.Device;
+            string previous=selection==null?null:selection.id;
+            var result=await bridge.Ask(new {action="list"});
+            if(IsDisposed)return;
+            var available=result.devices??new LightingBridge.Device[0];
+            device.Set(available,Array.FindIndex(available,x=>x.id==previous));
+            MediaStyle.Status(state,available.Length==0
+                ?"Устройства Windows Dynamic Lighting не найдены."
+                :"Цвет и яркость применяются к выбранному устройству.");
+        }
+        catch(Exception e){if(!IsDisposed)MediaStyle.Status(state,e.GetBaseException().Message);}
+        finally{busy=false;if(!IsDisposed){refresh.Enabled=true;apply.Enabled=device.Count>0;}}
+    }
+
+    async void Apply()
+    {
+        var selected=device.SelectedItem as LightingBridge.Device;
+        if(busy || selected==null)return;
+        busy=true;refresh.Enabled=apply.Enabled=false;
+        try
+        {
+            await bridge.Ask(new {action="set",id=selected.id,rgb=new[]{(int)color.R,color.G,color.B},
+                brightness=brightness.Value,enabled=power.Checked});
+            if(!IsDisposed)MediaStyle.Status(state,"Подсветка обновлена.");
+        }
+        catch(Exception e){if(!IsDisposed)MediaStyle.Status(state,e.GetBaseException().Message);}
+        finally{busy=false;if(!IsDisposed){refresh.Enabled=true;apply.Enabled=device.Count>0;}}
+    }
+}

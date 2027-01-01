@@ -1,0 +1,52 @@
+import {RouteRow,Theme,Txt,ScrollPane,FlatButton} from "controls.slint";
+
+export component RouteLane inherits VerticalLayout {
+    in property<int> bus;
+    in property<string> name;
+    in property<[RouteRow]> primary;
+    in property<[RouteRow]> excluded;
+    callback action(string,string,int);
+    spacing:6px;
+    HorizontalLayout{height:34px;spacing:5px;
+        Txt{text:root.name;font-size:16px;font-weight:600;horizontal-stretch:1;}
+        FlatButton{width:93px;label:"Переключить";hit=>{root.action("route-cycle","",root.bus);}}
+    }
+    pane:=ScrollPane{
+        property<length> row-height:47px;
+        property<length> separator-y:max(1,root.primary.length)*self.row-height;
+        property<length> excluded-y:self.separator-y + 32px;
+        viewport-height:self.excluded-y + max(1,root.excluded.length)*self.row-height;
+        if root.primary.length==0:Txt{x:8px;y:0px;height:pane.row-height;text:"Перетащите устройство сюда";font-size:12px;color:Theme.sub;}
+        for row[i] in root.primary:Rectangle{
+            y:i*pane.row-height;width:pane.visible-width - 3px;height:pane.row-height - 4px;
+            border-radius:9px;border-width:1px;border-color:grip.pressed ? Theme.accent:Theme.edge;
+            background:row.selected ? Theme.tint:Theme.high;
+            Txt{x:9px;y:2px;height:23px;width:parent.width - 18px;font-size:13px;font-weight:600;text:row.title;}
+            Txt{x:9px;y:24px;height:15px;text:row.selected ? "Выбрано":row.online ? "В резерве":"Отключено";font-size:11px;color:Theme.sub;}
+            grip:=TouchArea{mouse-cursor:grab;
+                pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {
+                    let drop=grip.mouse-y + parent.y;
+                    if abs(grip.mouse-y - grip.pressed-y)>5px {
+                        if drop>=pane.separator-y {root.action("route-drop",row.key,root.bus*10000 + 5000 + max(0,floor((drop - pane.excluded-y)/pane.row-height)));}
+                        else {root.action("route-drop",row.key,root.bus*10000 + max(0,floor(drop/pane.row-height)));}
+                    }
+                }}
+            }}
+        Rectangle{x:3px;y:pane.separator-y + 6px;width:pane.visible-width - 6px;height:1px;background:Theme.edge;}
+        Txt{x:7px;y:pane.separator-y + 9px;height:21px;text:"Исключённые";font-weight:600;font-size:12px;color:Theme.sub;}
+        if root.excluded.length==0:Txt{x:8px;y:pane.excluded-y;height:pane.row-height;text:"Перетащите устройство сюда";font-size:12px;color:Theme.sub;}
+        for row[i] in root.excluded:Rectangle{
+            y:pane.excluded-y + i*pane.row-height;width:pane.visible-width - 3px;height:pane.row-height - 4px;
+            border-radius:9px;border-width:1px;border-color:excluded-grip.pressed ? Theme.accent:Theme.edge;background:Theme.high;
+            Txt{x:9px;width:parent.width - 18px;text:row.title;font-size:13px;color:Theme.sub;}
+            excluded-grip:=TouchArea{mouse-cursor:grab;
+                pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {
+                    let drop=excluded-grip.mouse-y + parent.y;
+                    if abs(excluded-grip.mouse-y - excluded-grip.pressed-y)>5px {
+                        if drop>=pane.separator-y {root.action("route-drop",row.key,root.bus*10000 + 5000 + max(0,floor((drop - pane.excluded-y)/pane.row-height)));}
+                        else {root.action("route-drop",row.key,root.bus*10000 + max(0,floor(drop/pane.row-height)));}
+                    }
+                }}
+            }}
+    }
+}

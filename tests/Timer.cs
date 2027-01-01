@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 static class TimerTests
@@ -14,26 +15,24 @@ static class TimerTests
         if(!success)throw new Exception(label);
     }
 
-    static void Countdown()
+    static void ForkInstall(string folder)
     {
-        long time=200;
-        var clock=new PresetCountdown(()=>time,100);
-        var preset=new TimerPreset {Name="Перерыв",Seconds=10};
-        clock.Start(preset);
-        time+=342;
-        Check(clock.Running && clock.SecondsLeft==7,"rounds remaining time up at subsecond precision");
-        Check(!clock.Toggle() && !clock.Running,"pause");
-        time+=4*60*60*100;
-        Check(clock.SecondsLeft==7 && !clock.Expire(),"time spent paused is excluded");
-        Check(!clock.Toggle() && clock.Running,"resume");
-        time+=658;
-        Check(clock.Expire() && !clock.Expire() && clock.Finished,"deadline fires once");
-        clock.Reset();
-        Check(clock.Preset==null && clock.SecondsLeft==0,"reset");
-        clock.Start(preset);
-        time+=1001;
-        Check(clock.Toggle() && clock.Finished,"pause at deadline reports expiration");
-        Check(TimerPreset.Duration(3600)=="1:00:00","long duration text");
+        string profile=Path.Combine(folder,"TaskTimer");
+        string fork=Path.Combine(profile,"Fork");
+        string program=Path.Combine(fork,"Timer.exe");
+        string script=Path.Combine(fork,"www","app.js");
+        using(var package=new Portable())
+        {
+            string digest=Tool.PrepareFork(package,profile);
+            Check(!File.Exists(Path.Combine(profile,"Timer.exe")),"upstream executable is not unpacked");
+            Check(File.Exists(Path.Combine(fork,"WebView2Loader.dll")),"pinned WebView2 loader is unpacked");
+            Check(File.ReadAllText(script).Contains("forkTaskControl"),"modified task interface is used");
+            File.WriteAllText(program,"partial executable");
+            File.WriteAllText(script,"partial script");
+            Check(Tool.PrepareFork(package,profile)==digest,"retry repairs incomplete assets");
+            using(var file=File.OpenRead(program))Check(Portable.Hash(file)==digest,"installed fork digest");
+            Check(File.ReadAllText(script).Contains("forkPreset"),"script is repaired");
+        }
     }
 
     static void Storage(string folder)
@@ -54,6 +53,60 @@ static class TimerTests
         try { store.Load();throw new Exception("malformed preset accepted"); }
         catch(ArgumentException) {}
         File.Delete(file);
+    }
+
+    static TaskSnapshot TaskCardsState(string folder)
+    {
+        string path=Path.Combine(folder,"data.json");
+        string data="{\"theme\":\"dark\",\"tasks\":[{\"id\":\"a\",\"name\":\"Проверка\"},{\"id\":\"b\",\"name\":\"Ревью\"}],"
+            +"\"activeRun\":{\"mode\":\"timer\",\"taskId\":\"a\",\"status\":\"running\",\"targetMs\":60000,\"accumulatedMs\":1000,\"startedAt\":1700000000000}}";
+        File.WriteAllText(path,data);
+        var running=ReadTasks(path);
+        Check(running!=null && running.Tasks.Count==2 && running.Theme=="dark","original tasks and theme");
+        Check(running.Clock("a",1700000002000)=="00:57" && running.Clock("b",1700000002000)=="—:—","countdown belongs to one task");
+        Check(running.IsActive("a") && !running.IsActive("b"),"only active task can pause and stop");
+        File.WriteAllText(path,data.Replace("running","paused"));
+        var paused=ReadTasks(path);
+        Check(paused.Clock("a",1700000002000)=="00:59" && paused.Clock("a",1700000030000)=="00:59","paused time does not advance");
+        Check(!running.MatchesRun(paused) && paused.MatchesRun(ReadTasks(path)),"stale actions cannot target a changed run");
+        File.WriteAllText(path,data);
+        return running;
+    }
+
+    static TaskSnapshot ReadTasks(string path)
+    {
+        var parsed=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(path));
+        return TaskSnapshot.Parse(parsed);
+    }
+
+    static void TaskCardsWindow(string folder,TaskSnapshot state)
+    {
+        string path=Path.Combine(folder,"data.json");
+        string before=File.ReadAllText(path);
+        string action=null;
+        using(var cards=new TaskCards((id,stop)=>action=id+(stop?":stop":":pause")))
+        {
+            cards.Present(Screen.PrimaryScreen.WorkingArea,state,true);
+            var stack=cards.Controls.OfType<FlowLayoutPanel>().Single();
+            Check(stack.Controls.Count==2 && cards.FormBorderStyle==FormBorderStyle.None,"one compact card per task");
+            var active=stack.Controls[0].Controls.OfType<Button>().ToArray();
+            var idle=stack.Controls[1].Controls.OfType<Button>().ToArray();
+            Check(!idle.Single(b=>b.AccessibleName=="Пауза").Enabled,"idle task cannot pause");
+            active.Single(b=>b.AccessibleName=="Пауза").PerformClick();
+            Check(action=="a:pause","pause targets the original task ID");
+            active.Single(b=>b.AccessibleName=="Скрыть карточку").PerformClick();
+            Application.DoEvents();
+            Check(stack.Controls.Count==1 && File.ReadAllText(path)==before,"hide leaves the source journal untouched");
+            cards.Present(Screen.PrimaryScreen.WorkingArea,state,true);
+            Check(stack.Controls.Count==2,"catalog restores hidden cards");
+            foreach(Control card in stack.Controls.Cast<Control>().ToArray())
+                card.Controls.OfType<Button>().Single(b=>b.AccessibleName=="Скрыть карточку").PerformClick();
+            Application.DoEvents();
+            Check(!cards.Visible,"hiding every card hides the stack");
+            File.WriteAllText(path,before.Replace("\"tasks\":[","\"tasks\":[{\"id\":\"new\",\"name\":\"Новая задача\"},"));
+            cards.Update(ReadTasks(path),true,false);
+            Check(cards.Visible && stack.Controls.Count==1,"a new task appears after the previous cards were hidden");
+        }
     }
 
     static void Geometry()
@@ -77,93 +130,60 @@ static class TimerTests
         string path=Path.Combine(Path.GetTempPath(),"sTools-timer-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         try {
-            Countdown();
+            ForkInstall(path);
             Storage(path);
             Geometry();
-            Console.WriteLine("Countdown, persistence and radial geometry verified.");
-            if(args.Contains("--ui"))Tool.ExerciseTimer(path,args.Contains("--show"));
+            var tasks=TaskCardsState(path);
+            Console.WriteLine("Fork installation, preset persistence and radial geometry verified.");
+            if(args.Contains("--ui"))
+            {
+                ExerciseTimer();
+                TaskCardsWindow(path,tasks);
+                Console.WriteLine("Task cards, controls and hide/restore verified.");
+            }
         }
         finally {Directory.Delete(path,true);}
     }
-}
-
-partial class Tool
-{
     [DllImport("user32.dll",CharSet=CharSet.Auto)]
     static extern IntPtr SendMessage(IntPtr handle,int message,IntPtr wp,IntPtr lp);
 
     static void DialMouse(TimerDial dial,int message,PointF p,bool pressed)
     {
-        float scale=Math.Min(dial.Width,dial.Height)/410f;
+        float scale=(float)Math.Min(dial.Width,dial.Height)/TimerDialGeometry.ReferenceSize;
         int x=(int)Math.Round(dial.Width/2f+p.X*scale);
         int y=(int)Math.Round(dial.Height/2f+p.Y*scale);
         SendMessage(dial.Handle,message,new IntPtr(pressed?1:0),new IntPtr((y<<16)|(x&0xffff)));
     }
 
-    internal static void ExerciseTimer(string folder,bool show)
+    static void ExerciseTimer()
     {
-        string root=Root;
-        Root=folder;
-        try
+        Application.EnableVisualStyles();
+        int launched=-1, edited=-1;
+        using(var form=new Form {ClientSize=new Size(TimerDialGeometry.PopupSize,TimerDialGeometry.PopupSize)})
+        using(var dial=new TimerDial(i=>launched=i,i=>edited=i,()=>edited=-2){Dock=DockStyle.Fill})
         {
-            Application.EnableVisualStyles();
-            using(var app=new Tool())
-            {
-                app.StartModule();
-                try
-                {
-                    app.Open();
-                    Application.DoEvents();
-                    var dial=app.dial;
-                    var center=PointF.Empty;
-                    DialMouse(dial,0x0201,center,true);
-                    DialMouse(dial,0x0202,center,false);
-                    TimerTests.Check(dial.Expanded && dial.AccessibilityObject.GetChildCount()==6,"open ring by click");
-                    float angle=TimerDialGeometry.SectorBegin(2,5)+18;
-                    var preset=TimerDialGeometry.Polar(100,angle);
-                    var start=TimerDialGeometry.Polar(166,angle);
-                    DialMouse(dial,0x0201,preset,true);
-                    DialMouse(dial,0x0200,start,true);
-                    if(show)VisualPause("timer-ring");
-                    DialMouse(dial,0x0202,start,false);
-                    TimerTests.Check(!dial.Expanded && app.clock.Running && app.clock.Preset.Seconds==900,
-                        "pull toward the second ring and start the chosen preset");
-                    app.pause.PerformClick();
-                    TimerTests.Check(!app.clock.Running,"pause button");
-                    app.pause.PerformClick();
-                    TimerTests.Check(app.clock.Running,"resume button");
-                    app.reset.PerformClick();
-                    TimerTests.Check(app.clock.Preset==null,"reset button");
-                    TimerTests.Check(dial.HandleKey(Keys.Enter) && dial.Expanded,"open ring with Enter");
-                    TimerTests.Check(dial.HandleKey(Keys.Right) && dial.HandleKey(Keys.Enter) &&
-                        app.clock.Preset.Seconds==60,"keyboard can select and start");
-                    if(show)
-                    {
-                        using(var editor=new TimerPresetEditor(app.presets,2,items=>{}))
-                        {
-                            editor.Shown+=delegate {
-                                VisualPause("timer-editor");
-                                editor.DialogResult=DialogResult.Cancel;
-                            };
-                            editor.ShowDialog(app);
-                        }
-                    }
-                    Console.WriteLine("Radial mouse drag, keyboard actions and playback controls verified.");
-                }
-                finally{app.StopModule();}
-            }
+            form.Controls.Add(dial);
+            form.Show();
+            dial.UpdatePresets(TimerPresets.Defaults());
+            dial.Expand();
+            Check(dial.AccessibilityObject.GetChildCount()==6,"open ring from the global entry point");
+            float angle=TimerDialGeometry.SectorBegin(2,5);
+            var preset=TimerDialGeometry.Polar(100,angle+18);
+            var start=TimerDialGeometry.Polar(166,angle+18);
+            DialMouse(dial,0x0201,preset,true);
+            DialMouse(dial,0x0200,start,true);
+            DialMouse(dial,0x0202,start,false);
+            Check(!dial.Expanded && launched==2,"outer launch dispatches exactly the chosen preset");
+            dial.Expand();
+            DialMouse(dial,0x0200,preset,false);
+            var edit=TimerDialGeometry.Polar(166,angle+54);
+            DialMouse(dial,0x0200,edit,false);
+            DialMouse(dial,0x0201,edit,true);
+            DialMouse(dial,0x0202,edit,false);
+            Check(!dial.Expanded && edited==2 && launched==2,"outer edit never launches the timer");
+            Check(dial.HandleKey(Keys.Enter) && dial.Expanded,"open ring with Enter");
+            Check(dial.HandleKey(Keys.Right) && dial.HandleKey(Keys.Enter) && launched==0,"keyboard selects and launches");
         }
-        finally{Root=root;}
-    }
-
-    static void VisualPause(string label)
-    {
-        Console.WriteLine(label);
-        var elapsed=Stopwatch.StartNew();
-        while(elapsed.ElapsedMilliseconds<2500)
-        {
-            Application.DoEvents();
-            System.Threading.Thread.Sleep(20);
-        }
+        Console.WriteLine("Radial mouse drag and keyboard actions verified.");
     }
 }

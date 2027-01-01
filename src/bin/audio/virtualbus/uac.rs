@@ -37,7 +37,7 @@ impl Device {
         let (source, sink, link, ep, attr) = if self.bus == INPUT {
             (2, 1, 2, 0x82, 0x0d) // physical mic -> USB IN synchronous
         } else {
-            (1, 3, 1, 1, 0x09) // USB OUT adaptive -> speakers
+            (1, 3, 1, 1, 0x09) // USB OUT adaptive -> headphones
         };
         let mut bytes = vec![
             9,
@@ -83,7 +83,7 @@ impl Device {
             0x24,
             3,
             2,
-            1,
+            if self.bus == INPUT { 1 } else { 2 }, // USB streaming or headphones, respectively.
             sink,
             0,
             1,

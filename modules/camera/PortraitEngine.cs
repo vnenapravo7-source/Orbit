@@ -295,7 +295,9 @@ sealed class PortraitEngine : IDisposable
         {
             if(precise==null)return fallback;
             long age=now-precise.Time;
-            if(age<0 || age>MaxAge)
+            bool behind=fallback!=null && fallback.Reference!=null && precise.Reference!=null &&
+                unchecked(fallback.Reference.Tick-precise.Reference.Tick)>150;
+            if(age<0 || age>MaxAge || behind)
             {
                 last=precise.Time;recovering=2;
                 return fallback;

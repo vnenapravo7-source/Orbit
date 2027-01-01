@@ -218,10 +218,14 @@ sealed class MediaChoice : MediaButton
     protected override void OnClick(EventArgs e)
     {
         base.OnClick(e);
+        ShowChoices(null);
+    }
+    internal void ShowChoices(Point? anchor, Action picked=null)
+    {
         if (items.Count==0 || IsDisposed) return;
         foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         menu.Font=Font;
-        int available=Screen.FromControl(this).WorkingArea.Width-32;
+        int available=(anchor.HasValue?Screen.FromPoint(anchor.Value):Screen.FromControl(this)).WorkingArea.Width-32;
         int w=Math.Min(available,Math.Max(Width,items.Max(o=>TextRenderer.MeasureText(o.ToString(),Font).Width)+32));
         for (int i=0;i<items.Count;i++)
         {
@@ -231,10 +235,12 @@ sealed class MediaChoice : MediaButton
             option.Click += delegate {
                 if(id!=index)SelectedIndex=id;
                 else if(SelectionRepeated!=null)SelectionRepeated(this,EventArgs.Empty);
+                if(picked!=null)picked();
             };
             menu.Items.Add(option);
         }
-        menu.Show(this,0,Height);
+        if(anchor.HasValue)menu.Show(anchor.Value);
+        else menu.Show(this,0,Height);
     }
     protected override bool ProcessCmdKey(ref Message msg, Keys key)
     {

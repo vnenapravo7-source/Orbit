@@ -680,7 +680,11 @@ void Enhance(uint3 id : SV_DispatchThreadID)
             }
         }
         MapInfo view;
-        Marshal.ThrowExceptionForHR(map(context,stage,0,1,enqueue==null?0:0x100000,out view));
+        int mapped=map(context,stage,0,1,enqueue==null?0:0x100000,out view);
+        // The DXGI event can be observed just before the staging resource
+        // is ready to map. Wait on this worker for that copy, not on the UI.
+        if(mapped==unchecked((int)0x887A000A))mapped=map(context,stage,0,1,0,out view);
+        Marshal.ThrowExceptionForHR(mapped);
         try
         {
             if (view.pointer == IntPtr.Zero || view.pitch < width * 4 || (long)view.pitch*height>Int32.MaxValue ||

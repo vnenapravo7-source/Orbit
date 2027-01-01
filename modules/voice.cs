@@ -20,7 +20,10 @@ partial class Tool : Orbit
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=54,ForeColor=MediaStyle.Sub,
         Padding=new Padding(6,1,6,1),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly MediaButton button,cancel,copy,clear;
-    readonly ToolTip tip=new ToolTip();
+    readonly ToolTip voiceTip=new ToolTip();
+    readonly Panel speechView=new Panel{Dock=DockStyle.Fill};
+    readonly Panel layoutView=new Panel{Dock=DockStyle.Fill,Visible=false};
+    readonly MediaButton[] views;
     readonly VoiceBubble bubble;
     readonly NotifyIcon indicator=new NotifyIcon{Icon=SystemIcons.Information};
     readonly Stopwatch clock=new Stopwatch();
@@ -71,8 +74,8 @@ partial class Tool : Orbit
 
     public Tool()
     {
-        Text="sTools · Диктовка";
-        Size=new Size(904,730);MinimumSize=new Size(722,468);
+        Text="sTools · Диктовка и раскладка";
+        Size=new Size(842,554);MinimumSize=new Size(700,485);
         CreatePanel();
         button=new MediaButton("Начать запись",159,()=>Toggle(false),true);
         cancel=new MediaButton("Отменить",113,Cancel);
@@ -81,7 +84,7 @@ partial class Tool : Orbit
         indicator.Text="sTools · Запись микрофона";
         indicator.DoubleClick+=delegate{Reveal();};
         bubble=new VoiceBubble(Stop,Cancel);
-        tip.SetToolTip(button,"Запись до "+VoiceRecorder.Limit+" секунд. Повторное нажатие завершит запись.");
+        voiceTip.SetToolTip(button,"Запись до "+VoiceRecorder.Limit+" секунд. Повторное нажатие завершит запись.");
         var actions=MediaStyle.Row();
         actions.Dock=DockStyle.Bottom;actions.Padding=new Padding(2,5,0,0);
         actions.Controls.AddRange(new Control[]{button,cancel,copy,clear});
@@ -92,18 +95,27 @@ partial class Tool : Orbit
         var hotkeys=new Label{Text=intro,ForeColor=MediaStyle.Sub,Dock=DockStyle.Top,Height=48,
             Padding=new Padding(4,0,4,0),TextAlign=ContentAlignment.MiddleLeft};
         result.Controls.AddRange(new Control[]{new VoiceEditor(text),caption,hotkeys});
-        Controls.AddRange(new Control[]{result,settings,state,actions});
+        speechView.Controls.AddRange(new Control[]{result,settings,state,actions});
+        var navigation=MediaStyle.Row();
+        views=new[]{new MediaButton("Диктовка",118,()=>ShowView(0)),
+            new MediaButton("Раскладка",118,()=>ShowView(1)),
+            new MediaButton("Перевод",118,()=>ShowView(2))};
+        navigation.Controls.AddRange(views);
+        Controls.AddRange(new Control[]{speechView,layoutView,navigation});
+        ShowView(0);
         text.TextChanged+=delegate{copy.Enabled=clear.Enabled=job==null && text.TextLength>0;};
         UpdateUi();
     }
     void Report(string message)
     {
         if(closed)return;
-        MediaStyle.Status(state,message);tip.SetToolTip(state,message);
+        MediaStyle.Status(state,message);voiceTip.SetToolTip(state,message);
     }
     protected override void StartModule()
     {
-        LoadSettings();ActiveControl=models;
+        LoadSettings();
+        MountLayout(layoutView);
+        ActiveControl=models;
         if(native)
         {
             Hotkey(Keys.D,()=>Toggle(true));
@@ -117,8 +129,20 @@ partial class Tool : Orbit
     protected override void CatalogAction(char code,int hostPid)
     {
         if(code=='X')Cancel();
+        if(code=='D' || code=='L' || code=='T')
+        {
+            ShowView(code=='D'?0:code=='L'?1:2);
+            Reveal();
+        }
     }
     protected override void Open(){Reveal();}
+    void ShowView(int index)
+    {
+        speechView.Visible=index==0;
+        layoutView.Visible=index!=0;
+        if(index!=0)Switch(index-1);
+        for(int i=0;i<views.Length;i++)views[i].Highlighted=i==index;
+    }
     void UpdateUi()
     {
         if(closed)return;
@@ -257,7 +281,7 @@ partial class Tool : Orbit
             job=null;cts.Dispose();UpdateUi();
         }
     }
-    protected override void StopModule(){Shutdown();}
+    protected override void StopModule(){StopLayout();Shutdown();}
     void Shutdown()
     {
         if(closed)return;
@@ -296,13 +320,43 @@ partial class Tool : Orbit
                     Trace.TraceWarning("Voice shutdown: "+ex.GetBaseException().GetType().Name);
             }
         }
-        indicator.Dispose();bubble.Dispose();tip.Dispose();
+        indicator.Dispose();bubble.Dispose();voiceTip.Dispose();
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing)Shutdown();
+        if(disposing)
+        {
+            if(!stopping)StopLayout();
+            strip.Dispose();
+            Shutdown();
+        }
         base.Dispose(disposing);
     }
+#if VOICE_TEST
+    internal static void VerifyIntegratedViews()
+    {
+        string previous=Root;
+        string empty=Path.Combine(Path.GetTempPath(),"stools-voice-layout-"+Guid.NewGuid().ToString("N"));
+        Root=empty;
+        try
+        {
+            using(var app=new Tool())
+            {
+                app.MountLayout(app.layoutView,false);
+                app.Show();
+                for(int index=0;index<app.views.Length;index++)
+                {
+                    app.views[index].PerformClick();
+                    if(app.speechView.Visible!=(index==0) || app.layoutView.Visible!=(index!=0) ||
+                       index!=0 && !app.pages[index-1].Visible || !app.views[index].Highlighted)
+                        throw new Exception("Unified voice workspace view "+index);
+                }
+                app.Close();
+            }
+        }
+        finally {Root=previous;}
+    }
+#endif
 }
 #if VOICE_TEST
 static class VoiceTest
@@ -363,9 +417,10 @@ static class VoiceTest
         }
         finally{Directory.Delete(folder,true);}
     }
-    static void Main(string[] args)
+    [STAThread] static void Main(string[] args)
     {
         if(args.Length==1 && args[0]=="--gigaam-asr")Environment.Exit(GigaamWorker.Run());
+        Tool.VerifyIntegratedViews();
         CheckAssets();
         foreach(int rate in new[]{8000,11025,16000,22050,32000,44100,48000,96000})
         {

@@ -32,7 +32,7 @@ partial class Tool : Orbit
         cover=new MediaCheck("Скрывать камеру жестом",292),
         bake=new MediaCheck("Камера в видео",191),
         system=new MediaCheck("Звук Windows",161),
-        trayOnly=new MediaCheck("Только трей",162);
+        trayOnly=new MediaCheck("Скрыть панель записи",208);
     readonly Label micLabel=MediaStyle.Label("Вход",116);
     readonly Label state=new Label{Dock=DockStyle.Bottom,Height=50,ForeColor=MediaStyle.Sub,
         TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(5,0,5,0)};
@@ -85,10 +85,7 @@ partial class Tool : Orbit
         library.Controls.AddRange(new Control[]{
             open=Button("Открыть проект",164,SelectProject),
             recent=Button("Последний проект",165,()=>Edit(last)),
-            folderButton=Button("Папка",111,delegate{
-                Directory.CreateDirectory(Folder);
-                Process.Start("explorer.exe","\""+Folder+"\"");
-            }),
+            folderButton=Button("Папка",111,OpenProjectsFolder),
             Button("Сменить папку",145,ChooseFolder)});
         Controls.AddRange(new Control[]{state,library,run,controls});
         hint.SetToolTip(bake,"Записать отдельную дорожку камеры. В редакторе её можно переместить или скрыть. Иначе камера остаётся только на панели.");
@@ -228,11 +225,50 @@ partial class Tool : Orbit
         if (Environment.OSVersion.Platform==PlatformID.Win32NT)
             commands=new StudioCommands(this,Accept,text=>Post(()=>State(text)));
     }
+    void OpenProjectsFolder()
+    {
+        Directory.CreateDirectory(Folder);
+        Process.Start("explorer.exe","\""+Folder+"\"");
+    }
+
     protected override void CatalogAction(char code,int hostPid)
     {
         // Explicit pause/finish only. Never toggle an idle recorder on.
-        if(code=='P')Accept(2);
+        if(code=='R' && recording==null && !countdownActive && !selecting && !draining)Safe(Toggle);
+        else if(code=='P')Accept(2);
         else if(code=='X')Accept(3);
+        else if(code=='L' && last!=null && File.Exists(last))Safe(()=>Edit(last));
+        else if(code=='F')Safe(OpenProjectsFolder);
+        else if(recording==null && !countdownActive && !selecting && !draining && editor==null)
+            Safe(()=>QuickSetup(code));
+    }
+    void QuickSetup(char code)
+    {
+        if(screens.Length==0)Devices();
+        MediaChoice choices;
+        switch(code)
+        {
+            case 'S':case 'W':
+                sourceKind.SelectedIndex=code=='S'?0:1;
+                Sources();
+                choices=monitor;
+                break;
+            case 'A':
+                sourceKind.SelectedIndex=0;
+                selection=Rectangle.Empty;
+                Pick();
+                return;
+            case 'Q':choices=size;break;
+            case 'H':choices=rate;break;
+            case 'C':choices=cameras;break;
+            case 'M':choices=microphones;break;
+            case 'U':system.Checked=!system.Checked;Save();return;
+            default:return;
+        }
+        choices.ShowChoices(Cursor.Position,delegate{
+            if(code=='M')sound.Checked=true;
+            Save();
+        });
     }
     protected override void Open()
     {

@@ -71,7 +71,7 @@ partial class Tool
             }
             if(choices.Length>0)
             {
-                view.Add(MediaStyle.Label("Меняйте значения или отмечайте их слева для отправки.",W,36));
+                view.Add(MediaStyle.Label("Измените нужные параметры и нажмите «Применить».",W,36));
                 body.Body.SetFlowBreak(view[view.Count-1],true);
                 foreach(var option in choices)editors.Add(new Editor(option,body.Body,Changed));
             }
@@ -142,9 +142,20 @@ partial class Tool
                 var state=spec.State;
                 if(spec.Choices!=null)
                 {
-                    var mode=new MediaChoice(spec.Name,231);
                     bool toggle=spec.Type==ToggleType || spec.Type==Power;
                     object raw=Value(state,"value");
+                    if(toggle && raw is bool)
+                    {
+                        bool initial=(bool)raw;
+                        Include.Hide();
+                        var power=new MediaCheck(spec.Name,432){Checked=initial};
+                        power.CheckedChanged+=delegate{Include.Checked=power.Checked!=initial;};
+                        row.Controls.Add(power);
+                        row.SetFlowBreak(power,true);
+                        read=()=>power.Checked;
+                        return;
+                    }
+                    var mode=new MediaChoice(spec.Name,231);
                     string current=toggle && raw is bool?((bool)raw?"on":"off"):raw as string;
                     int i=Array.IndexOf(spec.Choices,current);
                     bool unknown=i<0;

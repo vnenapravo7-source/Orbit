@@ -31,23 +31,8 @@ export component Navigation inherits Rectangle {
             Image{x:2px;width:34px;height:34px;source:@image-url("../assets/stools.svg");}
             Txt{x:44px;text:"sTools";font-size:20px;font-weight:600;}
         }
-        for word[i] in ["Каталог","Аудиохаб","Мониторы","Заряд","Камера"]:Rectangle{
-            property<string> key:["","audio","brightness","battery","camera"][i];
-            property<bool> selected:root.page==self.key || (i==0 && root.page=="active") ||
-                (i==1 && (root.page=="eq" || root.page=="routing")) || (i==2 && root.page=="display");
-            width:[94px,109px,116px,86px,92px][i] - (root.compact ? 13px:0px);
-            accessible-role:button;accessible-label:word;accessible-action-default=>{root.nav(self.key);}
-            Rectangle{height:36px;border-radius:10px;background:tap.has-hover ? Theme.hover : transparent;
-                border-width:1px;border-color:focus.has-focus ? Theme.accent:transparent;}
-            HorizontalLayout{alignment:center;spacing:root.compact ? 4px:7px;property<string> code:parent.key;property<bool> chosen:parent.selected;
-                Glyph{y:(parent.height - self.height)/2;code:i==0 ? "grid":parent.code;width:root.compact ? 14px:17px;
-                    colorize:parent.chosen || tap.has-hover ? Theme.accent:Theme.sub;}
-                Txt{text:word;font-size:root.compact ? 12px:14px;font-weight:600;
-                    color:parent.chosen || tap.has-hover ? Theme.accent:Theme.sub;}
-            }
-            if self.selected:Rectangle{y:parent.height - 3px;height:3px;border-radius:2px;background:Theme.accent;}
-            focus:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.nav(parent.key);return accept;}return reject;}}
-            tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav(parent.key);}}
+        if root.page!="" && root.page!="active":ToolButton{
+            y:16px;label:"Вернуться в каталог";code:"grid";hit=>{root.nav("");}
         }
         Rectangle{horizontal-stretch:1;}
         Switch{y:19px;theme:true;label:Theme.dark ? "Светлая тема":"Тёмная тема";on:Theme.dark;hit=>{root.action("theme","",0);}}
@@ -55,7 +40,7 @@ export component Navigation inherits Rectangle {
         ToolButton{y:16px;label:"Выйти из sTools";code:"exit";hit=>{root.action("exit","",0);}}
         Rectangle{width:1px;y:20px;height:24px;background:Theme.edge;}
         for label[i] in ["Свернуть","Развернуть","Закрыть"]:Rectangle{
-            y:16px;width:32px;height:32px;border-radius:9px;
+            y:16px;width:root.compact ? 27px:32px;height:32px;border-radius:9px;
             accessible-role:button;accessible-label:label;accessible-action-default=>{root.action("frame","",i);}
             background:over.has-hover ? (i==2 ? #b3372d:Theme.hover) : transparent;
             border-width:1px;border-color:keys.has-focus ? Theme.accent : transparent;
@@ -68,59 +53,12 @@ export component Navigation inherits Rectangle {
     }
 }
 
-component StyleSample inherits Rectangle {
-    in property<bool> mint;
-    in property<bool> selected;
-    in property<string> name;
-    in property<string> note;
-    callback hit();
-    private property<color> fill:mint ? (Theme.dark ? #151619:#f5f6f8):(Theme.dark ? #1b1d21:#e9e6e2);
-    private property<color> panel:mint ? (Theme.dark ? #202226:#fff):(Theme.dark ? #292c31:#fbfaf9);
-    private property<color> brand:mint ? (Theme.dark ? #e5e8ee:#222831):(Theme.dark ? #ff794e:#cf4016);
-    private property<color> muted:mint ? (Theme.dark ? #474e58:#d7dbe1):(Theme.dark ? #42454c:#d6d1cc);
-    border-radius:17px;background:Theme.high;
-    border-width:root.selected ? 2px:1px;
-    border-color:root.selected || hover.has-hover || keys.has-focus ? Theme.accent:Theme.edge;
-    accessible-role:button;accessible-label:root.name;accessible-action-default=>{hit();}
-    Rectangle{x:12px;y:12px;width:parent.width - 24px;height:99px;background:root.fill;border-radius:11px;
-        if !root.mint:Rectangle{x:10px;y:10px;width:parent.width * 0.22;height:79px;background:root.panel;border-radius:9px;
-            Rectangle{x:9px;y:10px;width:parent.width * 0.5;height:6px;border-radius:3px;background:root.brand;}
-            for k in 3:Rectangle{x:9px;y:28px + k*15px;width:parent.width - 18px;height:7px;border-radius:4px;background:root.muted;}}
-        if root.mint:Rectangle{x:10px;y:8px;width:parent.width - 20px;height:17px;border-radius:6px;background:root.panel;
-            for k in 5:Rectangle{x:12px + k * parent.width * 0.15;width:parent.width*0.11;height:4px;border-radius:2px;background:k==0 ? root.brand:root.muted;}}
-        Rectangle{x:root.mint ? 10px:parent.width * 0.22 + 20px;y:root.mint ? 32px:10px;
-            width:parent.width - self.x - 10px;height:parent.height - self.y - 10px;
-            for k in 4:Rectangle{x:k*(self.width + 5px);y:0;width:(parent.width - 15px)/4;height:parent.height*0.4;
-                border-radius:6px;background:k==0 ? root.brand : root.mint ? (Theme.dark ? [#292c31,#303238,#272a30,#2a2e33][k]:[#ffffff,#f0f2f5,#ffffff,#f0f2f5][k]):root.panel;
-                Rectangle{x:6px;y:6px;width:parent.width*0.44;height:4px;border-radius:2px;background:k==0 ? root.fill:root.muted;}
-                Rectangle{x:6px;y:parent.height - 7px;width:parent.width - 12px;height:2px;background:k==0 ? root.fill:root.brand;}}
-            for k in 4:Rectangle{x:mod(k,2)*(self.width + 5px);y:parent.height*0.4 + 5px + floor(k/2)*(self.height + 4px);
-                width:(parent.width - 5px)/2;height:(parent.height*0.6 - 9px)/2;border-radius:5px;background:root.panel;
-                Rectangle{x:5px;width:7px;height:7px;border-radius:3.5px;background:root.muted;}
-                Rectangle{x:17px;width:parent.width*0.38;height:3px;border-radius:1.5px;background:root.muted;}
-                Rectangle{x:parent.width - 18px;width:13px;height:6px;border-radius:3px;background:k==3 ? root.muted:root.brand;}}
-        }
-    }
-    Txt{x:16px;y:120px;height:23px;text:root.name;font-size:17px;font-weight:600;}
-    Txt{x:16px;y:146px;width:parent.width - 32px;height:32px;vertical-alignment:top;text:root.note;color:Theme.sub;font-size:13px;wrap:word-wrap;}
-    Rectangle{x:root.width - 39px;y:120px;width:21px;height:21px;border-radius:11px;
-        background:root.selected ? Theme.primary:Theme.base;border-width:1px;border-color:root.selected ? Theme.primary:Theme.edge;
-        if root.selected:Glyph{code:"done";width:15px;colorize:Theme.on-primary;}}
-    keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.hit();return accept;}return reject;}}
-    hover:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
-}
-
 export component Appearance inherits ScrollPane {
-    in property<bool> top;
     in property<bool> overview;
     in property<int> cols;
     callback action(string,string,int);
-    viewport-height:498px;
-    VerticalLayout{x:6px;y:4px;width:root.visible-width - 12px;height:484px;spacing:10px;
-        HorizontalLayout{height:184px;spacing:16px;
-            StyleSample{name:"Классика";note:"Рельефные кнопки и тёплый акцент";selected:!Theme.mint;hit=>{root.action("appearance","",0);}}
-            StyleSample{name:"Мята";note:"Нейтральный фон и плоские карточки";mint:true;selected:Theme.mint;hit=>{root.action("appearance","",1);}}
-        }
+    viewport-height:208px;
+    VerticalLayout{x:6px;y:4px;width:root.visible-width - 12px;height:194px;spacing:10px;
         HorizontalLayout{height:36px;spacing:12px;
             Txt{text:"Тёмная тема";horizontal-stretch:1;}
             Switch{theme:true;on:Theme.dark;label:"Тёмная тема";hit=>{root.action("theme","",0);}}
@@ -131,11 +69,6 @@ export component Appearance inherits ScrollPane {
             Btn{width:170px;label:"Matrix Sans Print";selected:Theme.matrix;hit=>{root.action("typeface","",1);}}
         }
         HorizontalLayout{height:38px;spacing:12px;
-            Txt{text:"Панель вкладок";horizontal-stretch:1;}
-            Btn{width:110px;label:"Слева";selected:!root.top;hit=>{root.action("top-tabs","",0);}}
-            Btn{width:110px;label:"Сверху";selected:root.top;hit=>{root.action("top-tabs","",1);}}
-        }
-        HorizontalLayout{height:38px;spacing:12px;
             Txt{text:"Карточек в строке";horizontal-stretch:1;}
             for n in [2,3,4]:Btn{width:69px;label:""+n;selected:root.cols==n;hit=>{root.action("columns","",n);}}
         }
@@ -143,8 +76,7 @@ export component Appearance inherits ScrollPane {
             Txt{text:"Показывать устройства над каталогом";horizontal-stretch:1;}
             Switch{on:root.overview;label:"Устройства над каталогом";hit=>{root.action("overview","",0);}}
         }
-        Txt{text:"Положение вкладок и число карточек запоминаются для каждого стиля. У сторонних программ своё оформление.";
-            wrap:word-wrap;color:Theme.sub;font-size:13px;height:48px;}
+
     }
 }
 
@@ -206,41 +138,32 @@ component CatalogCard inherits Rectangle {
     callback inspect();
     callback install();
     callback toggle();
-    private property<bool> compact:self.width<213px;
+    callback open();
     private property<bool> busy:card.stopping || card.installing;
-    private property<bool> wide:Theme.mint && self.width>=270px;
-    private property<color> icon-tone: Theme.mint ? Theme.accent : Theme.dark ? #ff916b : #c43d12;
     accessible-role:button;accessible-label:card.title+" · "+card.info;accessible-action-default=>{inspect();}
-    if !Theme.mint:Soft{inset:root.selected;border-radius:16px;}
-    Rectangle{border-radius:16px;border-width:root.selected || keys.has-focus ? 2px:1px;
-        border-color:root.selected || keys.has-focus ? Theme.accent : tap.has-hover ? Theme.accent.with-alpha(0.6) :
-            Theme.mint ? Theme.edge:transparent;
-        background:root.selected ? Theme.tint.with-alpha(0.74) : Theme.mint ? (tap.has-hover ? Theme.hover : Theme.high) : transparent;}
-    Rectangle{
-        Rectangle{x:12px;y:root.wide ? (parent.height - self.height)/2:11px;width:root.wide ? 39px:31px;height:self.width;border-radius:Theme.mint ? self.width/2:10px;
-            background:Theme.mint ? Theme.tint : Theme.high.with-alpha(0.65);
-            Glyph{code:root.card.id;width:root.wide ? 20px:17px;colorize:root.icon-tone;}}
-        Txt{x:root.wide ? 61px:51px;y:root.wide ? parent.height/2 - 22px:7px;
-            width:parent.width - self.x - (root.wide ? 66px:8px);height:root.wide ? 21px:38px;
-            text:root.card.title;font-size:root.compact ? 13px:14px;font-weight:600;wrap:word-wrap;}
-        if !root.compact || root.wide:Txt{x:root.wide ? 61px:13px;y:root.wide ? parent.height/2:41px;
-            width:parent.width - self.x - (root.wide ? 60px:10px);height:30px;vertical-alignment:root.wide ? top:center;
-            text:root.busy ? (root.card.stopping ? "Выключение…" : root.cleaning ? "Удаление…":"Установка…") :
-                root.wide && !root.card.installed ? root.card.size : root.card.info;
-            color:Theme.sub;font-size:12px;wrap:word-wrap;}
-        if !root.wide:Txt{x:13px;y:parent.height - 33px;height:24px;width:parent.width - 76px;
-            text:root.busy ? "Подождите…" : !root.card.installed ? root.card.size :
-                root.card.active ? "Включён":"Выключен";
-            color:root.card.active ? Theme.accent : Theme.sub;font-size:12px;}
-    }
+    Rectangle{border-radius:16px;border-width:1px;
+        border-color:root.selected || keys.has-focus || tap.has-hover ? Theme.accent : Theme.edge;
+        background:root.selected ? Theme.tint : tap.has-hover ? Theme.hover : Theme.high;}
+    Rectangle{x:12px;y:11px;width:32px;height:32px;border-radius:10px;background:Theme.tint;
+        Glyph{code:root.card.id;width:17px;colorize:Theme.accent;}}
+    Txt{x:52px;y:9px;width:parent.width - self.x - (root.card.installed ? 60px:9px);height:38px;text:root.card.title;font-size:14px;font-weight:600;wrap:word-wrap;}
+    Txt{x:12px;y:48px;width:parent.width - 24px;height:34px;text:root.card.info;
+        color:Theme.sub;font-size:12px;wrap:word-wrap;}
+    Rectangle{x:12px;y:86px;width:parent.width - 24px;height:1px;background:Theme.edge;}
+    Txt{x:12px;y:91px;height:29px;width:parent.width - 74px;
+        text:root.card.stopping ? "Выключение…" : root.card.installing ? "Установка…" : !root.card.installed ? root.card.size : root.card.active ? "Включён":"Выключен";
+        color:root.card.active ? Theme.accent : Theme.sub;font-size:12px;}
     keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.inspect();return accept;}return reject;}}
     tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.inspect();}}
     if !root.busy && root.card.ready && root.card.installed:Switch{
-        x:parent.width - self.width - 12px;y:root.wide ? (parent.height - self.height)/2:parent.height - self.height/2 - 21px;
+        x:parent.width - self.width - 12px;y:28px - self.height/2;
         on:root.card.active;label:(root.card.active ? "Выключить ":"Включить ")+root.card.title;hit=>{root.toggle();}}
     if !root.busy && root.card.ready && !root.card.installed:ToolButton{
-        x:parent.width - self.width - 11px;y:root.wide ? (parent.height - self.height)/2:parent.height - 37px;
+        x:parent.width - self.width - 11px;y:parent.height - 38px;
         code:"download";label:"Скачать "+root.card.title;selected:true;hit=>{root.install();}}
+    if !root.busy && root.card.installed && root.card.id=="desktop":ToolButton{
+        x:parent.width - self.width - 11px;y:parent.height - 38px;
+        code:"settings";label:"Настройки панели Smooth";hit=>{root.open();}}
 
 }
 
@@ -272,7 +195,8 @@ export component Dashboard inherits Rectangle {
     in property<bool> camera-active;
     in property<bool> camera-frame;
     in property<int> camera-blur;
-    in property<int> camera-power;
+    in property<bool> camera-rvm;
+ in property<int> camera-power;
     in property<string> camera-note;
     in property<bool> preview-wanted;
     in property<bool> preview-valid;
@@ -347,7 +271,7 @@ export component Dashboard inherits Rectangle {
         position<=>root.position;
         private property<int> cols:min(root.columns,max(1,floor((self.width - 17px)/165px)));
         private property<length> card-width:(self.width - 17px)/self.cols - root.spacing;
-        private property<length> row-height:root.spacing + (Theme.mint && card-width>=270px ? 74px : card-width<213px ? 84px:112px);
+        private property<length> row-height:root.spacing + 128px;
         viewport-height:ceil(root.cards.length / self.cols)*self.row-height;
         for m[i] in root.cards:CatalogCard {
             x:mod(i,grid.cols) * (grid.card-width + root.spacing) + root.spacing/2;
@@ -357,6 +281,7 @@ export component Dashboard inherits Rectangle {
             inspect=>{root.action("inspect",self.selected ? "":m.id,0);}
             install=>{if !root.cleaning && !root.downloading {root.action("install",m.id,0);}}
             toggle=>{root.action("toggle",m.id,0);}
+            open=>{root.action("module-open",m.id,0);}
         }
     }
     if root.cards.length==0:Rectangle{x:0;y:grid.y;width:grid.width;height:grid.height;
@@ -373,7 +298,7 @@ export component Dashboard inherits Rectangle {
         audio:root.audio;screens:root.screens;batteries:root.batteries;
         guarded:root.guarded;ceiling:root.ceiling;sync:root.sync;widget-enabled:root.widget-enabled;
         camera-active:root.camera-active;camera-frame:root.camera-frame;camera-blur:root.camera-blur;
-        camera-power:root.camera-power;camera-note:root.camera-note;thumbnail:root.thumbnail;
+        camera-power:root.camera-power;camera-rvm:root.camera-rvm;camera-note:root.camera-note;thumbnail:root.thumbnail;
         preview-wanted:root.preview-wanted;preview-valid:root.preview-valid;
         shortcuts:root.selected-keys;
         action(k,id,v)=>{root.action(k,id,v);}

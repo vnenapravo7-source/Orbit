@@ -1,0 +1,230 @@
+import {Card,Device,DisplayTile,Theme,Txt,Btn,FlatButton,ScrollPane,Rail,Glyph,Switch,Drop} from "controls.slint";
+
+export component WorkspaceGate inherits Rectangle {
+    in property<Card> card;
+    in property<bool> busy;
+    callback action(string,string,int);
+    min-height:228px;
+    max-height:10000px;
+    vertical-stretch:1;
+    border-radius:22px;
+    background:root.card.id=="camera" ? #191522 : Theme.tint;
+    private property<color> foreground:root.card.id=="camera" ? #eee5fa:Theme.ink;
+    VerticalLayout {
+        width:min(440px,parent.width - 40px);height:194px;
+        spacing:12px;
+        Rectangle{height:56px;
+            Rectangle{width:56px;height:56px;background:Theme.high;border-radius:17px;
+                Glyph{code:root.card.id;width:28px;height:28px;colorize:Theme.accent;}}}
+        Txt{height:32px;text:root.card.installed ? "Модуль выключен":"Модуль не установлен";color:root.foreground;
+            font-size:22px;font-weight:600;horizontal-alignment:center;}
+        Txt{height:30px;text:root.card.info;color:root.card.id=="camera" ? #c0b5d2:Theme.sub;
+            font-size:14px;horizontal-alignment:center;wrap:word-wrap;}
+        HorizontalLayout{height:40px;alignment:center;
+            Btn{width:194px;primary:true;
+                label:root.card.stopping ? "Останавливается…" : root.card.installing ? "Установка…" : !root.card.ready ? "Пакет недоступен" : root.card.installed ? "Включить модуль" : "Скачать · "+root.card.size;
+                hit=>{if root.card.ready && !root.busy && !root.card.stopping && !root.card.installing {
+                    root.action(root.card.installed ? "toggle":"install",root.card.id,0);
+                }}}
+        }
+    }
+}
+
+export component CameraWorkspace inherits VerticalLayout {
+    in property<Card> card;
+    in property<bool> busy;
+    in property<bool> streaming;
+    in property<bool> requested;
+    in property<bool> has-frame;
+    in property<bool> auto-frame;
+    in property<int> blur;
+    in property<int> power;
+    in property<string> note;
+    in property<image> image;
+    callback action(string,string,int);
+    spacing:12px;
+    if !root.card.active:WorkspaceGate {card:root.card;busy:root.busy;action(k,id,v)=>{root.action(k,id,v);}}
+    if root.card.active:stage:=Rectangle {
+        min-height:230px;vertical-stretch:1;border-radius:20px;clip:true;background:#191522;
+        if root.has-frame:Image{width:parent.width;height:parent.height;source:root.image;image-fit:contain;}
+        if !root.has-frame:VerticalLayout{
+            width:min(420px,parent.width - 28px);height:82px;spacing:9px;
+            Rectangle{height:35px;Glyph{code:"camera";width:31px;height:31px;colorize:#d4bdff;}}
+            Txt{height:34px;text:root.note!="" ? root.note : root.requested ? "Подключение камеры…" : root.streaming ? "Камера работает в отдельном окне" : "Предпросмотр выключен";
+                color:#eee5fa;horizontal-alignment:center;font-size:15px;wrap:word-wrap;}
+        }
+        if root.has-frame:Rectangle{x:16px;y:16px;width:129px;height:29px;border-radius:9px;background:#1a162ae8;
+            Txt{text:"Предпросмотр";horizontal-alignment:center;color:#fff;font-size:13px;}}
+    }
+    if root.card.active:toolbar:=Rectangle{
+        height:55px;
+        property<bool> narrow:self.width<880px;
+        Rectangle{
+            x:parent.width - self.width;
+            width:383px;height:54px;border-radius:16px;background:Theme.high;border-width:1px;border-color:Theme.edge;
+            HorizontalLayout{padding:7px;spacing:5px;
+                Btn{width:127px;label:root.requested ? "Остановить":"Включить";primary:true;
+                    hit=>{root.action("quick-camera","preview",root.requested ? 0:1);}}
+                Btn{width:83px;label:"Кадр";selected:root.auto-frame;hit=>{frame-settings.show();}}
+                Btn{width:136px;label:"Обработка";selected:root.blur>0;hit=>{effects.show();}}
+            }
+            frame-settings:=PopupWindow{
+                x:36px;y:-106px;width:311px;height:98px;
+                Rectangle{border-radius:16px;background:Theme.high;border-width:1px;border-color:Theme.edge;
+                    VerticalLayout{padding:14px;spacing:8px;
+                        HorizontalLayout{height:32px;spacing:10px;
+                            Txt{text:"Автокадрирование";horizontal-stretch:1;font-weight:600;}
+                            Switch{label:"Автокадрирование";on:root.auto-frame;hit=>{root.action("quick-camera","frame",root.auto-frame ? 0:1);}}
+                        }
+                        FlatButton{label:"Параметры кадра";hit=>{frame-settings.close();root.action("module-open","camera",0);}}
+                    }
+                }
+            }
+            effects:=PopupWindow{
+                x:17px;y:-169px;width:349px;height:161px;
+                Rectangle{border-radius:16px;background:Theme.high;border-width:1px;border-color:Theme.edge;
+                    VerticalLayout{padding:13px;spacing:7px;
+                        HorizontalLayout{height:26px;
+                            Txt{text:"Размытие фона";horizontal-stretch:1;font-weight:600;}
+                            Switch{label:"Размытие фона";on:root.blur>0;hit=>{root.action("quick-camera","blur",root.blur>0 ? 0:-2);}}
+                        }
+                        HorizontalLayout{height:29px;spacing:8px;
+                            Rail{label:"Радиус размытия";minimum:5;value:root.blur;set(v)=>{root.action("quick-camera","blur",v);}}
+                            Txt{width:37px;text:root.blur>0 ? root.blur+" %":"—";horizontal-alignment:right;}
+                        }
+                        HorizontalLayout{height:27px;
+                            Txt{text:"Рассеивание";horizontal-stretch:1;font-weight:600;}
+                            Switch{label:"Рассеивание";on:root.power>=0;hit=>{root.action("quick-camera","power",root.power>=0 ? -1:-2);}}
+                        }
+                        FlatButton{label:"Все эффекты";hit=>{effects.close();root.action("module-open","camera",0);}}
+                    }
+                }
+            }
+        }
+        HorizontalLayout{x:0px;y:8px;width:toolbar.narrow ? 98px:242px;height:38px;spacing:7px;
+            Btn{label:"Снимок";icon-only:toolbar.narrow;glyph:@image-url("../assets/capture.svg");
+                opacity:root.has-frame ? 1:0.65;hit=>{if root.has-frame {root.action("quick-camera","snapshot",0);}}}
+            Btn{label:"Полное окно";icon-only:toolbar.narrow;glyph:@image-url("../assets/open.svg");
+                hit=>{root.action("module-open","camera",0);}}
+        }
+    }
+    if root.note!="" && root.has-frame:Txt{height:26px;text:root.note;wrap:word-wrap;color:Theme.sub;font-size:13px;}
+}
+
+export component MonitorWorkspace inherits VerticalLayout {
+    in property<[Device]> devices;
+    in property<[DisplayTile]> tiles;
+    in property<int> desktop-width:1;
+    in property<int> desktop-height:1;
+    callback action(string,string,int);
+    in-out property<int> selected;
+    in property<[string]> options;
+    private property<Device> active:root.devices[max(0,min(root.selected,root.devices.length - 1))];
+    changed devices=>{if root.selected>=root.devices.length {root.selected=0;}}
+    spacing:12px;
+    plan:=Rectangle{
+        min-height:175px;vertical-stretch:1;border-radius:17px;background:Theme.high;
+        border-width:1px;border-color:Theme.edge;
+        property<float> factor:min((self.width - 44px)/1px/max(1,root.desktop-width),(self.height - 44px)/1px/max(1,root.desktop-height));
+        property<length> margin-x:(self.width - root.desktop-width*self.factor*1px)/2;
+        property<length> margin-y:(self.height - root.desktop-height*self.factor*1px)/2;
+        for tile in root.tiles:Rectangle{
+            x:plan.margin-x + tile.left*plan.factor*1px;y:plan.margin-y + tile.top*plan.factor*1px;
+            width:tile.width*plan.factor*1px;height:tile.height*plan.factor*1px;
+            border-radius:8px;
+            background:tile.key==root.active.key && tile.key!="" ? Theme.accent : Theme.tint;
+            border-width:1px;border-color:Theme.high;
+            accessible-role:button;accessible-label:"Экран "+tile.number;
+            Txt{x:0;y:0;width:parent.width;height:parent.height;
+                text:tile.number;color:tile.key==root.active.key && tile.key!="" ? Theme.on-primary:Theme.ink;
+                font-size:clamp(parent.height*0.32,12px,36px);font-weight:700;horizontal-alignment:center;}
+            TouchArea{mouse-cursor:pointer;clicked=>{
+                if tile.key!="" {root.action("monitor-select",tile.key,0);}
+            }}
+        }
+    }
+    HorizontalLayout{height:42px;spacing:9px;
+        Drop{horizontal-stretch:1;options:root.options;current:root.selected;label:"Экран";
+            menu-width:340px;up:true;pick(v)=>{root.selected=v;}}
+        FlatButton{width:125px;label:"Настроить экран";hit=>{if root.active.key!="" {root.action("display",root.active.key,0);}}}
+    }
+    HorizontalLayout{height:34px;spacing:10px;
+        Txt{width:67px;text:"Яркость";font-size:13px;}
+        Rail{opacity:root.active.level>=0 ? 1:0.6;live:true;label:root.active.title;value:root.active.level;
+            set(v)=>{if root.active.level>=0 {root.action("set",root.active.key,v);}}}
+        Txt{width:80px;text:root.active.level>=0 ? root.active.level+" %":"Нет данных";font-size:13px;horizontal-alignment:right;}
+    }
+}
+
+export component WorkspaceBar inherits Rectangle {
+    in property<string> heading;
+    height:58px;
+    HorizontalLayout{padding-left:3px;padding-right:2px;spacing:12px;
+        Txt{text:root.heading;font-size:36px;font-weight:700;horizontal-stretch:1;}
+    }
+}
+
+
+export component BatteryWorkspace inherits ScrollPane {
+    in property<[Device]> devices;
+    in property<bool> widget-on;
+    in property<bool> widget-top;
+    in property<int> widget-size:100;
+    in-out property<string> edit-key;
+    in-out property<string> draft;
+    callback action(string,string,int);
+    private property<int> columns:self.width>=957px ? 3 : 2;
+    private property<length> tile-height:166px;
+    viewport-height:ceil((root.devices.length + 1) / root.columns)*root.tile-height;
+    Rectangle{
+        x:2px;y:1px;width:root.visible-width/root.columns - 14px;height:root.tile-height - 13px;
+        border-radius:17px;background:Theme.high;border-width:2px;border-color:Theme.accent;
+        VerticalLayout{padding:10px;spacing:4px;
+            Txt{text:"Виджет заряда";height:24px;font-size:17px;font-weight:600;}
+            HorizontalLayout{height:25px;Txt{text:"Показывать";horizontal-stretch:1;}
+                Switch{on:root.widget-on;label:"Показывать виджет";hit=>{root.action("widget","",0);}}}
+            HorizontalLayout{height:25px;Txt{text:"Поверх окон";horizontal-stretch:1;}
+                Switch{on:root.widget-top;label:"Виджет поверх окон";hit=>{root.action("widget-pinned","",0);}}}
+            HorizontalLayout{height:30px;spacing:8px;
+                Txt{width:53px;text:"Размер";font-size:13px;}
+                Rail{small:true;label:"Размер виджета";value:round((root.widget-size - 75)*100/125);
+                    set(v)=>{root.action("widget-scale","",75 + round(v/4)*5);}}
+                Txt{width:48px;text:root.widget-size+" %";font-size:13px;horizontal-alignment:right;}
+            }
+        }
+    }
+    for device[i] in root.devices:Rectangle{
+        x:mod(i + 1,root.columns)*root.visible-width/root.columns + 2px;
+        y:floor((i + 1)/root.columns)*root.tile-height + 1px;
+        width:root.visible-width/root.columns - 14px;height:root.tile-height - 13px;
+        border-radius:17px;background:Theme.high;border-width:1px;border-color:Theme.edge;
+        VerticalLayout{padding:12px;spacing:6px;
+            HorizontalLayout{height:36px;spacing:8px;
+                Rectangle{width:37px;height:36px;background:Theme.tint;border-radius:12px;
+                    Image{width:20px;height:20px;colorize:Theme.accent;
+                        source:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][device.symbol];}}
+                Rectangle{horizontal-stretch:1;min-width:0px;
+                    Txt{visible:root.edit-key!=device.key;text:device.title;font-size:15px;font-weight:600;}
+                    if root.edit-key==device.key:Rectangle{background:Theme.base;border-radius:8px;border-color:Theme.accent;border-width:1px;}
+                    edit:=TextInput{visible:root.edit-key==device.key;x:7px;width:parent.width - 14px;single-line:true;color:Theme.ink;
+                        text<=>root.draft;vertical-alignment:center;accessible-label:"Название устройства";
+                        accepted=>{root.action("battery-name-save",device.key,0);}}
+                }
+            }
+            Txt{text:device.level==-2 ? "Заряжается":device.level<0 ? "Нет данных":device.level+" %";
+                height:32px;font-size:device.level<0 ? 16px:26px;font-weight:700;}
+            Rectangle{height:4px;border-radius:3px;background:Theme.low;
+                if device.level>=0:Rectangle{x:0px;width:parent.width*device.level/100;background:Theme.accent;border-radius:3px;}}
+            HorizontalLayout{height:35px;spacing:7px;
+                Rectangle{horizontal-stretch:1;}
+                Btn{width:40px;height:34px;icon-only:true;glyph:root.edit-key==device.key ? @image-url("../assets/done.svg"):@image-url("../assets/pencil.svg");label:root.edit-key==device.key ? "Сохранить имя":"Переименовать";
+                    hit=>{if root.edit-key==device.key {root.action("battery-name-save",device.key,0);} else {root.action("battery-name",device.key,0);edit.focus();edit.select-all();}}}
+                Btn{width:40px;height:34px;icon-only:true;selected:device.included;glyph:device.included ? @image-url("../assets/preview.svg"):@image-url("../assets/eye-off.svg");
+                    label:device.included ? "Убрать из виджета":"Показывать на виджете";hit=>{root.action("battery-visible",device.key,0);}}
+                Drop{width:53px;align-right:true;menu-width:153px;icon-only:true;label:"Значок устройства";current:device.symbol;
+                    glyph:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][device.symbol];
+                    options:["Батарея","Мышь","Клавиатура","Наушники","Геймпад"];pick(k)=>{root.action("battery-icon",device.key,k);}}
+            }
+        }
+    }
+}

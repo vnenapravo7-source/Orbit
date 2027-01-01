@@ -99,8 +99,6 @@ sealed class Stuttometer : IDisposable
         if(Working || closed)return;
         if(Running) { activate.Set(); return; }
         if(helper!=null)ReleaseHandles();
-        using(var consent=new UacNotice(Cached))
-            if(consent.ShowDialog(owner)!=DialogResult.OK || closed)return;
         Working=true;
         action.Enabled=false;
         try
@@ -128,13 +126,13 @@ sealed class Stuttometer : IDisposable
             if(!closed && !owner.IsDisposed){ action.Text=Title; action.Enabled=true; }
         }
     }
-    internal bool Collect(out string result)
+    internal bool Collect(out string result,out int code)
     {
         result="";
+        code=0;
         if(closed || helper==null || !helper.HasExited)return false;
-        int code=helper.ExitCode;
-        result=code==0?"Stuttometer закрыт. Можно открыть экспорт JSON.":"Не удалось запустить или завершить Stuttometer. Код "+code+
-            ". Проверьте согласие UAC, актуальность версии и права своей учётной записи.";
+        code=helper.ExitCode;
+        result=code==0?"Stuttometer закрыт.":"Stuttometer завершился с кодом "+code+".";
         ReleaseHandles();
         return true;
     }
@@ -151,31 +149,6 @@ sealed class Stuttometer : IDisposable
         package.Dispose();
         try { if(exit!=null)exit.Set(); }
         finally { ReleaseHandles(); }
-    }
-
-    sealed class UacNotice : Orbit
-    {
-        internal UacNotice(bool cached)
-        {
-            Text="sTools · Stuttometer 0.16.2";
-            Padding=new Padding(20,0,20,16);
-            ClientSize=new Size(604,306);
-            FormBorderStyle=FormBorderStyle.FixedToolWindow;
-            var first=new Label { Dock=DockStyle.Top,Height=54,TextAlign=ContentAlignment.MiddleLeft,
-                Text=cached?"Открыть оригинальный Stuttometer?":"Скачать Stuttometer с GitHub (1,3 МиБ) и открыть его?" };
-            var permissions=new Label { Dock=DockStyle.Top,Height=102,TextAlign=ContentAlignment.MiddleLeft,
-                Text="Windows запросит права администратора для trace.exe. Этот компонент sTools запускает только проверенный "+
-                    "Stuttometer и закроет его при отключении модуля. Права нужны для системной трассировки ETW." };
-            var privacy=new Label { Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=MediaStyle.Sub,
-                Text="В отчётах могут быть имена процессов, пути и данные о драйверах. Перед передачей проверьте настройки Redact. "+
-                "Для открытия CSV и JSON повышение прав не требуется." };
-            var row=new FlowLayoutPanel { Dock=DockStyle.Bottom,Height=46,FlowDirection=FlowDirection.RightToLeft };
-            var ok=new MediaButton(cached?"Продолжить":"Скачать и продолжить",228,()=>DialogResult=DialogResult.OK,true);
-            var cancel=new MediaButton("Отмена",122,()=>DialogResult=DialogResult.Cancel);
-            row.Controls.AddRange(new Control[]{ok,cancel});
-            Controls.AddRange(new Control[]{privacy,permissions,first,row});
-            CancelButton=AcceptButton=cancel;
-        }
     }
 
     // Only the helper executes this class. It receives no user-selected files.
@@ -208,7 +181,7 @@ sealed class Stuttometer : IDisposable
                 pid>0 && Int64.TryParse(args[3],out started) && started>0 && started<=DateTime.UtcNow.ToFileTimeUtc() &&
                 Guid.TryParseExact(args[4],"N",out key) && key!=Guid.Empty;
         }
-        internal Host(Stuttometer package,string[] args)
+        internal Host(string[] args)
         {
             int pid;long started;Guid key;
             if(!ValidArguments(args,out pid,out started,out key))throw new ArgumentException("Неверный сеанс Stuttometer.");
@@ -227,10 +200,14 @@ sealed class Stuttometer : IDisposable
                     activate=EventWaitHandle.OpenExisting(EventName(key,"show"));
                     string programFiles=ProgramFiles();
                     LocalPath(programFiles);
-                    LocalPath(Path.GetDirectoryName(package.Source));
-                    if((File.GetAttributes(package.Source)&FileAttributes.ReparsePoint)!=0)
+                    // The elevated helper may be launched by a different account.
+                    // Locate the fixed package next to the validated parent's version directory.
+                    string profile=Path.GetDirectoryName(Path.GetDirectoryName(parent.MainModule.FileName));
+                    string image=Path.Combine(profile,"Stuttometer","0.16.2","app",Image);
+                    LocalPath(Path.GetDirectoryName(image));
+                    if((File.GetAttributes(image)&FileAttributes.ReparsePoint)!=0)
                         throw new IOException("Ссылка на приложение недопустима.");
-                    using(var source=File.Open(package.Source,FileMode.Open,FileAccess.Read,FileShare.Read))
+                    using(var source=File.Open(image,FileMode.Open,FileAccess.Read,FileShare.Read))
                     {
                         Verify(source);
                         string dir=Path.Combine(programFiles,"sTools-Stuttometer-"+Guid.NewGuid().ToString("N"));

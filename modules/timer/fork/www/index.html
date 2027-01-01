@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Трекер времени</title>
+  <link rel="stylesheet" href="styles.css?v=4">
+  <script src="app.js?v=stools-1" defer></script>
+</head>
+<body>
+  <div class="shell" id="app-shell">
+    <!-- Верхняя панель (перетаскивание безрамочного окна) -->
+    <header class="topbar" data-drag-region>
+      <div class="status-pill" id="status-pill" data-state="idle" data-drag-region>
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Учёт времени не идёт</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button
+          type="button"
+          id="theme-toggle"
+          class="theme-switch"
+          role="switch"
+          aria-checked="false"
+          aria-label="Переключить тему (светлая / тёмная)"
+          title="Сменить тему (T)"
+        >
+          <span class="theme-switch__thumb">
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"/>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20.35 14.35A8.5 8.5 0 0 1 9.65 3.65a8.5 8.5 0 1 0 10.7 10.7Z"/>
+            </svg>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          id="mini-btn"
+          class="icon-btn"
+          aria-pressed="false"
+          aria-label="Мини-режим"
+          title="Мини-режим (M)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3"/>
+            <rect x="11" y="11" width="7" height="5" rx="1.2" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="pin-btn"
+          class="icon-btn"
+          aria-pressed="false"
+          aria-label="Поверх всех окон"
+          title="Поверх всех окон (P)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 17v5M9 4h6l1 6 2 2v2H6v-2l2-2 1-6Z"/>
+          </svg>
+        </button>
+
+        <button class="icon-btn" type="button" id="fork-presets" aria-label="Круговое меню пресетов" title="Пресеты">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 12V4M12 12l7 4M12 12l-7 4"/></svg>
+        </button>
+        <button class="icon-btn" type="button" id="fork-cards" aria-label="Плавающие карточки задач" title="Карточки задач">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/></svg>
+        </button>
+
+        <div class="win-controls" id="win-controls" hidden>
+          <button
+            type="button"
+            id="win-min-btn"
+            class="icon-btn icon-btn--win"
+            aria-label="Свернуть окно"
+            title="Свернуть"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 12h12"/>
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="win-close-btn"
+            class="icon-btn icon-btn--win icon-btn--close"
+            aria-label="Свернуть в трей"
+            title="Свернуть в трей"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- Сегментный переключатель режимов (в духе 2-го скрина) -->
+      <div class="mode-switch" role="tablist" aria-label="Режим работы">
+        <div class="mode-switch__slider" id="mode-slider" aria-hidden="true"></div>
+        <button
+          type="button"
+          class="mode-switch__tab is-active"
+          id="tab-stopwatch"
+          role="tab"
+          aria-selected="true"
+          data-mode="stopwatch"
+        >
+          Секундомер
+        </button>
+        <button
+          type="button"
+          class="mode-switch__tab"
+          id="tab-timer"
+          role="tab"
+          aria-selected="false"
+          data-mode="timer"
+        >
+          Таймер
+        </button>
+      </div>
+
+      <!-- Выбор и добавление задач (с 1-го скрина) -->
+      <div class="task-controls">
+        <div class="dropdown" id="task-dropdown">
+          <button
+            type="button"
+            id="task-picker-btn"
+            class="pill-btn pill-btn--picker"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+          >
+            <span id="task-picker-label">Задачи</span>
+            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
+          </button>
+          <div class="dropdown-menu" id="task-dropdown-menu" role="listbox" hidden></div>
+        </div>
+
+        <button
+          type="button"
+          id="add-task-toggle"
+          class="circle-btn"
+          aria-expanded="false"
+          aria-label="Добавить задачу"
+          title="Новая задача (N)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Встроенная форма создания задачи (вдавленный инпут + круглая кнопка как на 2-м скрине) -->
+      <form id="add-task-form" class="add-task-form" hidden novalidate>
+        <div class="neu-input-wrap">
+          <input
+            id="new-task-input"
+            type="text"
+            maxlength="48"
+            placeholder="Название новой задачи"
+            autocomplete="off"
+            required
+          >
+        </div>
+        <button type="submit" class="circle-btn circle-btn--accent" aria-label="Сохранить задачу" title="Создать задачу">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6"/>
+          </svg>
+        </button>
+      </form>
+
+      <!-- Главная карточка активной задачи и счётчика -->
+      <section class="main-card" aria-label="Активная задача и таймер">
+        <div class="card-top">
+          <span id="period-range" class="period-range"></span>
+          <div class="period-wrap">
+            <button
+              type="button"
+              id="period-btn"
+              class="period-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              title="Выбрать период статистики"
+            >
+              <span id="period-label">Месяц</span>
+              <span class="period-btn__circle">
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+              </span>
+            </button>
+            <div class="dropdown-menu dropdown-menu--right" id="period-menu" role="menu" hidden>
+              <button type="button" class="dropdown-item" role="menuitemradio" data-period="today">Сегодня</button>
+              <button type="button" class="dropdown-item" role="menuitemradio" data-period="week">Неделя</button>
+              <button type="button" class="dropdown-item" role="menuitemradio" data-period="month">Месяц</button>
+              <button type="button" class="dropdown-item" role="menuitemradio" data-period="all">Всё время</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-row">
+          <div class="hero-metric" aria-live="polite">
+            <strong id="hero-value" class="hero-value">0</strong>
+            <span id="hero-unit" class="hero-unit">часов</span>
+          </div>
+          <div class="hero-task">
+            <span class="hero-task-caption">Активная задача</span>
+            <span id="active-task-name" class="hero-task-name">Без задачи</span>
+          </div>
+        </div>
+
+        <!-- Настройки таймера (только в режиме «Таймер») -->
+        <div id="timer-config" class="timer-config" hidden>
+          <div class="preset-row" id="preset-row" aria-label="Пресеты таймера">
+            <button type="button" class="preset-chip" data-minutes="5">5м</button>
+            <button type="button" class="preset-chip" data-minutes="15">15м</button>
+            <button type="button" class="preset-chip" data-minutes="25">25м</button>
+            <button type="button" class="preset-chip" data-minutes="45">45м</button>
+            <button type="button" class="preset-chip" data-minutes="60">60м</button>
+            <label class="custom-min-wrap" title="Своё время в минутах">
+              <input id="custom-minutes" type="number" min="1" max="240" step="1" value="25" aria-label="Минуты">
+              <span>м</span>
+            </label>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="timer-progress" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="card-divider"></div>
+
+        <div class="session-row">
+          <div class="session-display">
+            <span id="session-label" class="session-label">СЕССИЯ</span>
+            <output id="session-clock" class="session-clock" aria-live="off">00:00:00</output>
+          </div>
+
+          <div class="session-actions">
+            <button type="button" id="start-pause-btn" class="pill-btn pill-btn--primary">
+              <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor" stroke="none"/>
+              </svg>
+              <svg id="pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                <rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>
+                <rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>
+              </svg>
+              <span id="start-pause-label">Старт</span>
+            </button>
+
+            <button
+              type="button"
+              id="stop-btn"
+              class="circle-btn circle-btn--stop"
+              aria-label="Остановить и сохранить сессию"
+              title="Стоп и сохранить (S)"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="2.2" fill="currentColor" stroke="none"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="timer-done-banner" class="done-banner" role="status" hidden>
+          <span id="timer-done-text">Таймер завершён — время записано в задачу.</span>
+          <button type="button" id="done-dismiss-btn" class="done-dismiss-btn">ОК</button>
+        </div>
+      </section>
+
+      <!-- История задач -->
+      <section class="history-section" aria-labelledby="history-heading">
+        <div class="history-header">
+          <h2 id="history-heading" class="history-title">История задач</h2>
+          <div class="history-tools">
+            <button
+              type="button"
+              id="sound-btn"
+              class="icon-btn"
+              aria-pressed="true"
+              aria-label="Звук завершения таймера"
+              title="Звук таймера вкл/выкл"
+            >
+              <svg id="sound-on-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 5 6 9H3v6h3l5 4V5Z"/>
+                <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/>
+              </svg>
+              <svg id="sound-off-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                <path d="M11 5 6 9H3v6h3l5 4V5Z"/>
+                <path d="m22 9-6 6M16 9l6 6"/>
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              id="shortcuts-btn"
+              class="icon-btn"
+              aria-expanded="false"
+              aria-label="Горячие клавиши"
+              title="Горячие клавиши"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="6" width="18" height="12" rx="2.5"/>
+                <path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M7 14h10"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="shortcuts-panel" class="shortcuts-panel" hidden>
+          <div class="shortcut-row"><kbd>Space</kbd><span>Старт / Пауза</span></div>
+          <div class="shortcut-row"><kbd>S</kbd><span>Стоп и сохранить</span></div>
+          <div class="shortcut-row"><kbd>N</kbd><span>Новая задача</span></div>
+          <div class="shortcut-row"><kbd>1</kbd> / <kbd>2</kbd><span>Секундомер / Таймер</span></div>
+          <div class="shortcut-row"><kbd>T</kbd><span>Светлая / Тёмная тема</span></div>
+          <div class="shortcut-row"><kbd>P</kbd><span>Поверх всех окон</span></div>
+          <div class="shortcut-row"><kbd>M</kbd><span>Мини-режим</span></div>
+        </div>
+
+        <p id="history-empty" class="history-empty" hidden>
+          Добавьте первую задачу кнопкой «+», чтобы начать учёт времени.
+        </p>
+
+        <ul id="history-list" class="history-list"></ul>
+      </section>
+    </main>
+
+    <!-- Компактная полоска мини-режима -->
+    <section class="mini-bar" id="mini-bar" data-drag-region aria-label="Компактный режим таймера" hidden>
+      <div class="mini-bar__info" data-drag-region>
+        <div class="mini-bar__meta" data-drag-region>
+          <span class="status-dot" id="mini-status-dot" aria-hidden="true"></span>
+          <span class="mini-bar__task" id="mini-task-name">Без задачи</span>
+        </div>
+        <output class="mini-bar__clock" id="mini-clock" aria-live="off">00:00:00</output>
+      </div>
+
+      <div class="mini-bar__actions">
+        <button
+          type="button"
+          id="mini-start-pause-btn"
+          class="icon-btn icon-btn--mini-primary"
+          aria-label="Старт или пауза"
+          title="Старт / Пауза (Space)"
+        >
+          <svg id="mini-play-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor" stroke="none"/>
+          </svg>
+          <svg id="mini-pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>
+            <rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="mini-stop-btn"
+          class="icon-btn icon-btn--mini-stop"
+          aria-label="Остановить и сохранить сессию"
+          title="Стоп и сохранить (S)"
+          disabled
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="mini-pin-btn"
+          class="icon-btn"
+          aria-pressed="false"
+          aria-label="Поверх всех окон"
+          title="Поверх всех окон (P)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 17v5M9 4h6l1 6 2 2v2H6v-2l2-2 1-6Z"/>
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="mini-expand-btn"
+          class="icon-btn"
+          aria-label="Развернуть в обычный режим"
+          title="Обычный режим (M)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="mini-progress-track" id="mini-progress-track" aria-hidden="true" hidden>
+        <div class="mini-progress-fill" id="mini-progress-fill"></div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

@@ -19,6 +19,7 @@ pub(crate) struct Snapshot {
     pub(crate) frame: bool,
     pub(crate) blur: i32,
     pub(crate) power: i32,
+    pub(crate) rvm: bool,
     pub(crate) rgb: Vec<u8>,
 }
 
@@ -31,6 +32,7 @@ impl Default for Snapshot {
             frame: false,
             blur: 0,
             power: -1,
+            rvm: false,
             rgb: Vec::new(),
         }
     }
@@ -67,7 +69,7 @@ fn read_packet(input: &mut impl BufRead) -> io::Result<(Snapshot, bool)> {
         _ => return Err(bad()),
     };
     let status = match parts.next().map(str::as_bytes) {
-        Some([b @ b'0'..=b'6']) => (b - b'0') as i32,
+        Some([b @ b'0'..=b'7']) => (b - b'0') as i32,
         _ => return Err(bad()),
     };
     let mut state = Snapshot {
@@ -80,16 +82,35 @@ fn read_packet(input: &mut impl BufRead) -> io::Result<(Snapshot, bool)> {
             Some("-1") => -1,
             part => part.and_then(percent).ok_or_else(bad)?,
         },
+        rvm: false,
         rgb: Vec::new(),
     };
     let size = parts.next();
+    let rvm = parts.next();
+    // Missing RVM data is accepted from an older adapter. Code 7 was
+    // introduced with the RVM field and only acknowledges that action.
+    if status == 7 && (!acknowledgement || rvm.is_none()) {
+        return Err(bad());
+    }
+    if let Some(value) = rvm {
+        state.rvm = bit(Some(value))?;
+    }
     if parts.next().is_some() {
         return Err(bad());
     }
     match size {
         Some("0") => {}
-        Some("172800") if !acknowledgement && status == 0 && state.active && state.preview => {
-            state.rgb.resize(RGB, 0);
+        Some("172800" | "1555200")
+            if !acknowledgement && status == 0 && state.active && state.preview =>
+        {
+            state.rgb.resize(
+                if size == Some("172800") {
+                    RGB
+                } else {
+                    960 * 540 * 3
+                },
+                0,
+            );
             input.read_exact(&mut state.rgb)?;
         }
         _ => return Err(bad()),
@@ -119,8 +140,10 @@ impl State {
         }
         let key = match cmd {
             "info" => "info",
+            "snapshot" if self.wanted => "snapshot",
             "preview=0" | "preview=1" => "preview=",
             "frame=0" | "frame=1" => "frame=",
+            "rvm=0" | "rvm=1" => "rvm=",
             "power=off" | "power=on" => "power=",
             "blur=on" => "blur=",
             _ if cmd.strip_prefix("power=").and_then(percent).is_some() => "power=",
@@ -143,6 +166,7 @@ impl State {
             }
         }
         if cmd == "preview=0" {
+            self.commands.retain(|pending| pending != "snapshot");
             self.wanted = false;
             self.stopping = true;
             // Clear locally now. Only an actual reply can confirm the stop.
@@ -205,6 +229,7 @@ impl State {
             && packet.active
             && packet.preview
             && self.last.frame == packet.frame
+            && self.last.rvm == packet.rvm
             // Settings replies can arrive much faster than the preview.
             // Keep a filtered frame during a drag, never an old raw frame
             // when switching from an unfiltered image to blur.
@@ -356,6 +381,10 @@ mod tests {
         assert_eq!(image.rgb.len(), RGB);
         assert_eq!(&image.rgb[..3], &[0, 1, 2]);
         assert_eq!(read_packet(&mut input).unwrap().0.status, 4);
+        let (reply, ack) = read_packet(&mut b"A 7 1 1 0 0 -1 0 0\n".as_slice()).unwrap();
+        assert!(ack && reply.status == 7 && !reply.rvm);
+        let (current, ack) = read_packet(&mut b"Q 0 1 1 1 48 2 0 1\n".as_slice()).unwrap();
+        assert!(!ack && current.rvm);
         for bad in [
             "",
             "Q 0 1 1 0 5 -1 0",
@@ -368,6 +397,8 @@ mod tests {
             "Q 0 1 1 2 5 -1 0\n",
             "Q 0 1 1 0 5 -1 0 x\n",
             "Q 7 0 0 0 0 -1 0\n",
+            "Q 7 0 0 0 0 -1 0 0\n",
+            "A 7 1 1 0 0 -1 0\n",
         ] {
             assert!(read_packet(&mut bad.as_bytes()).is_err());
         }

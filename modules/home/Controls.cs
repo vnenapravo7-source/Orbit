@@ -13,7 +13,7 @@ partial class Tool
         bool over;
         readonly string title,where,subtitle;
         readonly bool favourite,active;
-        public Tile(Target data,bool star,Action show)
+        public Tile(Target data,bool star,Action show,Action<bool> setPower)
         {
             title=data.Name;
             where=data.Location.Length==0?data.Camera?"Камера":"Устройство":data.Location;
@@ -29,6 +29,17 @@ partial class Tool
             MouseEnter+=delegate{over=true;Invalidate();};
             MouseLeave+=delegate{over=false;Invalidate();};
             Click+=delegate{show();};
+            var power=State(Switch(data.Data));
+            if(power.HasValue && !data.Scenario)
+            {
+                var toggle=new MediaCheck("",38,power.Value) {
+                    AccessibleName="Питание · "+title,AutoCheck=false,Height=27,TabStop=true
+                };
+                toggle.Click+=delegate{setPower(!power.Value);};
+                Resize+=delegate{toggle.Location=new Point(Width-toggle.Width-9,Height-toggle.Height-5);};
+                Controls.Add(toggle);
+                toggle.Location=new Point(Width-toggle.Width-9,Height-toggle.Height-5);
+            }
         }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -55,7 +66,7 @@ partial class Tool
             }
             using(var font=new Font(Font,FontStyle.Bold))
                 MediaStyle.Draw(g,title,font,new Rectangle(pad,Height*36/100,w,h),Enabled?MediaStyle.Text:MediaStyle.Sub);
-            MediaStyle.Draw(g,subtitle,Font,new Rectangle(pad,Height*64/100,w,h),
+            MediaStyle.Draw(g,subtitle,Font,new Rectangle(pad,Height*64/100,w-(Controls.Count>0?42:0),h),
                 active && Enabled?MediaStyle.Accent:MediaStyle.Sub);
         }
     }

@@ -26,7 +26,21 @@ fn main() {
         };
         println!("cargo:rustc-link-arg-bin=hub={}", res.display());
     }
-    println!("cargo:rerun-if-changed=packages.sha256");
-    println!("cargo:rerun-if-changed=packages.sizes");
+    println!("cargo:rerun-if-env-changed=STOOLS_CATALOG_MANIFEST_DIR");
+    let manifests = env::var_os("STOOLS_CATALOG_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    for (name, variable) in [
+        ("packages.sha256", "STOOLS_PACKAGE_HASHES"),
+        ("packages.sizes", "STOOLS_PACKAGE_SIZES"),
+    ] {
+        let path = manifests
+            .join(name)
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("Could not open catalogue manifest {name}: {e}"));
+        // Canonical Windows paths may use extended syntax, supported by include_str!.
+        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rustc-env={variable}={}", path.display());
+    }
     println!("cargo:rerun-if-changed=modules/shared/components.tsv");
 }

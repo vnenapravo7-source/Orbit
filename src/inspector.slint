@@ -75,7 +75,8 @@ export component Inspector inherits Rectangle {
     in property<bool> camera-active;
     in property<bool> camera-frame;
     in property<int> camera-blur;
-    in property<int> camera-power;
+    in property<bool> camera-rvm;
+ in property<int> camera-power;
     in property<string> camera-note;
     in property<bool> preview-wanted;
     in property<bool> preview-valid;
@@ -92,12 +93,16 @@ export component Inspector inherits Rectangle {
     background:Theme.mint ? Theme.high:Theme.high.with-alpha(0.54);
     Rectangle{x:14px;y:13px;width:35px;height:35px;border-radius:12px;background:Theme.tint;
         Glyph{code:root.key;width:19px;}}
-    Txt{x:58px;y:10px;width:parent.width - 100px;height:24px;
+    Txt{x:58px;y:10px;width:parent.width - (root.card.installed ? 150px:100px);height:24px;
         text:root.card.title;font-size:root.card.title=="Быстрый просмотр" ? 15px:17px;font-weight:600;}
     Txt{x:58px;y:34px;width:parent.width - 100px;height:17px;
         text:root.busy ? (root.card.stopping ? "Выключение…":root.cleaning ? "Удаление…":"Установка…") :
             root.card.active ? "Включён" : root.card.installed ? "Выключен":"Размер  ·  "+root.card.size;
         font-size:12px;color:root.live ? Theme.accent:Theme.sub;}
+    if !root.busy && root.card.installed && root.card.ready:Switch{
+        x:parent.width - self.width - 47px;y:11px;on:root.card.active;
+        label:root.card.active ? "Выключить модуль":"Включить модуль";hit=>{root.action("toggle",root.key,0);}
+    }
     FlatButton{x:parent.width - 39px;y:15px;width:28px;icon-only:true;glyph:@image-url("../assets/cross.svg");
         label:"Закрыть панель";hit=>{root.action("inspect","",0);}}
     Rectangle{x:13px;y:61px;width:parent.width - 26px;height:1px;background:Theme.edge;}
@@ -122,9 +127,8 @@ export component Inspector inherits Rectangle {
                 CheckLine{label:"Размытие фона";checked:root.camera-blur>0;
                     hit=>{root.action("quick-camera","blur",self.checked ? 0:-2);}}
                 if root.camera-blur>0:ValueLine{label:"Радиус";value:root.camera-blur;minimum:5;set(v)=>{root.action("quick-camera","blur",v);}}
-                if root.camera-blur>0:CheckLine{label:"Усилить размытие";checked:root.camera-power>=0;
-                    hit=>{root.action("quick-camera","power",self.checked ? -1:-2);}}
-                if root.camera-blur>0 && root.camera-power>=0:ValueLine{label:"Рассеивание";value:root.camera-power;set(v)=>{root.action("quick-camera","power",v);}}
+                CheckLine{label:"Маска RVM";checked:root.camera-rvm;
+                    hit=>{root.action("quick-camera","rvm",self.checked ? 0:1);}}
             }
             if root.live && (root.key=="audio" || root.key=="brightness"):VerticalLayout{
                 property<[Device]> devices:root.key=="audio" ? root.audio : root.screens;
@@ -153,24 +157,54 @@ export component Inspector inherits Rectangle {
                 FlatButton{height:32px;label:"Все мониторы";hit=>{root.action("quick-action","all",0);}}
                 FlatButton{height:32px;label:"Папка сохранения";hit=>{root.action("capture-folder","",0);}}
             }
-            if root.live && root.key=="studio":HorizontalLayout{height:32px;spacing:6px;
-                FlatButton{label:"Пауза";hit=>{root.action("quick-action","pause",0);}}
-                FlatButton{label:"Завершить";hit=>{root.action("quick-action","stop",0);}}
+            if root.live && root.key=="home":FlatButton{label:"Избранные команды";hit=>{root.action("quick-action","favorites",0);}}
+            if root.live && root.key=="studio":VerticalLayout{spacing:7px;
+                HorizontalLayout{height:30px;spacing:6px;
+                    FlatButton{label:"Экран";hit=>{root.action("quick-action","screen",0);}}
+                    FlatButton{label:"Окно";hit=>{root.action("quick-action","window",0);}}
+                    FlatButton{label:"Область";hit=>{root.action("quick-action","region",0);}}
+                }
+                HorizontalLayout{height:30px;spacing:6px;
+                    FlatButton{label:"Качество";hit=>{root.action("quick-action","quality",0);}}
+                    FlatButton{label:"Частота кадров";hit=>{root.action("quick-action","rate",0);}}
+                }
+                HorizontalLayout{height:30px;spacing:6px;
+                    FlatButton{label:"Камера";hit=>{root.action("quick-action","camera",0);}}
+                    FlatButton{label:"Микрофон";hit=>{root.action("quick-action","microphone",0);}}
+                }
+                FlatButton{label:"Запись звука Windows";hit=>{root.action("quick-action","system",0);}}
+                FlatButton{label:"Начать запись";accent:true;hit=>{root.action("quick-action","start",0);}}
+                HorizontalLayout{height:30px;spacing:6px;
+                    FlatButton{label:"Пауза";hit=>{root.action("quick-action","pause",0);}}
+                    FlatButton{label:"Остановить";hit=>{root.action("quick-action","stop",0);}}
+                }
+                Rectangle{height:1px;background:Theme.edge;}
+                FlatButton{label:"Последний проект";hit=>{root.action("quick-action","last",0);}}
+                FlatButton{label:"Папка проектов";hit=>{root.action("quick-action","folder",0);}}
             }
             if root.live && root.key=="clicker":VerticalLayout{spacing:7px;
                 FlatButton{height:32px;label:"Выбрать точку";hit=>{root.action("quick-action","point",0);}}
                 FlatButton{height:32px;label:"Остановить";hit=>{root.action("quick-action","stop",0);}}
             }
-            if root.live && root.key=="voice":FlatButton{height:32px;label:"Отменить диктовку";hit=>{root.action("quick-action","cancel",0);}}
-            if root.live:Btn{label:root.key=="capture" ? "Выделить область" : root.key=="camera" ? "Открыть камеру" :
-                root.key=="audio" ? "Открыть аудиохаб" : root.key=="desktop" ? "Настройки панели" : "Открыть";
-                primary:true;hit=>{if root.key=="desktop" {root.action("settings-tab","",0);}else{root.nav(root.key);}}}
+            if root.live && root.key=="voice":VerticalLayout{spacing:6px;
+                FlatButton{height:32px;label:"Диктовка";hit=>{root.action("quick-action","speech",0);}}
+                FlatButton{height:32px;label:"Смена раскладки и подсказки";hit=>{root.action("quick-action","layout",0);}}
+                FlatButton{height:32px;label:"Перевод текста и экрана";hit=>{root.action("quick-action","translation",0);}}
+                FlatButton{height:32px;label:"Отменить диктовку";hit=>{root.action("quick-action","cancel",0);}}
+            }
+            if root.card.installed && !root.busy && root.key!="desktop":Btn{
+                label:root.key=="capture" ? "Выделить область" : root.key=="camera" ? "Открыть камеру" :
+                    root.key=="audio" ? "Открыть аудиохаб" : "Открыть";
+                primary:true;hit=>{root.nav(root.key);}
+            }
+            if root.card.installed && !root.busy && root.key=="timer":HorizontalLayout{spacing:8px;
+                FlatButton{height:32px;label:"Пресеты";hit=>{root.action("timer-action","presets",0);}}
+                FlatButton{height:32px;label:"Карточки задач";hit=>{root.action("timer-action","cards",0);}}
+            }
             if !root.live && !root.busy && !root.card.installed && root.card.ready:Btn{
                 label:root.downloading ? "Идёт установка…" : "Скачать  ·  "+root.card.size;primary:true;
                 hit=>{if !root.downloading && !root.cleaning {root.action("install",root.key,0);}}}
-            if !root.busy && root.card.installed && root.card.ready:CheckLine{
-                label:"Модуль включён";checked:root.card.active;hit=>{root.action("toggle",root.key,0);}}
-            if root.shortcuts.length>0 && root.card.installed:VerticalLayout{spacing:6px;
+            if root.shortcuts.length>0 && root.card.installed && root.key!="desktop":VerticalLayout{spacing:6px;
                 Rectangle{height:1px;background:Theme.edge;}
                 for s in root.shortcuts:HorizontalLayout{height:33px;spacing:4px;
                     Txt{text:s.title;font-size:12px;wrap:word-wrap;horizontal-stretch:1;}

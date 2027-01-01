@@ -1,8 +1,10 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -17,12 +19,13 @@ using System.Windows.Forms;
 internal static class Sphynx
 {
     internal const string Version = "sphynx-5.2.5-r5";
-    internal const string Archive = "KuroCat-Sphynx-Windows-x64.zip";
-    internal const long Size = 12457493;
-    internal const string Digest = "be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd";
-    internal const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/bb36ce8c12adc27c9245509554c780166fa9e9bb/" + Archive;
-    internal const string Mirror = "https://github.com/vnenapravo7-source/Orbit/raw/bb36ce8c12adc27c9245509554c780166fa9e9bb/" + Archive;
+    internal const string Archive = "KuroCat-Sphynx-Windows-x64-selected.zip";
+    internal const long Size = 10446485;
+    internal const string Digest = "edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564";
+    internal const string Source = "https://raw.githubusercontent.com/vnenapravo7-source/Orbit/d69317885d1906c71d3d3ae5604a18468ad3034b/" + Archive;
+    internal const string Mirror = "https://github.com/vnenapravo7-source/Orbit/raw/d69317885d1906c71d3d3ae5604a18468ad3034b/" + Archive;
     const string Executable = "KuroCat.exe";
+    const string RemovedBreed = "sphynx-spare-2d";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
     sealed class Skin
@@ -37,7 +40,6 @@ internal static class Sphynx
     }
     static readonly Skin[] Skins = {
         new Skin("Portrait", "sphynx-real-2d", "A5D98453A8D8063F"),
-        new Skin("Backup", "sphynx-spare-2d", "1A09F0859ABB9427"),
         new Skin("Upright", "sphynx-upright-2d", "2CB67E65C43952F3")
     };
 
@@ -174,7 +176,8 @@ internal static class Sphynx
             autostart = false, autostartAdmin = false, mcpEnabled = false, obsEnabled = false,
             liveCaptureEnabled = false, privacyPasswordGuard = true, language = "ru-RU",
             catBreed = choice.Breed,
-            renderMode = old != null && old.Model && choice != Skins[1] ? "3d" : "2d"
+            renderMode = old != null && old.Model && choice == Skins[0] &&
+                !String.Equals(old.Preset,"sphynx-1A09F0859ABB9427.json",StringComparison.OrdinalIgnoreCase) ? "3d" : "2d"
         });
     }
 
@@ -197,6 +200,91 @@ internal static class Sphynx
     {
         byte[] bytes = Utf8.GetBytes(content);
         Write(p, path, false, delegate(Stream output) { output.Write(bytes, 0, bytes.Length); });
+    }
+
+    static JavaScriptSerializer WardrobeJson()
+    {
+        return new JavaScriptSerializer {MaxJsonLength=12*1024*1024, RecursionLimit=48};
+    }
+
+    static void EditJson<T>(Portable p,string path,Predicate<T> change) where T:class
+    {
+        if(!Regular(path) || new FileInfo(path).Length>12*1024*1024)return;
+        var format=WardrobeJson();
+        T data;
+        try {data=format.Deserialize<T>(File.ReadAllText(path,Utf8));}
+        catch(ArgumentException e){Console.Error.WriteLine("Гардероб Сфинкса · "+e.Message);return;}
+        catch(InvalidOperationException e){Console.Error.WriteLine("Гардероб Сфинкса · "+e.Message);return;}
+        if(data==null || !change(data))return;
+        byte[] bytes=Utf8.GetBytes(format.Serialize(data));
+        Write(p,path,true,output=>output.Write(bytes,0,bytes.Length));
+    }
+
+    static bool KeepSeated2D(Dictionary<string,object> model)
+    {
+        bool removed=model.Remove("glb3d") | model.Remove("procedural3d") | model.Remove("customParts3D");
+        if(!model.ContainsKey("id"))return removed;
+        object preferred, dimensions;
+        if(!removed && model.TryGetValue("preferredMode",out preferred) && (preferred as string)=="2d" &&
+            model.TryGetValue("dimensions",out dimensions) && dimensions is IEnumerable &&
+            ((IEnumerable)dimensions).Cast<object>().SequenceEqual(new object[]{"2d"}))return false;
+        model["dimensions"]=new[]{"2d"};
+        model["preferredMode"]="2d";
+        return true;
+    }
+
+    static void TrimWardrobe(Portable p,string data,string drop,string dressed,string config)
+    {
+        string seated=Skins[1].Breed;
+        EditJson<Dictionary<string,object>>(p,Path.Combine(data,"wardrobe.json"), delegate(Dictionary<string,object> state) {
+            object raw;
+            if(!state.TryGetValue("importedSkins",out raw) || !(raw is IEnumerable))return false;
+            var kept=new List<object>();
+            bool changed=false;
+            foreach(var item in (IEnumerable)raw)
+            {
+                var entry=item as Dictionary<string,object>;
+                object id;
+                if(entry!=null && entry.TryGetValue("id",out id))
+                {
+                    if((id as string)==RemovedBreed){changed=true;continue;}
+                    if((id as string)==seated)
+                    {
+                        changed|=KeepSeated2D(entry);
+                        foreach(string key in new[]{"hasGlb3D","hasProcedural3D","hasCustomParts3D"})
+                        {
+                            object current;
+                            if(!entry.TryGetValue(key,out current) || !Object.Equals(current,false))
+                            {entry[key]=false;changed=true;}
+                        }
+                        changed|=entry.Remove("hasGlb3d") | entry.Remove("hasProcedural3d") | entry.Remove("hasCustomParts3d");
+                    }
+                }
+                kept.Add(item);
+            }
+            if(changed)state["importedSkins"]=kept;
+            return changed;
+        });
+        EditJson<List<Dictionary<string,object>>>(p,Path.Combine(data,"cats.json"), cats=>
+            cats.RemoveAll(cat=>cat.ContainsKey("id") && (cat["id"] as string)==RemovedBreed)!=0);
+        EditJson<Dictionary<string,object>>(p,config, delegate(Dictionary<string,object> state) {
+            object breed,mode;
+            if(!state.TryGetValue("catBreed",out breed))return false;
+            if((breed as string)==RemovedBreed)state["catBreed"]=Skins[0].Breed;
+            else if((breed as string)!=seated || state.TryGetValue("renderMode",out mode) && (mode as string)=="2d")return false;
+            state["renderMode"]="2d";
+            return true;
+        });
+        EditJson<Dictionary<string,object>>(p,Path.Combine(dressed,seated+".json"),KeepSeated2D);
+        string removed=Path.Combine(dressed,RemovedBreed+".json");
+        if(Regular(removed))File.Delete(removed);
+        foreach(string prefix in new[]{"sTools-r5-0-","sTools-r5-1-"})
+            foreach(string suffix in new[]{"",".imported"})
+            {
+                EditJson<Dictionary<string,object>>(p,Path.Combine(drop,prefix+Skins[1].File+suffix),KeepSeated2D);
+                removed=Path.Combine(drop,prefix+"Sphynx-Backup.json"+suffix);
+                if(Regular(removed))File.Delete(removed);
+            }
     }
 
     static string InstallExecutable(Portable p, ZipArchiveEntry entry, string target)
@@ -274,6 +362,7 @@ internal static class Sphynx
         string config = Path.Combine(data, "settings.json");
         bool first = !Regular(config);
         if (first) NewText(p, config, Seed(root));
+        TrimWardrobe(p,data,drop,dressed,config);
 
         // r5 sorts drop-ins by name. Its final import selects the accessory
         // and animation assets irrespective of activateOnImport. Stage the
@@ -296,12 +385,19 @@ internal static class Sphynx
             if (!Regex.IsMatch(json, @"""kind""\s*:\s*""kurocat_skin_package""") ||
                 !Regex.IsMatch(json, @"""id""\s*:\s*""" + skin.Breed + "\"") ||
                 !Regex.IsMatch(json, @"""sprite2d""\s*:") ||
-                (skin != Skins[1] && !Regex.IsMatch(json, @"""glb3d""\s*:")))
+                (skin == Skins[0] && !Regex.IsMatch(json, @"""glb3d""\s*:")))
                 throw new InvalidDataException("Отсутствуют исходные данные модели " + skin.File);
             // Preserve a migrated selection. Only the temporary import flag
             // changes. All native textures, sprite layers and GLBs stay intact.
             if (!allowPortrait)
                 json = Regex.Replace(json, @"(""activateOnImport""\s*:\s*)true", "$1false");
+            if(skin==Skins[1])
+            {
+                var format=WardrobeJson();
+                var seated=format.Deserialize<Dictionary<string,object>>(json);
+                KeepSeated2D(seated);
+                json=format.Serialize(seated);
+            }
             NewText(p, path, json);
         }
     }

@@ -89,10 +89,20 @@ sealed class SensorSample
         return sample;
     }
 
+    static SensorSample SystemFans()
+    {
+        var sample=new SensorSample();
+        sample.Query("CIMV2","SELECT DeviceID,Name,DesiredSpeed FROM Win32_Fan",m=>
+            m["DeviceID"]==null || m["DesiredSpeed"]==null ? null : new Sensor {
+                Id="Win32Fan:"+m["DeviceID"],Name=(m["Name"]??m["DeviceID"])+" · цель ACPI",
+                Fan=true,Value=Convert.ToDouble(m["DesiredSpeed"]) });
+        return sample;
+    }
+
     internal static Func<SensorSample>[] Providers()
     {
         return new Func<SensorSample>[] {
-            ()=>Monitor("LibreHardwareMonitor"), ()=>Monitor("OpenHardwareMonitor"), Zones, Disks, NvidiaReadings.Read
+            ()=>Monitor("LibreHardwareMonitor"), ()=>Monitor("OpenHardwareMonitor"), Zones, Disks, SystemFans, NvidiaReadings.Read
         };
     }
 }

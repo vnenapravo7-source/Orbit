@@ -38,7 +38,7 @@ partial class Tool
         {
             FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual;
             TopMost=true; ShowInTaskbar=false; DoubleBuffered=true;
-            Font=new Font("Segoe UI",10.5f);
+            Font=AppTypeface.Create(14);
             BackColor=MediaStyle.Field; ForeColor=MediaStyle.Text;
             Click+=delegate { var run=Apply; Apply=null; Hide(); if(run!=null)run(); };
         }
@@ -84,10 +84,12 @@ partial class Tool
     }
     Tip tip;
     Timer autoHide, suggest;
+    bool layoutTip;
     void Note(string label) { Note(label,Cursor.Position); }
     void Note(string label,Point point)
     {
         if(stopping) return;
+        layoutTip=false;
         if(tip==null)
         {
             tip=new Tip();
@@ -99,12 +101,12 @@ partial class Tool
         autoHide.Stop(); autoHide.Interval=3600; tip.Present(label,point); autoHide.Start();
     }
     IntPtr lastWindow;
-    int lastX=-1,lastY=-1;
+    int lastX=-1,lastY=-1,lastLanguage;
     bool checking;
     void SetHints(bool on)
     {
         if(suggest!=null) {suggest.Stop();suggest.Dispose();suggest=null;}
-        if(tip!=null && tip.Apply!=null){tip.Apply=null;tip.Hide();}
+        if(tip!=null && (tip.Apply!=null || layoutTip)){tip.Apply=null;tip.Hide();}
         lastWindow=IntPtr.Zero;
         lastCorrection=null;
         if(on) suggest=Every(480,Suggest);
@@ -115,21 +117,39 @@ partial class Tool
         var window=GetForegroundWindow();
         uint pid;
         var info=FocusInfo(window,out pid);
-        if(info.caret==IntPtr.Zero) { lastWindow=IntPtr.Zero; lastCorrection=null; return; }
-        if(lastWindow==info.focus && lastX==info.left && lastY==info.top) return;
-        lastWindow=info.focus; lastX=info.left; lastY=info.top;
+        if(info.caret==IntPtr.Zero)
+        {
+            lastWindow=IntPtr.Zero;
+            if(layoutTip && tip!=null)tip.Hide();
+            return;
+        }
+        uint thread=GetWindowThreadProcessId(info.focus,out pid);
+        int language=thread==0?0:LanguageOf(GetKeyboardLayout(thread));
+        if(lastWindow==info.focus && lastX==info.left && lastY==info.top && lastLanguage==language) return;
+        bool languageChanged=lastWindow!=info.focus || lastLanguage!=language;
+        lastWindow=info.focus; lastX=info.left; lastY=info.top; lastLanguage=language;
         checking=true;
         try
         {
             var target=await Task.Run(()=>ReadTarget(window,true,true));
-            if(stopping || suggest==null || target==null || GetForegroundWindow()!=window ||
-               (tip!=null && tip.Visible && tip.Apply==null)) return;
-            var hint=Hint(target.text);
+            if(stopping || suggest==null || GetForegroundWindow()!=window ||
+               (tip!=null && tip.Visible && tip.Apply==null && !layoutTip)) return;
+            var hint=target==null?null:Hint(target.text);
             if(hint!=null && !autoLayout)
             {
                 Note(hint+"   ·   "+HotkeyLabel(Keys.L),target.position);
                 tip.Cursor=Cursors.Hand;
                 tip.Apply=()=>ApplyLater(target,Swap(target.text));
+            }
+            else if((languageChanged || layoutTip && tip!=null && tip.Visible) && (language==0x19 || language==0x09))
+            {
+                var point=new Point(info.right+8,info.bottom+6);
+                if(ClientToScreen(info.caret,ref point))
+                {
+                    Note(language==0x19?"RU":"EN",point);
+                    layoutTip=true;
+                    autoHide.Stop();autoHide.Interval=1050;autoHide.Start();
+                }
             }
             else if(tip!=null && tip.Apply!=null){tip.Apply=null;tip.Hide();}
         }
@@ -148,9 +168,14 @@ partial class Tool
         catch(Exception e){if(!stopping)Note(e.Message);}
         finally {running=false;}
     }
+#if VOICE
+    void StopLayout()
+#else
     protected override void StopModule()
+#endif
     {
         stopping=true;
+        localTranslator.Stop(localTranslationInstall);
         WatchLayout(false);
         StopReplyMode();
         SetHints(false);

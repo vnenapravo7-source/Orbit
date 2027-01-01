@@ -333,7 +333,7 @@ class Tool : Orbit
         Text="sTools · Автокликер";
         FormBorderStyle=FormBorderStyle.FixedToolWindow;
         Padding=new Padding(20,0,20,16);
-        ClientSize=new Size(604,338);
+        ClientSize=new Size(604,315);
         var shortcuts=new Shortcuts { Bounds=new Rectangle(0,2,564,62) };
         rate.Bounds=new Rectangle(0,78,180,66);
         limit.Bounds=new Rectangle(192,78,180,66);
@@ -345,12 +345,12 @@ class Tool : Orbit
         fixedPoint.Bounds=new Rectangle(0,224,276,31);
         pick=ButtonFor("Выбрать точку за 3 с",Pick);
         pick.AutoSize=false;
-        pick.Bounds=new Rectangle(270,218,294,43);
-        var status=new Panel{Dock=DockStyle.Bottom,Height=52};
+        pick.Bounds=new Rectangle(270,214,294,39);
+        var status=new Panel{Dock=DockStyle.Bottom,Height=42};
         var stop=ButtonFor("Стоп   ·   Esc",()=>Stop("Остановлено"));
         stop.AutoSize=false;
-        stop.Bounds=new Rectangle(414,6,150,43);
-        state.Bounds=new Rectangle(0,0,403,52);
+        stop.Bounds=new Rectangle(414,2,150,37);
+        state.Bounds=new Rectangle(0,0,403,42);
         state.ForeColor=muted;
         status.Controls.AddRange(new Control[]{state,stop});
         config.Controls.AddRange(new Control[]{shortcuts,rate,limit,seconds,note,doubleClick,lockFocus,fixedPoint,pick});
