@@ -16,6 +16,12 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const IDLE: Duration = Duration::from_secs(5);
 const MAX_REPLY: usize = 1024 * 1024;
 type Token = Arc<AtomicBool>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    Regular,
+    DisplayScan,
+    AudioDefaults,
+}
 struct Process {
     child: Child,
     out: ChildStdout,
@@ -159,10 +165,14 @@ fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<
             job
         };
         let (r, cancel) = job;
-        let scan = id == "brightness" && r.action == "scan";
+        let kind = match (id.as_str(), r.action.as_str()) {
+            ("brightness", "scan") => ReadKind::DisplayScan,
+            ("audio", "prefer-virtual") => ReadKind::AudioDefaults,
+            _ => ReadKind::Regular,
+        };
         let deadline = Instant::now() + DEADLINE;
         let mut result = request(&mut process, &id, r, &cancel, deadline);
-        if scan
+        if kind == ReadKind::DisplayScan
             && Instant::now() < deadline
             && !matches!(&result,Ok(items) if !items.is_empty())
             && !cancel.load(Ordering::Acquire)
@@ -182,7 +192,7 @@ fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<
             }
         }
         if tx
-            .send(Event::Read(id.clone(), cancel, scan, result))
+            .send(Event::Read(id.clone(), cancel, kind, result))
             .is_err()
         {
             break;

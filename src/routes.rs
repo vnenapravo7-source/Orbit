@@ -46,10 +46,46 @@ pub fn virtual_id(title: &str) -> Option<usize> {
         .iter()
         .position(|name| normalized.contains(name))
 }
+pub fn virtual_endpoint_keys(items: &[crate::core::Item]) -> Option<[&str; 3]> {
+    let mut keys = [None; 3];
+    for crate::core::Item(key, title, _, _) in items {
+        if !key.starts_with("in:") && !key.starts_with("out:") {
+            continue;
+        }
+        let Some(bus) = virtual_id(title) else {
+            continue;
+        };
+        if valid_endpoint(key, bus) && keys[bus].replace(key.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some([keys[0]?, keys[1]?, keys[2]?])
+}
 fn valid_endpoint(k: &str, bus: usize) -> bool {
     k.starts_with(if bus == 2 { "in:" } else { "out:" })
         && k.len() <= 512
         && !k.chars().any(char::is_control)
+}
+#[test]
+fn virtual_endpoints_have_unique_roles_and_match_their_direction() {
+    use crate::core::Item;
+    let mut rows = vec![
+        Item("out:game".into(), "sTools Gaming".into(), 80, false),
+        Item("out:chat".into(), "sTools Chat".into(), 80, false),
+        Item("in:mic".into(), "sTools Microphone".into(), 80, false),
+        Item("out:wrong".into(), "sTools Microphone".into(), 80, false),
+    ];
+    assert_eq!(
+        virtual_endpoint_keys(&rows),
+        Some(["out:game", "out:chat", "in:mic"])
+    );
+    rows.push(Item(
+        "out:duplicate".into(),
+        "sTools Chat".into(),
+        80,
+        false,
+    ));
+    assert_eq!(virtual_endpoint_keys(&rows), None);
 }
 impl Plan {
     pub fn valid(&self) -> bool {

@@ -126,6 +126,7 @@ try {
         if ($id -eq 'history') { $sources += @('/define:HISTORY_COMBINED','modules/tasks.cs','modules/tasks/Rules.cs') }
         if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
+        if ($id -eq 'trace') { $sources += '/define:STUTTOMETER_MODULE' }
         if ($id -eq 'cooling') { $sources += @('/define:COOLING') + @(Get-CoolingRuntime) }
         if ($id -eq 'voice') {
             $sources += @('/define:VOICE','modules/layout.cs')

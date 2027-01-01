@@ -177,6 +177,13 @@ static class TraceTests
         args[1]="0";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject PID zero");
         args[1]="12";args[3]="-1";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject invalid process time");
         args[3]=time;args[4]="../../temp";Check(!Stuttometer.Host.ValidArguments(args,out pid,out start,out key),"reject arbitrary path");
+        try { new Stuttometer.Host(args);throw new Exception("Invalid helper request was accepted."); }
+        catch(IOException error)
+        {
+            Check(Stuttometer.StartupCode(error)==(int)Stuttometer.Stage.Parent,"report invalid helper identity separately");
+        }
+        Check(Stuttometer.DescribeExit(1).Contains("1") &&
+            Stuttometer.DescribeExit((int)Stuttometer.Stage.Package).Contains("пакет"),"distinguish upstream exit from package startup failure");
     }
     static int Main(string[] args)
     {

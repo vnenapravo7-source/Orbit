@@ -200,6 +200,7 @@ sealed class StudioOverlay : Form
     Key hovered;
     readonly int nominal;
     uint windowDpi=96;
+    Font overlayFont, statisticsFont;
     public readonly MediaView Camera;
     public StudioOverlay(Point anchor,bool audio,bool video,Action toggle,Action end,Action mute,Action windows=null)
     {
@@ -208,7 +209,6 @@ sealed class StudioOverlay : Form
         StartPosition=FormStartPosition.Manual;
         TopMost=true;ShowInTaskbar=false;
         BackColor=MediaStyle.Surface;ForeColor=MediaStyle.Text;
-        Font=new Font("Segoe UI",13,GraphicsUnit.Pixel);
         DoubleBuffered=true;
         Text="sTools · Идёт запись";
         int x=10;
@@ -220,7 +220,7 @@ sealed class StudioOverlay : Form
         }
         clock.Bounds=new Rectangle(x,8,66,21);
         speed.Bounds=new Rectangle(x,29,75,18);speed.ForeColor=MediaStyle.Sub;
-        speed.Font=new Font("Segoe UI",11,GraphicsUnit.Pixel);
+        UpdateTypeface();
         clock.Text="00:00:00";speed.Text="Запуск…";
         clock.MouseDown+=Drag;MouseDown+=Drag;
         speed.Click+=delegate{ShowDetails(!expanded);};
@@ -298,10 +298,34 @@ sealed class StudioOverlay : Form
         float s=dpi/(float)windowDpi;
         windowDpi=dpi;
         Scale(new SizeF(s,s));
-        Font=new Font("Segoe UI",13*dpi/96f,GraphicsUnit.Pixel);
-        speed.Font=new Font("Segoe UI",11*dpi/96f,GraphicsUnit.Pixel);
+        UpdateTypeface();
         if(expanded)ShowDetails(true);
         Round();
+    }
+    void UpdateTypeface()
+    {
+        var oldOverlay=overlayFont;
+        var oldStatistics=statisticsFont;
+        Font=overlayFont=TypefaceAt(13);
+        speed.Font=statisticsFont=TypefaceAt(11);
+        if(oldOverlay!=null)oldOverlay.Dispose();
+        if(oldStatistics!=null)oldStatistics.Dispose();
+    }
+    Font TypefaceAt(int pixels)
+    {
+        int size=(int)Math.Round(pixels*windowDpi/96.0);
+        try { return AppTypeface.Create(size); }
+        catch(ArgumentException)
+        {
+            return new Font(SystemFonts.DefaultFont.FontFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        }
+    }
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if(!disposing)return;
+        if(overlayFont!=null){overlayFont.Dispose();overlayFont=null;}
+        if(statisticsFont!=null){statisticsFont.Dispose();statisticsFont=null;}
     }
     internal static Point Fit(Rectangle working,Size size,Point anchor)
     {

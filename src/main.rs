@@ -45,7 +45,7 @@ enum Event {
     Update(Result<Option<maintenance::Update>, String>),
     OpenTimeout(String, u32),
     Stream(u64, Option<String>),
-    Read(String, Arc<AtomicBool>, bool, Output),
+    Read(String, Arc<AtomicBool>, poll::ReadKind, Output),
     Install(String),
     Installed(String, bool, bool),
     Progress(usize, usize, String),
@@ -274,6 +274,7 @@ impl State {
                 self.guard(ui, true)?
             }
             if id == "audio" {
+                self.audio_defaults_pending = self.pref("audio.default_after_install", 0) == 1;
                 shortcuts::register(&self.db, ui);
                 match routing::load(&self.db.0) {
                     Ok(plan) => {
@@ -1388,7 +1389,7 @@ impl State {
                         Err(e) => eprintln!("Фоновая проверка sTools. {e}"),
                     }
                 }
-                Event::Read(id, cancel, scan, res) => {
+                Event::Read(id, cancel, kind, res) => {
                     // Ignore late replies from a disabled/replaced worker. A stale
                     // response must never clear the queue for its successor.
                     if !self
@@ -1402,6 +1403,12 @@ impl State {
                     let mut pending = self.busy.remove(&id).unwrap_or_default();
                     if !self.active(&id) {
                         continue;
+                    }
+                    let scan = kind == poll::ReadKind::DisplayScan;
+                    if kind == poll::ReadKind::AudioDefaults && res.is_ok() {
+                        if let Err(e) = self.save("audio.default_after_install", 0) {
+                            eprintln!("{e}");
+                        }
                     }
                     let mut display_error = None;
                     if id == "brightness" && !scan {
@@ -1506,33 +1513,14 @@ impl State {
                             }
                             if id == "audio" {
                                 if self.audio_defaults_pending
-                                    || self.pref("audio.default_after_install", 0) == 1
+                                    && self.router.plan.virtual_devices
+                                    && hub::routes::virtual_endpoint_keys(&items).is_some()
                                 {
-                                    let virtual_endpoints = std::array::from_fn::<_, 3, _>(|bus| {
-                                        items.iter().find(|r| {
-                                            (r.0.starts_with("out:") || r.0.starts_with("in:"))
-                                                && hub::routes::virtual_id(&r.1) == Some(bus)
-                                        })
+                                    pending.push_back(Request {
+                                        action: "prefer-virtual".into(),
+                                        ..Default::default()
                                     });
-                                    if let [Some(game), Some(chat), Some(mic)] = virtual_endpoints {
-                                        for (endpoint, action) in [
-                                            (game, "prefer"),
-                                            (chat, "prefer-calls"),
-                                            (mic, "prefer"),
-                                            (mic, "prefer-calls"),
-                                        ] {
-                                            pending.push_back(Request {
-                                                action: action.into(),
-                                                key: endpoint.0.clone(),
-                                                value: 0,
-                                            });
-                                        }
-                                        self.audio_defaults_pending = false;
-                                        if let Err(e) = self.save("audio.default_after_install", 0)
-                                        {
-                                            eprintln!("{e}");
-                                        }
-                                    }
+                                    self.audio_defaults_pending = false;
                                 }
                                 self.manual.retain(|key| items.iter().any(|d| &d.0 == key));
                             }
@@ -1572,7 +1560,13 @@ impl State {
                         self.fly.set_message(msg.as_str().into());
                         self.update_panel_pending(&pending);
                     }
-                    if ui.get_page() == id.as_str()
+                    if kind == poll::ReadKind::AudioDefaults {
+                        ui.set_status(if success {
+                            "Gaming, Chat и микрофон назначены в настройках Windows.".into()
+                        } else {
+                            msg.into()
+                        });
+                    } else if ui.get_page() == id.as_str()
                         || (!success && ui.get_selection().id == id.as_str())
                     {
                         ui.set_status(msg.into())

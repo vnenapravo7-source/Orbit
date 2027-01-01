@@ -215,7 +215,7 @@ abstract class Orbit : Form
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool QueryFullProcessImageName(IntPtr process,uint flags,System.Text.StringBuilder path,ref int length);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    protected static string HostPath(int pid)
+    protected internal static string HostPath(int pid)
     {
         // A module snapshot can legitimately be empty while Windows loads the
         // host. Querying the executable needs only limited read permission.
@@ -1518,7 +1518,12 @@ abstract class Orbit : Form
         {
             Console.Error.WriteLine(e.GetType().Name + ": " + e.Message);
             if (args.Length == 0) Warn(e.Message);
+#if STUTTOMETER_MODULE
+            Environment.ExitCode = args.Length>1 && args[1]==Stuttometer.Mode
+                ? Stuttometer.StartupCode(e) : 1;
+#else
             Environment.ExitCode = 1;
+#endif
         }
         return Environment.ExitCode;
     }

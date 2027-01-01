@@ -20,6 +20,30 @@ sealed class Stuttometer : IDisposable
     internal const string GuiDigest="0cddcc120095e3f7b9997f7a1b5248113503bf056470de273974f41525d8f8e0";
     internal const int Bytes=1373504,GuiBytes=1832448;
     const string Image="stuttometer_gui.exe";
+    internal enum Stage { Parent=0x535401, Elevation, Channel, ProgramFiles, Package, Start }
+    sealed class LaunchFailure : IOException
+    {
+        internal readonly Stage Stage;
+        internal LaunchFailure(Stage stage,Exception cause):base(DescribeExit((int)stage),cause){Stage=stage;}
+    }
+    internal static int StartupCode(Exception failure)
+    {
+        var known=failure as LaunchFailure;
+        return known==null?1:(int)known.Stage;
+    }
+    internal static string DescribeExit(int code)
+    {
+        switch((Stage)code)
+        {
+            case Stage.Parent:return "Сеанс sTools завершился или изменился. Откройте «Анализ FPS» снова.";
+            case Stage.Elevation:return "Windows не предоставила права для захвата ETW.";
+            case Stage.Channel:return "Служебное окно не подключилось к текущему сеансу sTools.";
+            case Stage.ProgramFiles:return "Не удалось создать защищённую временную папку Stuttometer.";
+            case Stage.Package:return "Не удалось открыть проверенный пакет Stuttometer из этого профиля.";
+            case Stage.Start:return "Windows не смогла запустить проверенный Stuttometer.";
+            default:return code==0?"Stuttometer закрыт.":"Stuttometer завершился с кодом "+code+".";
+        }
+    }
     readonly string folder,archive;
     readonly Portable package=new Portable();
     Process helper;
@@ -132,7 +156,7 @@ sealed class Stuttometer : IDisposable
         code=0;
         if(closed || helper==null || !helper.HasExited)return false;
         code=helper.ExitCode;
-        result=code==0?"Stuttometer закрыт.":"Stuttometer завершился с кодом "+code+".";
+        result=DescribeExit(code);
         ReleaseHandles();
         return true;
     }
@@ -184,25 +208,31 @@ sealed class Stuttometer : IDisposable
         internal Host(string[] args)
         {
             int pid;long started;Guid key;
-            if(!ValidArguments(args,out pid,out started,out key))throw new ArgumentException("Неверный сеанс Stuttometer.");
+            if(!ValidArguments(args,out pid,out started,out key))
+                throw new LaunchFailure(Stage.Parent,new ArgumentException("Неверный сеанс Stuttometer."));
             using(var owner=WindowsIdentity.GetCurrent())
                 if(!new WindowsPrincipal(owner).IsInRole(WindowsBuiltInRole.Administrator))
-                    throw new UnauthorizedAccessException("Ожидалось подтверждение UAC.");
-            using(var parent=Process.GetProcessById(pid))
-            using(var self=Process.GetCurrentProcess())
+                    throw new LaunchFailure(Stage.Elevation,new UnauthorizedAccessException("Ожидалось подтверждение UAC."));
+            var stage=Stage.Parent;
+            try
             {
-                if(parent.Id==self.Id || parent.SessionId!=self.SessionId || parent.StartTime.ToFileTimeUtc()!=started ||
-                    !String.Equals(parent.MainModule.FileName,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Не удалось подтвердить родительский процесс.");
-                try
+                using(var parent=Process.GetProcessById(pid))
+                using(var self=Process.GetCurrentProcess())
                 {
+                    string parentPath=Orbit.HostPath(parent.Id);
+                    if(parent.Id==self.Id || parent.SessionId!=self.SessionId || parent.StartTime.ToFileTimeUtc()!=started ||
+                        !String.Equals(parentPath,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Не удалось подтвердить родительский процесс.");
+                    stage=Stage.Channel;
                     exit=EventWaitHandle.OpenExisting(EventName(key,"close"));
                     activate=EventWaitHandle.OpenExisting(EventName(key,"show"));
+                    stage=Stage.ProgramFiles;
                     string programFiles=ProgramFiles();
                     LocalPath(programFiles);
                     // The elevated helper may be launched by a different account.
                     // Locate the fixed package next to the validated parent's version directory.
-                    string profile=Path.GetDirectoryName(Path.GetDirectoryName(parent.MainModule.FileName));
+                    string profile=Path.GetDirectoryName(Path.GetDirectoryName(parentPath));
+                    stage=Stage.Package;
                     string image=Path.Combine(profile,"Stuttometer","0.16.2","app",Image);
                     LocalPath(Path.GetDirectoryName(image));
                     if((File.GetAttributes(image)&FileAttributes.ReparsePoint)!=0)
@@ -210,6 +240,7 @@ sealed class Stuttometer : IDisposable
                     using(var source=File.Open(image,FileMode.Open,FileAccess.Read,FileShare.Read))
                     {
                         Verify(source);
+                        stage=Stage.ProgramFiles;
                         string dir=Path.Combine(programFiles,"sTools-Stuttometer-"+Guid.NewGuid().ToString("N"));
                         var security=new DirectorySecurity();
                         security.SetAccessRuleProtection(true,false);
@@ -221,10 +252,16 @@ sealed class Stuttometer : IDisposable
                         file=Path.Combine(dir,Image);
                         using(var output=File.Open(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))source.CopyTo(output);
                         if(parent.HasExited || exit.WaitOne(0))return;
+                        stage=Stage.Start;
                         child=Portable.Start(new ProcessStartInfo(file){UseShellExecute=false,WorkingDirectory=dir},GuiDigest);
                     }
                 }
-                catch { Dispose();throw; }
+            }
+            catch(Exception error)
+            {
+                try{Dispose();}
+                catch(Exception cleanup){throw new LaunchFailure(stage,new AggregateException(error,cleanup));}
+                throw new LaunchFailure(stage,error);
             }
         }
         internal bool Complete()

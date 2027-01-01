@@ -685,7 +685,11 @@ class Tool : Orbit
         if(full.Collect(out message,out code))
         {
             Note(message);original.Text=full.Title;
-            if(code!=0)MessageBox.Show(message,"Stuttometer",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            if(code!=0)
+            {
+                Reveal();
+                MessageBox.Show(message,"Stuttometer",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
         }
         if(capture!=null && !stopping && capture.Finished)
         {

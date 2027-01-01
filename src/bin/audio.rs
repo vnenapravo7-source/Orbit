@@ -313,7 +313,9 @@ unsafe fn run(r: Request) -> Win<Vec<Item>> {
         guard(&e, r.value.clamp(5, 100) as f32 / 100.)?;
         Ok(vec![])
     } else {
-        if matches!(r.action.as_str(), "prefer" | "prefer-calls") {
+        if r.action == "prefer-virtual" {
+            prefer_virtual(&e)?;
+        } else if matches!(r.action.as_str(), "prefer" | "prefer-calls") {
             select(&e, &r.key, r.action == "prefer-calls")?;
         }
         enumerate(&e, &r)
@@ -331,7 +333,7 @@ fn listen(
             .and_then(|r| {
                 if matches!(
                     r.action.as_str(),
-                    "" | "set" | "prefer" | "prefer-calls" | "mute"
+                    "" | "set" | "prefer" | "prefer-calls" | "prefer-virtual" | "mute"
                 ) || r.action == "mute-set"
                     && matches!(r.value, 0 | 1)
                     && (r.key.starts_with("in:") || r.key.starts_with("out:"))
@@ -467,8 +469,153 @@ pub struct PolicyVtbl {
     ) -> windows::core::HRESULT,
 }
 windows::core::imp::define_interface!(Policy, PolicyVtbl, 0xf8679f50_850a_41cf_9c72_430f290290c8);
+unsafe fn policy_config() -> Win<Policy> {
+    CoCreateInstance(
+        &windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
+        None,
+        CLSCTX_ALL,
+    )
+}
+
+unsafe fn prefer_virtual(e: &IMMDeviceEnumerator) -> Win<()> {
+    use windows::core::{Error, HSTRING, PCWSTR};
+    let rows = enumerate(e, &Request::default())?;
+    let [game, chat, mic] = hub::routes::virtual_endpoint_keys(&rows).ok_or_else(|| {
+        Error::new(
+            E_FAIL,
+            "Windows не вернула однозначные Gaming, Chat и микрофон sTools.",
+        )
+    })?;
+    let mut changes = Vec::new();
+    let mut mutes = Vec::new();
+    for (key, flow, roles) in [
+        (game, eRender, &[eMultimedia, eConsole][..]),
+        (chat, eRender, &[eCommunications][..]),
+        (mic, eCapture, &[eMultimedia, eConsole, eCommunications][..]),
+    ] {
+        let (_, new) = key
+            .split_once(':')
+            .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        let endpoint = e.GetDevice(&HSTRING::from(new))?;
+        if endpoint.GetState()? != DEVICE_STATE_ACTIVE
+            || endpoint.cast::<IMMEndpoint>()?.GetDataFlow()? != flow
+        {
+            return Err(Error::new(E_FAIL, "Виртуальное устройство отключилось."));
+        }
+        let current = e.GetDefaultAudioEndpoint(flow, eMultimedia)?;
+        if current
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?
+            .GetMute()?
+            .as_bool()
+        {
+            let volume = endpoint.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
+            if !volume.GetMute()?.as_bool() {
+                mutes.push(volume);
+            }
+        }
+        for &role in roles {
+            let old = owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?);
+            if old != new {
+                changes.push(((flow, role), old, new.to_owned()));
+            }
+        }
+    }
+    let policy = policy_config()?;
+    let mut muted = 0;
+    let result = (|| {
+        for volume in &mutes {
+            volume.SetMute(true, null())?;
+            muted += 1;
+        }
+        let set = |(flow, role), expected: &str, id: &str, restoring: bool| {
+            let current = owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?);
+            if current == id {
+                return Ok(());
+            }
+            if current != expected {
+                return if restoring {
+                    Ok(())
+                } else {
+                    Err(Error::new(
+                        E_FAIL,
+                        "Роль устройства изменилась в Windows. Повторите назначение.",
+                    ))
+                };
+            }
+            let value = HSTRING::from(id);
+            (policy.vtable().set)(policy.as_raw(), PCWSTR(value.as_ptr()), role).ok()?;
+            if owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?) != id {
+                return Err(Error::new(
+                    E_FAIL,
+                    "Windows не подтвердила смену устройства по умолчанию.",
+                ));
+            }
+            Ok(())
+        };
+        apply_defaults(&changes, set)
+    })();
+    if result.is_err() {
+        for volume in mutes[..muted].iter().rev() {
+            if let Err(e) = volume.SetMute(false, null()) {
+                eprintln!("Не удалось вернуть состояние звука: {e}");
+            }
+        }
+    }
+    result
+}
+
+fn apply_defaults<T: Copy>(
+    changes: &[(T, String, String)],
+    mut set: impl FnMut(T, &str, &str, bool) -> Win<()>,
+) -> Win<()> {
+    for (index, (role, old, next)) in changes.iter().enumerate() {
+        if let Err(error) = set(*role, old, next, false) {
+            let mut restored = true;
+            for (role, old, attempted) in changes[..=index].iter().rev() {
+                restored &= set(*role, attempted, old, true).is_ok();
+            }
+            return if restored {
+                Err(error)
+            } else {
+                Err(windows::core::Error::new(
+                    E_FAIL,
+                    format!("Не удалось назначить каналы sTools и восстановить все прежние роли. {error}"),
+                ))
+            };
+        }
+    }
+    Ok(())
+}
+#[test]
+fn default_audio_roles_restore_after_partial_failure() {
+    let changes = [
+        (0, "speakers".into(), "gaming".into()),
+        (1, "headset".into(), "chat".into()),
+        (2, "input".into(), "microphone".into()),
+    ];
+    let mut roles = [String::from("speakers"), "headset".into(), "input".into()];
+    let result = apply_defaults(&changes, |role, expected, name, _| {
+        assert_eq!(roles[role], expected);
+        roles[role] = name.into();
+        if name == "chat" {
+            Err(windows::core::Error::from_hresult(E_FAIL))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(roles, ["speakers", "headset", "input"]);
+    apply_defaults(&changes, |role, expected, name, _| {
+        assert_eq!(roles[role], expected);
+        roles[role] = name.into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(roles, ["gaming", "chat", "microphone"]);
+}
+
 unsafe fn select(e: &IMMDeviceEnumerator, key: &str, calls: bool) -> Win<()> {
-    use windows::core::{Error, GUID, HSTRING};
+    use windows::core::{Error, HSTRING};
     let (flow, id) = if let Some(id) = key.strip_prefix("out:") {
         (eRender, id)
     } else if let Some(id) = key.strip_prefix("in:") {
@@ -483,11 +630,7 @@ unsafe fn select(e: &IMMDeviceEnumerator, key: &str, calls: bool) -> Win<()> {
     {
         return Err(Error::from_hresult(E_INVALIDARG));
     }
-    let policy: Policy = CoCreateInstance(
-        &GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9),
-        None,
-        CLSCTX_ALL,
-    )?;
+    let policy = policy_config()?;
     let old = e.GetDefaultAudioEndpoint(flow, eMultimedia)?;
     if old
         .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?
