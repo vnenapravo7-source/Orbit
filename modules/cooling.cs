@@ -756,6 +756,7 @@ static class CoolingTest
         Check(rejected);
         Console.WriteLine("FanPreview tests passed");
         CoolingControlTests.Run();
+        OpenRgbLightingTest.Run();
         if(args.Length==1)
         {
             var config=new FanConfiguration(CoolingProfiles.ReadConfig(args[0]));

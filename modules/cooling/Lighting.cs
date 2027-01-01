@@ -93,9 +93,11 @@ sealed class LightingDialog : Orbit
     }
 
     readonly LightingBridge bridge;
+    readonly OpenRgbLighting openRgb=new OpenRgbLighting();
     readonly string file;
     readonly JavaScriptSerializer format=new JavaScriptSerializer {MaxJsonLength=65536};
     readonly MediaChoice device=new MediaChoice("Устройство",314);
+    readonly MediaChoice source=new MediaChoice("Источник устройств",314,"Windows Dynamic Lighting","OpenRGB · локальный сервер");
     readonly MediaChoice saved=new MediaChoice("Профиль",225);
     readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,307,"%");
     readonly MediaCheck power=new MediaCheck("Подсветка включена",194,true);
@@ -111,17 +113,19 @@ sealed class LightingDialog : Orbit
         this.bridge=bridge;this.file=file;
         Text="Подсветка";
         StartPosition=FormStartPosition.CenterParent;
-        Size=new Size(508,364);MinimumSize=new Size(485,335);
+        Size=new Size(508,410);MinimumSize=new Size(485,380);
         var page=new MediaPage();
         var rows=page.Body.Controls;
         refresh=new MediaButton("Найти",90,Scan);
         colorButton=new MediaButton("Цвет",104,PickColor);
         apply=new MediaButton("Применить",165,Apply,true){Enabled=false};
-        rows.AddRange(new Control[]{device,refresh,brightness,colorButton,power,apply,saved,
+        rows.AddRange(new Control[]{source,device,refresh,brightness,colorButton,power,apply,saved,
             new MediaButton("Удалить профиль",176,RemovePreset),
             new MediaInput(name),new MediaButton("Сохранить профиль",194,SavePreset),state});
-        foreach(var index in new[]{1,3,5,7,9,10})page.Body.SetFlowBreak(rows[index],true);
+        foreach(var index in new[]{0,2,4,6,8,10,11})page.Body.SetFlowBreak(rows[index],true);
         Controls.Add(page);
+        source.SelectedIndex=0;
+        source.SelectedIndexChanged+=delegate{device.Set(new LightingBridge.Device[0],0);Scan();};
         saved.SelectedIndexChanged+=delegate{UsePreset();};
         try
         {
@@ -206,35 +210,41 @@ sealed class LightingDialog : Orbit
     async void Scan()
     {
         if(busy)return;
-        busy=true;refresh.Enabled=apply.Enabled=false;
+        bool sdk=source.SelectedIndex==1;
+        busy=true;source.Enabled=refresh.Enabled=apply.Enabled=false;
         try
         {
             var selection=device.SelectedItem as LightingBridge.Device;
             string previous=selection==null?null:selection.id;
-            var result=await bridge.Ask(new {action="list"});
+            var available=sdk ? await Task.Run(()=>openRgb.List()) :
+                (await bridge.Ask(new {action="list"})).devices??new LightingBridge.Device[0];
             if(IsDisposed)return;
-            var available=result.devices??new LightingBridge.Device[0];
             device.Set(available,Array.FindIndex(available,x=>x.id==previous));
             MediaStyle.Status(state,available.Length==0
-                ?"Устройства Windows Dynamic Lighting не найдены."
+                ? (sdk?"В OpenRGB нет устройств с режимом Direct.":"Устройства Windows Dynamic Lighting не найдены.")
                 :"Цвет и яркость применяются к выбранному устройству.");
         }
         catch(Exception e){if(!IsDisposed)MediaStyle.Status(state,e.GetBaseException().Message);}
-        finally{busy=false;if(!IsDisposed){refresh.Enabled=true;apply.Enabled=device.Count>0;}}
+        finally{busy=false;if(!IsDisposed){source.Enabled=refresh.Enabled=true;apply.Enabled=device.Count>0;}}
     }
 
     async void Apply()
     {
         var selected=device.SelectedItem as LightingBridge.Device;
         if(busy || selected==null)return;
-        busy=true;refresh.Enabled=apply.Enabled=false;
+        bool sdk=source.SelectedIndex==1;
+        Color picked=color;
+        int level=brightness.Value;
+        bool enabled=power.Checked;
+        busy=true;source.Enabled=refresh.Enabled=apply.Enabled=false;
         try
         {
-            await bridge.Ask(new {action="set",id=selected.id,rgb=new[]{(int)color.R,color.G,color.B},
-                brightness=brightness.Value,enabled=power.Checked});
+            if(sdk)await Task.Run(()=>openRgb.Apply(selected.id,picked.R,picked.G,picked.B,level,enabled));
+            else await bridge.Ask(new {action="set",id=selected.id,rgb=new[]{(int)picked.R,picked.G,picked.B},
+                brightness=level,enabled=enabled});
             if(!IsDisposed)MediaStyle.Status(state,"Подсветка обновлена.");
         }
         catch(Exception e){if(!IsDisposed)MediaStyle.Status(state,e.GetBaseException().Message);}
-        finally{busy=false;if(!IsDisposed){refresh.Enabled=true;apply.Enabled=device.Count>0;}}
+        finally{busy=false;if(!IsDisposed){source.Enabled=refresh.Enabled=true;apply.Enabled=device.Count>0;}}
     }
 }

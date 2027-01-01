@@ -172,7 +172,7 @@ try {
             if ($LASTEXITCODE) { throw 'Timer tests failed' }
         }
         if ($Test -and $id -eq 'cooling') {
-            $testSources = $sources + @('/main:CoolingTest','/define:COOLING_TEST','tests/CoolingControl.cs')
+            $testSources = $sources + @('/main:CoolingTest','/define:COOLING_TEST','tests/CoolingControl.cs','tests/OpenRgbLighting.cs')
             Build-ManagedModule exe 'target/CoolingControlTests.exe' $testSources
             & './target/CoolingControlTests.exe'
             if ($LASTEXITCODE) { throw 'CoolingControl tests failed' }
