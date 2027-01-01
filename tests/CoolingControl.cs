@@ -160,6 +160,22 @@ static class CoolingControlTests
 
     static void VerifyUsbLightingReports()
     {
+        int channels;
+        Check(UsbLighting.CorsairModel(0x0c1a,out channels)=="Corsair Lighting Node Core" && channels==1 &&
+            UsbLighting.CorsairModel(0x0c0b,out channels)=="Corsair Lighting Node Pro" && channels==2 &&
+            UsbLighting.CorsairModel(0x0c1e,out channels)=="Corsair LS100" && channels==1 &&
+            UsbLighting.CorsairModel(0x0c23,out channels)=="Corsair LT100" && channels==2 &&
+            UsbLighting.CorsairModel(0x1d00,out channels)=="Corsair Obsidian 1000D" && channels==2 &&
+            UsbLighting.CorsairModel(0x1d04,out channels)=="Corsair SPEC Omega RGB" && channels==2,
+            "detect supported USB lighting models with their own channel counts");
+        Check(UsbLighting.CorsairModel(0x0c10,out channels)==null && channels==0 &&
+            UsbLighting.CorsairModel(0xffff,out channels)==null &&
+            UsbLighting.SupportsReports(65,17) && !UsbLighting.SupportsReports(65,65),
+            "reject combined fan controllers, unknown products and unrelated HID collections");
+        Check(UsbLighting.PortId("usb-device-a",0)==UsbLighting.PortId("usb-device-a",0) &&
+            UsbLighting.PortId("usb-device-a",0)!=UsbLighting.PortId("usb-device-a",1) &&
+            UsbLighting.PortId("usb-device-a",0)!=UsbLighting.PortId("usb-device-b",0),
+            "preserve a channel across scans without confusing ports or devices");
         var reports=UsbLighting.Reports(1,51,200,40,254,50,true);
         Check(reports.Length==8 && reports.All(r=>r.Length==65 && r[0]==0),"fixed-length Corsair USB reports");
         Check(reports[0][1]==0x38 && reports[0][2]==1 && reports[0][3]==2 &&

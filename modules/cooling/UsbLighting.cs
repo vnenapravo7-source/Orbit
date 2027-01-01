@@ -6,11 +6,11 @@ using System.Linq;
 using System.Threading;
 using HidSharp;
 
-// Corsair Lighting Node direct reports carry one component at a time.
-// The software mode is volatile, and needs a periodic commit on Node Pro.
+// Corsair direct reports carry one component at a time.
+// The software mode is volatile, and needs a periodic commit on some models.
 sealed class UsbLighting : IDisposable
 {
-    const int Vendor=0x1b1c, Core=0x0c1a, Pro=0x0c0b, OutputSize=65, InputSize=17;
+    const int CorsairVendor=0x1b1c, OutputSize=65, InputSize=17;
     internal const int MaximumLeds=204;
     readonly object gate=new object();
     readonly Dictionary<string,Port> listed=new Dictionary<string,Port>(StringComparer.Ordinal);
@@ -30,6 +30,33 @@ sealed class UsbLighting : IDisposable
         public void Dispose() { Stream.Dispose(); }
     }
 
+    internal static bool SupportsReports(int output,int input)
+    {
+        return output==OutputSize && input==InputSize;
+    }
+
+    internal static string CorsairModel(int product,out int channels)
+    {
+        channels=0;
+        // The standalone controllers share the Lighting Node Direct reports.
+        // Commander Pro also controls fans and needs coordinated HID ownership.
+        switch(product)
+        {
+            case 0x0c1a:channels=1;return "Corsair Lighting Node Core";
+            case 0x0c0b:channels=2;return "Corsair Lighting Node Pro";
+            case 0x0c1e:channels=1;return "Corsair LS100";
+            case 0x0c23:channels=2;return "Corsair LT100";
+            case 0x1d00:channels=2;return "Corsair Obsidian 1000D";
+            case 0x1d04:channels=2;return "Corsair SPEC Omega RGB";
+            default:return null;
+        }
+    }
+
+    internal static string PortId(string path,byte channel)
+    {
+        return path+"|"+(char)('0'+channel);
+    }
+
     internal LightingBridge.Device[] List()
     {
         lock(gate)
@@ -38,17 +65,28 @@ sealed class UsbLighting : IDisposable
             listed.Clear();
             var results=new List<LightingBridge.Device>();
             int number=0;
-            foreach(var device in DeviceList.Local.GetHidDevices(Vendor).Where(d=>d.ProductID==Core || d.ProductID==Pro))
+            foreach(var device in DeviceList.Local.GetHidDevices(CorsairVendor)
+                .OrderBy(item=>item.DevicePath,StringComparer.Ordinal))
             {
-                if(device.GetMaxOutputReportLength()!=OutputSize || device.GetMaxInputReportLength()!=InputSize)continue;
-                int channels=device.ProductID==Pro?2:1;
-                string model=device.ProductID==Pro?"Corsair Lighting Node Pro":"Corsair Lighting Node Core";
+                int channels;
+                string model=CorsairModel(device.ProductID,out channels);
+                if(model==null)continue;
+                try
+                {
+                    if(!SupportsReports(device.GetMaxOutputReportLength(),device.GetMaxInputReportLength()))continue;
+                }
+                catch(IOException e)
+                {
+                    Trace.TraceWarning("Поиск подсветки USB: "+e.Message);
+                    continue;
+                }
                 number++;
                 for(byte channel=0;channel<channels;channel++)
                 {
-                    string id=Guid.NewGuid().ToString("N");
+                    string id=PortId(device.DevicePath,channel);
+                    if(listed.ContainsKey(id))continue;
                     listed.Add(id,new Port{Device=device,Channel=channel});
-                    results.Add(new LightingBridge.Device{id=id,name=model+" "+number+" · канал "+(channel+1)});
+                    results.Add(new LightingBridge.Device{id=id,name=model+" "+number+" · канал "+(channel+1),Usb=true});
                 }
             }
             return results.ToArray();

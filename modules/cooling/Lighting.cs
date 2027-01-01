@@ -23,6 +23,7 @@ sealed class LightingBridge : IDisposable
     {
         public string id { get; set; }
         public string name { get; set; }
+        internal bool Usb;
         public override string ToString(){return String.IsNullOrWhiteSpace(name)?"RGB-устройство":name;}
     }
 
@@ -104,7 +105,7 @@ sealed class LightingDialog : Orbit
     readonly string file;
     readonly JavaScriptSerializer format=new JavaScriptSerializer {MaxJsonLength=65536};
     readonly MediaChoice device=new MediaChoice("Устройство",190);
-    readonly MediaChoice source=new MediaChoice("Источник устройств",279,"Windows Dynamic Lighting","OpenRGB · локальный сервер","Corsair Lighting Node · USB");
+    readonly MediaChoice source=new MediaChoice("Источник устройств",279,"Windows и прямой USB","OpenRGB · локальный сервер");
     readonly MediaSlider leds=new MediaSlider("Светодиоды на канале",1,UsbLighting.MaximumLeds,16,278,"");
     readonly MediaChoice saved=new MediaChoice("Профиль",170);
     readonly MediaSlider brightness=new MediaSlider("Яркость",0,100,100,278,"%");
@@ -149,9 +150,15 @@ sealed class LightingDialog : Orbit
         leds.Visible=false;
         source.SelectedIndex=0;
         source.SelectedIndexChanged+=delegate{
-            leds.Visible=source.SelectedIndex==2;
             device.Set(new LightingBridge.Device[0],0);
             Scan();
+        };
+        device.SelectedIndexChanged+=delegate{
+            var selection=device.SelectedItem as LightingBridge.Device;
+            leds.Visible=selection!=null && selection.Usb;
+            if(selection!=null)MediaStyle.Status(state,selection.Usb?
+                "Укажите число светодиодов, подключённых к выбранному каналу.":
+                "Цвет и яркость применяются к выбранному устройству.");
         };
         saved.SelectedIndexChanged+=delegate{UsePreset();};
         try
@@ -229,25 +236,43 @@ sealed class LightingDialog : Orbit
         {
             var selection=device.SelectedItem as LightingBridge.Device;
             string previous=selection==null?null:selection.id;
-            LightingBridge.Device[] available;
-            if(provider==2)available=await Task.Run(()=>bridge.Usb.List());
-            else if(provider==1)available=await Task.Run(()=>openRgb.List());
-            else available=(await bridge.Ask(new {action="list"})).devices??new LightingBridge.Device[0];
+            var available=new List<LightingBridge.Device>();
+            string note;
+            if(provider==1)
+            {
+                available.AddRange(await Task.Run(()=>openRgb.List()));
+                note="В OpenRGB нет устройств с режимом Direct.";
+            }
+            else
+            {
+                var usb=Task.Run(()=>bridge.Usb.List());
+                string windowsError=null,usbError=null;
+                try
+                {
+                    var reply=await bridge.Ask(new {action="list"});
+                    if(reply.devices!=null)available.AddRange(reply.devices);
+                }
+                catch(Exception e)
+                {
+                    windowsError=e.GetBaseException().Message;
+                    if(windowsError.IndexOf("0x80040154",StringComparison.OrdinalIgnoreCase)>=0)
+                        windowsError="Служба динамического освещения Windows недоступна.";
+                }
+                try {available.AddRange(await usb);}
+                catch(Exception e){usbError=e.GetBaseException().Message;}
+                note=String.Join(" ",new[]{windowsError,usbError}.Where(error=>!String.IsNullOrEmpty(error)));
+                if(note.Length==0)note="Устройства Windows и поддерживаемые USB-контроллеры не найдены.";
+            }
             if(IsDisposed)return;
-            device.Set(available,Array.FindIndex(available,x=>x.id==previous));
-            MediaStyle.Status(state,available.Length==0
-                ? (provider==2?"Контроллеры Corsair Lighting Node Core и Pro не найдены.":
-                    provider==1?"В OpenRGB нет устройств с режимом Direct.":"Устройства Windows Dynamic Lighting не найдены.")
-                : provider==2?"Укажите число светодиодов, подключённых к выбранному каналу.":
-                    "Цвет и яркость применяются к выбранному устройству.");
+            device.Set(available,available.FindIndex(item=>item.id==previous));
+            if(available.Count==0)MediaStyle.Status(state,note);
         }
         catch(Exception e)
         {
             if(!IsDisposed)
             {
-                string message=e.GetBaseException().Message;
-                MediaStyle.Status(state,provider==0 && message.IndexOf("0x80040154",StringComparison.OrdinalIgnoreCase)>=0?
-                    "Служба динамического освещения Windows недоступна.":message);
+                device.Set(new LightingBridge.Device[0],0);
+                MediaStyle.Status(state,e.GetBaseException().Message);
             }
         }
         finally{busy=false;if(!IsDisposed){source.Enabled=refresh.Enabled=true;apply.Enabled=device.Count>0;}}
@@ -265,7 +290,7 @@ sealed class LightingDialog : Orbit
         busy=true;source.Enabled=refresh.Enabled=apply.Enabled=false;
         try
         {
-            if(provider==2)await Task.Run(()=>bridge.Usb.Apply(selected.id,count,picked.R,picked.G,picked.B,level,enabled));
+            if(selected.Usb)await Task.Run(()=>bridge.Usb.Apply(selected.id,count,picked.R,picked.G,picked.B,level,enabled));
             else if(provider==1)await Task.Run(()=>openRgb.Apply(selected.id,picked.R,picked.G,picked.B,level,enabled));
             else await bridge.Ask(new {action="set",id=selected.id,rgb=new[]{(int)picked.R,picked.G,picked.B},
                 brightness=level,enabled=enabled});
