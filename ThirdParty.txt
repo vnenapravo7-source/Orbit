@@ -1,4 +1,4 @@
-sTools 0.5.7 — Windows runtime dependencies. Slint is used under LicenseRef-Slint-Royalty-free-2.0.
+sTools 0.5.14 — Windows runtime dependencies. Slint is used under LicenseRef-Slint-Royalty-free-2.0.
 
 adler2 2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://crates.io/crates/adler2/2.0.1
 aead 0.5.2 — MIT OR Apache-2.0 — https://crates.io/crates/aead/0.5.2
@@ -11267,3 +11267,5 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+Manrope (weather display) — SIL Open Font License 1.1 — https://github.com/sharanda/manrope
