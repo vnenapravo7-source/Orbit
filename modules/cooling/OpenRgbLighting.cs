@@ -12,7 +12,7 @@ using System.Text;
 sealed class OpenRgbLighting
 {
     const int Count=0, Controller=1, Version=40, ClientName=50, TopologyChanged=100,
-        UpdateLeds=1050, DirectMode=1100, ProtocolVersion=2;
+        UpdateLeds=1050, DirectMode=1100, UpdateMode=1101, ProtocolVersion=2;
     const int MaxControllers=64, MaxPacket=1024*1024;
     readonly int port;
     readonly Dictionary<string,ControllerInfo> listed=new Dictionary<string,ControllerInfo>();
@@ -38,15 +38,16 @@ sealed class OpenRgbLighting
         {
             if(group.Count()!=1)continue;
             var info=group.Single();
-            if(!info.Direct || info.Leds==0)continue;
+            if(info.Effects.Count==0 && (!info.Direct || info.Leds==0))continue;
             string id=Guid.NewGuid().ToString("N");
             listed.Add(id,info);
-            result.Add(new LightingBridge.Device {id=id,name=info.Name});
+            result.Add(new LightingBridge.Device {id=id,name=info.Name,Direct=info.Direct && info.Leds>0,
+                Effects=info.Effects.ToArray()});
         }
         return result.ToArray();
     }
 
-    internal void Apply(string id,byte red,byte green,byte blue,int brightness,bool enabled)
+    internal void Apply(string id,byte red,byte green,byte blue,int brightness,bool enabled,Effect effect=null)
     {
         ControllerInfo old;
         if(!listed.TryGetValue(id,out old) || brightness<0 || brightness>100)
@@ -56,9 +57,27 @@ sealed class OpenRgbLighting
         using(var session=new Connection(port))
         {
             int count=session.Scalar(Count,new byte[0]);
-            if(count!=old.ControllerCount || old.Index>=count || !old.Same(session.GetController(old.Index)))
+            if(count!=old.ControllerCount || old.Index>=count)
                 throw new IOException("Список устройств OpenRGB изменился. Нажмите «Найти».");
+            var before=session.GetController(old.Index);
+            if(!old.Same(before))throw new IOException("Устройство OpenRGB изменилось. Нажмите «Обновить».");
             if(session.Pending)throw new IOException("Устройства OpenRGB изменились. Нажмите «Найти».");
+            if(brightness==0 && !before.Direct)
+            {
+                effect=before.Effects.FirstOrDefault(mode=>mode.Name.Equals("Off",StringComparison.OrdinalIgnoreCase));
+                if(effect==null)throw new IOException("Устройство не объявило режим выключения.");
+            }
+            if(effect!=null && (brightness>0 || !before.Direct))
+            {
+                var mode=before.Effects.FirstOrDefault(value=>value.Same(effect));
+                if(mode==null)throw new IOException("Режим OpenRGB изменился. Обновите устройства.");
+                session.Send(old.Index,UpdateMode,mode.Payload(color));
+                var after=session.GetController(old.Index);
+                if(!before.Same(after) || after.ActiveMode!=mode.Index || !after.Effects.Any(value=>value.Same(mode)))
+                    throw new IOException("OpenRGB не подтвердил режим.");
+                return;
+            }
+            if(!before.Direct || before.Leds==0)throw new IOException("Выберите поддерживаемый режим OpenRGB.");
             session.Send(old.Index,DirectMode,new byte[0]);
             var payload=new byte[6+4*old.Leds];
             Buffer.BlockCopy(BitConverter.GetBytes(payload.Length),0,payload,0,4);
@@ -73,12 +92,40 @@ sealed class OpenRgbLighting
 
     static byte Scale(byte value,int brightness) { return (byte)((value*brightness+50)/100); }
 
+    internal sealed class Effect
+    {
+        internal readonly string Name;
+        internal readonly int Index, Value, ColorMode;
+        readonly byte[] description;
+        readonly int colors;
+
+        internal Effect(string name,int index,int value,int colorMode,byte[] description,int colors)
+        {
+            Name=name;Index=index;Value=value;ColorMode=colorMode;this.description=description;this.colors=colors;
+        }
+        internal bool Same(Effect other) {return Index==other.Index && Name==other.Name && Value==other.Value;}
+        internal byte[] Payload(byte[] color)
+        {
+            var payload=new byte[8+description.Length];
+            Buffer.BlockCopy(BitConverter.GetBytes(payload.Length),0,payload,0,4);
+            Buffer.BlockCopy(BitConverter.GetBytes(Index),0,payload,4,4);
+            Buffer.BlockCopy(description,0,payload,8,description.Length);
+            if(ColorMode==2)
+                for(int offset=payload.Length-colors*4;offset<payload.Length;offset+=4)
+                    Buffer.BlockCopy(color,0,payload,offset,4);
+            return payload;
+        }
+        public override string ToString(){return Name;}
+    }
+
     sealed class ControllerInfo
     {
         internal readonly string Name;
         internal readonly string Identity;
         internal readonly int Index,Leds,ControllerCount;
         internal readonly bool Direct;
+        internal readonly int ActiveMode;
+        internal readonly List<Effect> Effects=new List<Effect>();
         readonly byte[] colors;
 
         internal ControllerInfo(int index,int total,byte[] packet,int version)
@@ -94,16 +141,25 @@ sealed class OpenRgbLighting
                 string serial=ReadString(reader), location=ReadString(reader);
                 Identity=String.Join("\0",new[]{type.ToString(),Name,vendor,description,firmware,serial,location});
                 int modes=reader.ReadUInt16();
-                reader.ReadInt32(); // Active mode.
+                ActiveMode=reader.ReadInt32();
                 for(int i=0;i<modes;i++)
                 {
+                    int start=(int)reader.BaseStream.Position;
                     string name=ReadString(reader);
-                    reader.ReadInt32();
+                    int value=reader.ReadInt32();
                     int flags=reader.ReadInt32();
                     ReadBytes(reader,24);
                     int colorMode=reader.ReadInt32();
-                    Direct|=name.Equals("Direct",StringComparison.OrdinalIgnoreCase) && (flags&32)!=0 && colorMode==1;
-                    ReadBytes(reader,4*reader.ReadUInt16());
+                    bool direct=name.Equals("Direct",StringComparison.OrdinalIgnoreCase) && (flags&32)!=0 && colorMode==1;
+                    Direct|=direct;
+                    int colors=reader.ReadUInt16();
+                    ReadBytes(reader,4*colors);
+                    if(!direct && !String.IsNullOrWhiteSpace(name) && colorMode>=0 && colorMode<=3)
+                    {
+                        var modeBytes=new byte[(int)reader.BaseStream.Position-start];
+                        Buffer.BlockCopy(packet,start,modeBytes,0,modeBytes.Length);
+                        Effects.Add(new Effect(name,i,value,colorMode,modeBytes,colors));
+                    }
                 }
                 int zones=reader.ReadUInt16();
                 for(int i=0;i<zones;i++)
@@ -127,7 +183,7 @@ sealed class OpenRgbLighting
 
         internal bool Same(ControllerInfo other)
         {
-            return other.Direct && Leds==other.Leds && Identity==other.Identity;
+            return Direct==other.Direct && Leds==other.Leds && Identity==other.Identity;
         }
         internal bool Matches(byte[] rgb)
         {

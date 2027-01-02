@@ -177,10 +177,12 @@ unsafe fn read_source(
         covered,
         end,
     } = context;
-    let writing = req.action == "set";
+    let contrast = matches!(req.action.as_str(), "contrast-read" | "contrast-set");
+    let writing = matches!(req.action.as_str(), "set" | "contrast-set");
+    let targeted = writing || contrast;
     let skip = |screen: &Screen| {
         covered.contains(&screen.key(all))
-            || (writing && screen.key(all) != req.key && !screen.id.is_empty())
+            || (targeted && screen.key(all) != req.key && !screen.id.is_empty())
     };
     let mut known = all
         .iter()
@@ -234,7 +236,7 @@ unsafe fn read_source(
         } else {
             screen.key(all)
         };
-        if skip(screen) || (writing && req.key != key) || !sent.insert(key.clone()) {
+        if skip(screen) || (targeted && req.key != key) || !sent.insert(key.clone()) {
             continue;
         }
         let mut label = screen.label(&description);
@@ -244,6 +246,7 @@ unsafe fn read_source(
         let is_current = || source_name(h).as_deref() == Some(source) && targets(source) == active;
         let value = ddc::level(
             physical.hPhysicalMonitor,
+            if contrast { ddc::Feature::Contrast } else { ddc::Feature::Brightness },
             writing.then_some(req.value),
             *end,
             is_current,
@@ -252,7 +255,7 @@ unsafe fn read_source(
             if !emit(Item(key, label, pct, false)) {
                 break;
             }
-        } else if !writing && !emit(Item(format!("shade:{source}|{key}"), label, -1, false)) {
+        } else if !targeted && !emit(Item(format!("shade:{source}|{key}"), label, -1, false)) {
             break;
         }
     }
@@ -358,9 +361,10 @@ fn fallback(rows: &mut Vec<Item>, all: &[Screen], covered: &HashSet<String>) {
 fn brightness(req: &Request) -> Output {
     let start = Instant::now();
     let direct = req.action == "direct";
-    let writing = req.action == "set";
-    let panel_write = writing && req.key.starts_with("panel:");
-    if writing && !panel_write && !req.key.starts_with("ddc:") {
+    let contrast = matches!(req.action.as_str(), "contrast-read" | "contrast-set");
+    let writing = matches!(req.action.as_str(), "set" | "contrast-set");
+    let panel_write = writing && !contrast && req.key.starts_with("panel:");
+    if (writing || contrast) && !panel_write && !req.key.starts_with("ddc:") {
         return Err("Не указан экран для аппаратной регулировки".into());
     }
     let deadline = start + Duration::from_millis(if direct { 1750 } else { 6000 });
@@ -375,7 +379,7 @@ fn brightness(req: &Request) -> Output {
         vec![]
     });
     let (sender, receiver) = mpsc::channel();
-    if !direct && (!writing || panel_write) {
+    if !contrast && !direct && (!writing || panel_write) {
         let request = req.clone();
         let reply = sender.clone();
         if let Err(e) = std::thread::Builder::new().spawn(move || {
@@ -413,7 +417,7 @@ fn brightness(req: &Request) -> Output {
             }
         }
     }
-    if !direct && !writing {
+    if !contrast && !direct && !writing {
         names::enrich(&mut all, panel_end)
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -446,8 +450,14 @@ fn brightness(req: &Request) -> Output {
     });
     match screens(desktop, Arc::clone(&context)) {
         Ok(data) => rows.extend(data),
-        Err(e) if writing => return Err(e),
+        Err(e) if writing || contrast => return Err(e),
         Err(e) => eprintln!("{e}"),
+    }
+    if contrast {
+        if writing && !rows.iter().any(|row| row.0 == req.key && row.2 >= 0) {
+            return Err("Монитор отключён или не поддерживает регулировку контрастности".into());
+        }
+        return Ok(rows);
     }
     if writing {
         if !rows.iter().any(|r| r.0 == req.key && r.2 >= 0) {
@@ -466,6 +476,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contrast_cannot_write_panel_brightness() {
+        let request = Request { action: "contrast-set".into(), key: "panel:internal".into(), value: 30 };
+        assert!(brightness(&request).is_err());
+    }
     fn screen(port: u8, serial: &str) -> Screen {
         Screen {
             source: format!(r"\\.\DISPLAY{port}"),

@@ -113,11 +113,12 @@ static class ProcessWorkspaceTests
 
     static void CheckThermalHistory()
     {
-        var readings=new[]{11d,22d,33d,1d,2d,48.5d};
+        var readings=new[]{11d,22d,33d,1d,2d,48.5d,59.1d,62.2d};
         var member=new ResourcePoint.Member{Id=12,Start=15,Name="sample",Cpu=3};
         DateTime now=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
         var point=ResourcePoint.Parse(ResourcePoint.Encode(now,readings,new[]{member}));
-        Check(point.Values[ResourcePoint.Temperature]==48.5 && point.Processes().Single().Id==12,
+        Check(point.Values[ResourcePoint.Temperature]==48.5 && point.Values[6]==59.1 &&
+            point.Values[7]==62.2 && point.Processes().Single().Id==12,
             "thermal metadata preserves the process inventory");
         var old=ResourcePoint.Parse(ResourcePoint.Encode(now,readings.Take(5).ToArray(),new[]{member}));
         Check(old.Values[ResourcePoint.Temperature]==-1 && old.Processes().Single().Id==12,"older frames retain an unknown temperature");

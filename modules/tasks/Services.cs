@@ -17,6 +17,12 @@ partial class Tool
     {
         using(var window=new ServicesWindow())window.ShowDialog(WorkspaceOwner);
     }
+#if HISTORY_COMBINED
+    internal static Control ServicesPage()
+    {
+        return new ServicesWindow(true);
+    }
+#endif
 
     sealed class ServiceRow
     {
@@ -118,7 +124,7 @@ partial class Tool
         ServiceRow[] rows=new ServiceRow[0];
         bool busy;
 
-        internal ServicesWindow()
+        internal ServicesWindow(bool embedded=false)
         {
             Text="sTools · Службы Windows";
             ClientSize=new Size(780,510);
@@ -134,7 +140,14 @@ partial class Tool
             table.Changed=UpdateActions;
             table.Tint=(row,column)=>column==2 && row.State==ServiceControllerStatus.Running?MediaStyle.Accent:Ink;
             UpdateActions();
-            Shown+=delegate{RefreshServices(null);};
+            if(embedded)
+            {
+                TopLevel=false;
+                FormBorderStyle=FormBorderStyle.None;
+                Dock=DockStyle.Fill;
+                VisibleChanged+=delegate{if(Visible)RefreshServices(null);};
+            }
+            else Shown+=delegate{RefreshServices(null);};
         }
 
         void ChangeSelected()

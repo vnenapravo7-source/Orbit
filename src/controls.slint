@@ -1,26 +1,36 @@
 export struct DisplayTile {key:string,source:string,number:int,left:int,top:int,width:int,height:int}
-export struct Shortcut {title:string,binding:string}
-export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool}
+export struct Shortcut {title:string,binding:string,index:int}
+export struct Card {id:string,title:string,size:string,info:string,active:bool,ready:bool,installed:bool,removable:bool,stopping:bool,installing:bool,error:string,running:bool}
 export struct RouteRow {key:string,title:string,online:bool,selected:bool,excluded:bool}
 export struct RouteColumn {primary:[RouteRow],excluded:[RouteRow]}
-export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,assigned:bool,primary:bool,level:int,muted:bool,session:bool,manual:bool,output:bool,preferred:bool,endpoint:string}
+export struct Device {key:string,symbol:int,included:bool,title:string,name:string,detail:string,channel:int,mapped:bool,assigned:bool,primary:bool,level:int,muted:bool,session:bool,virtual-endpoint:bool,manual:bool,output:bool,preferred:bool,endpoint:string,has-icon:bool,icon:image}
 export global Theme {
  in-out property<bool> dark;
  in-out property<bool> mint;
  in-out property<bool> matrix;
- out property<color> base:mint ? (dark ? #242031:#f9f8fc) : (dark ? #1b1d21:#e9e6e2);
- out property<color> high:mint ? (dark ? #2d283d:#ffffff) : (dark ? #292c31:#ffffff);
- out property<color> low:mint ? (dark ? #544965:#ccc6d9) : (dark ? #0f1013:#c7c2bd);
- out property<color> edge:mint ? (dark ? #453d59:#dedbe6) : (dark ? #393b42:#d1ccc8);
- out property<color> ink:mint ? (dark ? #f6efff:#252035) : (dark ? #f5f4f3:#262528);
- out property<color> sub:mint ? (dark ? #c0b5d2:#665f77) : (dark ? #bbbcc2:#625f60);
- out property<color> accent:mint ? (dark ? #d4bdff:#553d91) : (dark ? #ff794e:#bc3710);
- out property<color> primary:mint ? (dark ? #decaff:#4c3586) : (dark ? #ff794e:#ce4014);
- out property<color> on-primary:dark ? (mint ? #261a3d:#321308) : #ffffff;
- out property<color> tint:mint ? (dark ? #413357:#eee9fb) : (dark ? #382923:#f5ded3);
- out property<color> hover:mint ? (dark ? #393149:#f3effa) : (dark ? #32363d:#f6f3ef);
+ in-out property<bool> motion:true;
+ out property<color> base:mint ? (dark ? #222431:#f5f4fb) : (dark ? #1b1d21:#e9e6e2);
+ out property<color> high:mint ? (dark ? #2b2e3c:#ffffff) : (dark ? #292c31:#ffffff);
+ out property<color> low:mint ? (dark ? #484d68:#e5e3f2) : (dark ? #0f1013:#c7c2bd);
+ out property<color> edge:mint ? (dark ? #3b4056:#e3deef) : (dark ? #393b42:#d1ccc8);
+ out property<color> ink:mint ? (dark ? #f4f2fc:#252536) : (dark ? #f5f4f3:#262528);
+ out property<color> sub:mint ? (dark ? #b8bdd4:#656780) : (dark ? #bbbcc2:#625f60);
+ out property<color> accent:mint ? (dark ? #b9c3ff:#5148a8) : (dark ? #ff794e:#bc3710);
+ out property<color> primary:mint ? (dark ? #ccd2ff:#5146a7) : (dark ? #ff794e:#ce4014);
+ out property<color> on-primary:dark ? (mint ? #20284b:#321308) : #ffffff;
+ out property<color> tint:mint ? (dark ? #3a4163:#eae7f8) : (dark ? #382923:#f5ded3);
+ out property<color> hover:mint ? (dark ? #34394e:#f0edf8) : (dark ? #32363d:#f6f3ef);
  out property<color> card:mint ? high : base;
  out property<color> danger: dark ? #ff9a87 : #b52e25;
+}
+export global SoundTone {
+ out property<color> panel:Theme.dark ? #262731 : Theme.high.with-alpha(0.7);
+ out property<color> selection:Theme.dark ? #343445 : Theme.tint;
+ out property<color> output:Theme.dark ? #a19abc : Theme.accent;
+ out property<color> input:Theme.dark ? #75a398 : #217761;
+ out property<color> input-chip:Theme.dark ? #2b3938 : #e2f3ed;
+ out property<color> button:Theme.dark ? #484358 : Theme.primary;
+ out property<color> button-text:Theme.dark ? #ebe6f4 : Theme.on-primary;
 }
 export component Txt inherits Text {
  color:Theme.ink;font-size:15px;vertical-alignment:center;overflow:elide;
@@ -41,15 +51,17 @@ export component Btn inherits Soft {
  in property<bool> icon-only;
  in property<bool> selected;
  in property<bool> primary;
+ in property<color> primary-fill:Theme.primary;
+ in property<color> primary-ink:Theme.on-primary;
  callback hit;
  min-width:36px;height:38px;border-radius:Theme.mint ? 12px:19px;
  inset:tap.pressed || selected;
  accessible-role:button;accessible-label:label;accessible-action-default=>{hit();}
- Rectangle{border-radius:root.border-radius;background:root.primary ? (tap.has-hover ? Theme.primary.darker(0.08):Theme.primary) : Theme.mint && tap.has-hover ? Theme.hover : transparent;
+ Rectangle{border-radius:root.border-radius;background:root.primary ? (tap.has-hover ? root.primary-fill.darker(0.08):root.primary-fill) : Theme.mint && tap.has-hover ? Theme.hover : transparent;
  border-color:focus.has-focus ? Theme.accent : transparent;border-width:1px;
  if root.icon-only:Image{source:root.glyph;width:20px;height:20px;colorize:root.selected ? Theme.accent : Theme.ink;}
  if !root.icon-only:Txt{text:root.label;horizontal-alignment:center;font-size:14px;font-weight:600;
- color:root.primary ? Theme.on-primary : root.selected || tap.has-hover ? Theme.accent : Theme.ink;}}
+ color:root.primary ? root.primary-ink : root.selected || tap.has-hover ? Theme.accent : Theme.ink;}}
  focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
  tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
 }
@@ -72,6 +84,7 @@ export component Switch inherits Rectangle {
  in property<bool> on;
  in property<string> label;
  in property<bool> theme;
+ in property<bool> checkmark;
  callback hit();
  width:Theme.mint && !theme ? 40px:50px;height:Theme.mint && !theme ? 22px:26px;border-radius:self.height/2;
  background:!root.theme && root.on ? Theme.accent : Theme.low;
@@ -79,6 +92,12 @@ export component Switch inherits Rectangle {
  accessible-role:checkbox;accessible-label:label;accessible-checked:on;accessible-action-default=>{hit();}
  Rectangle{x:root.on ? root.width - self.width - 3px : 3px;y:3px;width:root.height - 6px;height:self.width;border-radius:self.height/2;
   background:root.theme ? Theme.base : (root.on ? Theme.on-primary : Theme.dark ? Theme.sub : #ffffff);
+  if root.checkmark && root.on:Rectangle{width:9px;height:7px;
+   for dot in [{x:0,y:2},{x:2,y:4},{x:4,y:2},{x:6,y:0}]:Rectangle{
+    x:dot.x * 1px;y:dot.y * 1px;width:2px;height:2px;background:Theme.accent;
+   }
+  }
+  animate x {duration:105ms;}
   if root.theme:Image{width:15px;height:15px;colorize:Theme.accent;source:root.on ? @image-url("../assets/moon.svg") : @image-url("../assets/brightness.svg");}
  }
  focus:=FocusScope{key-pressed(e)=>{if(e.text==Key.Return||e.text==" "){root.hit();return accept;}return reject;}}
@@ -161,6 +180,7 @@ export component Drop inherits Rectangle {
  in property<[string]> options;
  in property<int> current;
  in property<bool> icon-only;
+ in property<bool> quiet;
  in property<image> glyph;
  in property<string> label;
  in property<bool> up;
@@ -168,15 +188,15 @@ export component Drop inherits Rectangle {
  in property<bool> align-right;
  in property<bool> enabled:true;
  callback pick(int);
- height:34px;min-width:root.icon-only ? 46px:80px;
- background:Theme.high.with-alpha(0.82);border-radius:12px;
- border-width:1px;border-color:area.has-hover || focus.has-focus ? Theme.accent : Theme.sub.with-alpha(0.32);
+ height:34px;min-width:root.icon-only ? (root.quiet ? 24px:26px):80px;
+ background:root.quiet && !area.has-hover && !focus.has-focus ? transparent : Theme.high.with-alpha(0.82);border-radius:root.quiet ? 6px:12px;
+ border-width:1px;border-color:area.has-hover || focus.has-focus ? Theme.accent : root.quiet ? transparent:Theme.sub.with-alpha(0.32);
  accessible-role:button;accessible-label:root.label+" · "+display.text;
  accessible-action-default=>{if root.enabled {choices.show();}}
  opacity:root.enabled ? 1:0.6;
  Image{visible:root.icon-only;x:7px;width:18px;height:18px;source:root.glyph;colorize:Theme.ink;}
  display:=Txt{visible:!root.icon-only;x:11px;width:root.width - 39px;text:root.current>=0 && root.current<root.options.length ? root.options[root.current] : root.label;font-size:13px;font-weight:600;}
- Image{x:root.width - 23px;y:13px;width:12px;height:8px;source:@image-url("../assets/drop.svg");colorize:Theme.sub;}
+ Image{x:root.icon-only ? (root.width - self.width)/2 : root.width - 23px;y:(root.height - self.height)/2;width:12px;height:8px;source:@image-url("../assets/drop.svg");colorize:Theme.sub;}
  focus:=FocusScope{key-pressed(e)=>{
     if root.enabled && (e.text==Key.Return||e.text==" "){choices.show();return accept;}
     if root.enabled && e.text==Key.UpArrow {root.pick(max(0,root.current - 1));return accept;}
@@ -234,6 +254,9 @@ export component Glyph inherits Image {
   root.code=="download" ? @image-url("../assets/download.svg") :
   root.code=="done" ? @image-url("../assets/done.svg") :
   root.code=="audio" ? @image-url("../assets/audio.svg") : root.code=="battery" ? @image-url("../assets/battery.svg") : root.code=="brightness" ? @image-url("../assets/monitor.svg") : root.code=="preview" ? @image-url("../assets/preview.svg") : root.code=="layout" ? @image-url("../assets/layout.svg") : root.code=="capture" ? @image-url("../assets/capture.svg") : root.code=="convert" ? @image-url("../assets/convert.svg") :   root.code=="camera" ? @image-url("../assets/camera.svg") :
+  root.code=="keyboard" ? @image-url("../assets/keyboard.svg") :
+  root.code=="radial" ? @image-url("../assets/radial.svg") :
+  root.code=="weather" ? @image-url("../assets/weather.svg") :
   root.code=="studio" ? @image-url("../assets/studio.svg") :
   root.code=="clicker" ? @image-url("../assets/clicker.svg") :
   root.code=="desktop" ? @image-url("../assets/desktop.svg") :

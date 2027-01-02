@@ -151,9 +151,10 @@ export component MonitorMap inherits VerticalLayout {
 
 export component WorkspaceBar inherits Rectangle {
     in property<string> heading;
-    height:58px;
+    in property<bool> compact;
+    height:root.compact ? 48px:58px;
     HorizontalLayout{padding-left:3px;padding-right:2px;spacing:12px;
-        Txt{text:root.heading;font-size:36px;font-weight:700;horizontal-stretch:1;}
+        Txt{text:root.heading;font-size:root.compact ? 32px:36px;font-weight:700;horizontal-stretch:1;}
     }
 }
 
@@ -168,16 +169,16 @@ export component BatteryWorkspace inherits ScrollPane {
     callback action(string,string,int);
     in property<bool> compact;
     private property<int> columns:root.compact ? 1 : self.width>=957px ? 3 : 2;
-    private property<length> tile-height:166px;
+    private property<length> tile-height:root.compact ? 153px : 166px;
     viewport-height:ceil((root.devices.length + 1) / root.columns)*root.tile-height;
     Rectangle{
         x:2px;y:1px;width:root.visible-width/root.columns - 14px;height:root.tile-height - 13px;
-        border-radius:17px;background:Theme.high;border-width:2px;border-color:Theme.accent;
+        border-radius:17px;background:Theme.high;border-width:1px;border-color:Theme.edge;
         VerticalLayout{padding:10px;spacing:4px;
-            Txt{text:"Виджет заряда";height:24px;font-size:17px;font-weight:600;}
-            HorizontalLayout{height:25px;Txt{text:"Показывать";horizontal-stretch:1;}
+            Txt{text:"Виджет заряда";height:24px;font-size:15px;font-weight:600;}
+            HorizontalLayout{height:25px;Txt{text:"Показывать";horizontal-stretch:1;font-size:13px;}
                 Switch{on:root.widget-on;label:"Показывать виджет";hit=>{root.action("widget","",0);}}}
-            HorizontalLayout{height:25px;Txt{text:"Поверх окон";horizontal-stretch:1;}
+            HorizontalLayout{height:25px;Txt{text:"Поверх окон";horizontal-stretch:1;font-size:13px;}
                 Switch{on:root.widget-top;label:"Виджет поверх окон";hit=>{root.action("widget-pinned","",0);}}}
             HorizontalLayout{height:30px;spacing:8px;
                 Txt{width:53px;text:"Размер";font-size:13px;}
@@ -198,7 +199,7 @@ export component BatteryWorkspace inherits ScrollPane {
                     Image{width:20px;height:20px;colorize:Theme.accent;
                         source:[@image-url("../assets/battery.svg"),@image-url("../assets/mouse.svg"),@image-url("../assets/keyboard.svg"),@image-url("../assets/phones.svg"),@image-url("../assets/pad.svg")][device.symbol];}}
                 Rectangle{horizontal-stretch:1;min-width:0px;
-                    Txt{visible:root.edit-key!=device.key;text:device.title;font-size:15px;font-weight:600;}
+                    Txt{visible:root.edit-key!=device.key;text:device.title;font-size:14px;font-weight:600;}
                     if root.edit-key==device.key:Rectangle{background:Theme.base;border-radius:8px;border-color:Theme.accent;border-width:1px;}
                     edit:=TextInput{visible:root.edit-key==device.key;x:7px;width:parent.width - 14px;single-line:true;color:Theme.ink;
                         text<=>root.draft;vertical-alignment:center;accessible-label:"Название устройства";
@@ -206,7 +207,7 @@ export component BatteryWorkspace inherits ScrollPane {
                 }
             }
             Txt{text:device.level==-2 ? "Заряжается":device.level<0 ? "Нет данных":device.level+" %";
-                height:32px;font-size:device.level<0 ? 16px:26px;font-weight:700;}
+                height:32px;font-size:device.level<0 ? 14px:23px;font-weight:600;}
             Rectangle{height:4px;border-radius:3px;background:Theme.low;
                 if device.level>=0:Rectangle{x:0px;width:parent.width*device.level/100;background:Theme.accent;border-radius:3px;}}
             HorizontalLayout{height:35px;spacing:7px;

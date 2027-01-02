@@ -30,14 +30,14 @@ partial class Tool : MonitorWorkspace
     bool ascending;
     bool navigating;
     readonly Label summary = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
-    readonly Label metrics = new Label { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true };
-    readonly Chart graph = new Chart { Dock=DockStyle.Top,Height=88 };
+    ResourcePane resources;
+    DateTime nextResourceScan;
+    int resourcePeriod=-1;
     readonly MediaChoice period=new MediaChoice("Интервал",134,"15 минут","1 час","24 часа","7 дней");
     readonly string folder = Path.Combine(Root, "history");
     readonly string disabled = Path.Combine(Root, "history.off");
     readonly int[] minutes = { 15, 60, 1440, 10080 };
-    readonly Queue<PointF> chart = new Queue<PointF>();
-    readonly Dictionary<string, long> bytes = new Dictionary<string, long>();
+    Dictionary<string, long[]> bytes = new Dictionary<string, long[]>();
     static readonly CultureInfo inv = CultureInfo.InvariantCulture;
     Dictionary<int, Entry> previous = new Dictionary<int, Entry>();
     Button toggle;
@@ -50,8 +50,8 @@ partial class Tool : MonitorWorkspace
     double peak;
     Task<Dictionary<int,double>> gpuTask;
     DateTime gpuStarted, gpuRetry, earliestGpu;
-    string gpuText = "—";
-    IntPtr query, disk;
+    IntPtr query, disk, diskRead, diskWrite, cpuClock;
+    double[] overlayDetails=new double[7];
     class Entry
     {
         public string name;
@@ -257,7 +257,8 @@ partial class Tool : MonitorWorkspace
                 current[id]=next;
                 changed(id,next,true);
             }
-            if(messages.Count>0)activity.Offer(messages);
+            if(messages.Count>0 && launchAlerts && (video?noticeRules.Camera:noticeRules.Microphone))
+                activity.Offer(messages);
             state=users.Count==0?"нет активных потоков":String.Join(", ",current.Select(p=>p.Value.name+
                 (p.Key>0?" ("+p.Key+")":"")));
         }
@@ -339,7 +340,7 @@ partial class Tool : MonitorWorkspace
         }
         else if(i<0 || rangeEnd<=rangeStart)
             caption.Text=runs.Peak>0?runs.Summary(0,Buckets-1)+"     ·     Alt + ← / → к событиям     ·     ПКМ сбрасывает выбор":
-                "История   ·   выделите интервал на графике   ·   правый клик сбрасывает выбор";
+                "";
         else
         {
             DateTime point = rangeStart.AddTicks((rangeEnd-rangeStart).Ticks*i/Buckets);
@@ -494,6 +495,8 @@ partial class Tool : MonitorWorkspace
     readonly Panel historyPage=new Panel { Dock=DockStyle.Fill };
     TasksWorkspace tasksPage;
     MediaButton historyTab,tasksTab;
+    MediaButton servicesTab,startupTab,framesTab;
+    Control servicesPage,startupPage,framesPage;
     bool processesSelected;
 
     internal bool ProcessesSelected { get { return processesSelected; } }
@@ -503,6 +506,12 @@ partial class Tool : MonitorWorkspace
         processesSelected=processes;
         historyTab.Highlighted=!processes;
         tasksTab.Highlighted=processes;
+        if(overlayTab!=null)overlayTab.Highlighted=false;
+        if(overlayPage!=null)overlayPage.Visible=false;
+        if(servicesPage!=null)servicesPage.Hide();
+        if(startupPage!=null)startupPage.Hide();
+        if(framesPage!=null)framesPage.Hide();
+        servicesTab.Highlighted=startupTab.Highlighted=framesTab.Highlighted=false;
         historyPage.Visible=!processes;
         tasksPage.Visible=processes;
         Open();
@@ -510,12 +519,60 @@ partial class Tool : MonitorWorkspace
 
     void OpenHistoryTab() { SelectWorkspace(false); }
     void OpenTasksTab() { SelectWorkspace(true); }
+    void OpenSystemPage(bool startup)
+    {
+        processesSelected=false;
+        historyPage.Hide();
+        tasksPage.Hide();
+        overlayPage.Hide();
+        historyTab.Highlighted=tasksTab.Highlighted=overlayTab.Highlighted=framesTab.Highlighted=false;
+        if(framesPage!=null)framesPage.Hide();
+        startupTab.Highlighted=startup;
+        servicesTab.Highlighted=!startup;
+        if(startup)
+        {
+            if(servicesPage!=null)servicesPage.Hide();
+            if(startupPage==null)
+            {
+                startupPage=TasksWorkspace.StartupPage();
+                Controls.Add(startupPage);Controls.SetChildIndex(startupPage,0);
+            }
+            startupPage.Show();
+        }
+        else
+        {
+            if(startupPage!=null)startupPage.Hide();
+            if(servicesPage==null)
+            {
+                servicesPage=TasksWorkspace.ServicesPage();
+                Controls.Add(servicesPage);Controls.SetChildIndex(servicesPage,0);
+            }
+            servicesPage.Show();
+        }
+    }
+    void OpenFramePage()
+    {
+        processesSelected=false;
+        historyPage.Hide();
+        tasksPage.Hide();
+        overlayPage.Hide();
+        if(startupPage!=null)startupPage.Hide();
+        if(servicesPage!=null)servicesPage.Hide();
+        historyTab.Highlighted=tasksTab.Highlighted=overlayTab.Highlighted=startupTab.Highlighted=servicesTab.Highlighted=false;
+        framesTab.Highlighted=true;
+        if(framesPage==null)
+        {
+            framesPage=new FrameAnalysis();
+            Controls.Add(framesPage);Controls.SetChildIndex(framesPage,0);
+        }
+        framesPage.Show();
+    }
 #endif
     bool HistoryVisible
     {
         get {
 #if HISTORY_COMBINED
-            return Visible && !processesSelected;
+            return Visible && historyPage.Visible;
 #else
             return Visible;
 #endif
@@ -528,7 +585,8 @@ partial class Tool : MonitorWorkspace
 #if HISTORY_COMBINED
         Hotkey(Keys.I,OpenHistoryTab);
         Hotkey(Keys.T,OpenTasksTab);
-        Text="sTools · Процессы и история";
+        Hotkey(Keys.O,OpenOverlayTab);
+        Text="sTools · Диспетчер задач";
 #else
         Hotkey(Keys.I,Open);
         Text="sTools · История приложений    ·    "+HotkeyLabel(Keys.I);
@@ -543,10 +601,11 @@ partial class Tool : MonitorWorkspace
                 (preferences[1]=='1' || preferences[1]=='0') && preferences[2]>='0' && preferences[2]<='3')
             {
                 period.SelectedIndex=preferences[2]-'0';
-                alerts.Checked=preferences[0]=='1';
+                alerts.Checked=true;
                 launchAlerts=preferences[1]=='1';
             }
         }
+        alerts.Checked=true;
         try { noticeRules=LaunchFilter.Read(filterFile); activity.DisplayName=noticeRules.Monitor; }
         catch(Exception e)
         {
@@ -556,54 +615,43 @@ partial class Tool : MonitorWorkspace
         var buttons=MediaStyle.Row();
         period.SelectedIndexChanged+=delegate { SaveOptions(); Unselect(); LoadHistory(); };
         kind.SelectedIndexChanged+=delegate { if(navigating)return; log.ToStart(); Unselect(); LoadHistory(); };
-        search.Edit.TextChanged+=delegate { debounce.Stop(); debounce.Start(); };
+        search.Edit.TextChanged+=delegate {
+            if(navigating)return;
+            filter=0;filterStart=0;
+            debounce.Stop();debounce.Start();
+        };
         debounce.Tick+=delegate { debounce.Stop(); log.ToStart(); Unselect(); LoadHistory(); };
         var reset=Command("Сброс",91,delegate {
             Unselect(); filter=0; filterStart=0; search.Edit.Clear(); debounce.Stop(); log.ToStart(); order=0; ascending=false;
             if(kind.SelectedIndex==0)LoadHistory(); else kind.SelectedIndex=0;
         });
-        var only=Command("Этот PID",105,delegate {
-            var item=log.SelectedItem;
-            if(item==null)return;
-            FocusRun(item);
-        });
-        var jump=Command("К процессу",118,GoToProcess);
-        var info=Command("Сведения",110,Details);
-        jump.Enabled=only.Enabled=info.Enabled=false;
-        log.Changed=delegate {
-            info.Enabled=log.SelectedItem!=null;
-            only.Enabled=info.Enabled && log.SelectedItem.start>0;
-            jump.Enabled=info.Enabled && log.SelectedItem.CanOpen;
+        var context=new ContextMenuStrip();
+        var details=context.Items.Add("Сведения",null,(s,e)=>Details());
+        var only=context.Items.Add("Только этот PID",null,(s,e)=>FocusRun(log.SelectedItem));
+        var jump=context.Items.Add("К запущенному процессу",null,(s,e)=>GoToProcess());
+        log.Disposed+=delegate {context.Dispose();};
+        log.RowMenu=(item,location)=>{
+            details.Enabled=true;only.Enabled=item.start>0;jump.Enabled=item.CanOpen;
+            context.Show(log,location);
         };
         log.Sort=col=>{ ascending=order==col?!ascending:col==1 || col==2; order=col; Render(log.Snapshot()); };
         log.Tint=(item,col)=>col!=1 ? Ink : item.kind=="Пик"?MediaStyle.Accent:
             item.kind=="GPU"?Color.SteelBlue:item.kind=="Запуск" || item.kind.EndsWith("+")?
                 (MediaStyle.Dark?Color.Turquoise:Color.Teal):MediaStyle.Sub;
-        log.DoubleClick+=delegate { if(info.Enabled)info.PerformClick(); };
+        log.DoubleClick+=delegate { if(log.SelectedItem!=null)Details(); };
         toggle=Command("Запись",176,Toggle);
-        var resources=Command("Нагрузка",102,Resources);
         notices=Command("Оповещения",135,ConfigureLaunches);
         Connect("history");
         buttons.Controls.AddRange(new Control[]{search,kind,period,reset});
         var journal=MediaStyle.Row();
-        var more=new MediaChoice("Действия журнала",155,
-            "Действия журнала","Экспорт CSV","Очистить историю");
-        more.SelectedIndexChanged+=delegate {
-            int choice=more.SelectedIndex;
-            if(choice<=0)return;
-            more.SelectedIndex=0;
-            if(choice==1)log.Export(this,"history");
-            else ClearHistory();
-        };
-        journal.Controls.AddRange(new Control[]{toggle,notices,alerts,resources,more});
-        var selectedActions=MediaStyle.Row();
-        selectedActions.Controls.AddRange(new Control[]{info,only,jump});
+        var saveCsv=Command("↓",36,()=>log.Export(this,"history"));
+        saveCsv.AccessibleName="Скачать CSV";
+        var clear=Command("×",36,ClearHistory);
+        clear.AccessibleName="Очистить историю";
+        explanations.SetToolTip(saveCsv,"Скачать CSV");
+        explanations.SetToolTip(clear,"Очистить историю");
+        journal.Controls.AddRange(new Control[]{toggle,notices,saveCsv,clear});
         explanations.SetToolTip(notices,"Выбрать события для уведомлений и исключить отдельные приложения.");
-        explanations.SetToolTip(alerts,"Показывать доступ к устройствам. При включённой записи события сохраняются в журнале. Видео и звук не считываются.");
-        explanations.SetToolTip(only,"Показать этот запуск. Если программа работает, в журнал добавляются замеры ЦП и памяти, пока открыто окно.");
-        explanations.SetToolTip(resources,"Показатели и самые активные программы в любой сохранённый момент.");
-        graph.Cursor=Cursors.Hand;
-        graph.Click+=delegate { resources.PerformClick(); };
         alerts.CheckedChanged+=delegate { SaveOptions(); ChangeAlerts(); };
 
         timeline.Paint+=PaintTimeline;
@@ -634,34 +682,40 @@ partial class Tool : MonitorWorkspace
             lastBin=Math.Max(anchorBin,BinAt(e.X));
             anchorBin=-1;
             log.ToStart();
+            resources.Reset();
             LoadHistory();
         };
         TimelineCaption(-1);
-        foreach(var label in new[]{summary,metrics,caption,devices})
+        foreach(var label in new[]{summary,caption,devices})
         {
             label.TextAlign=ContentAlignment.MiddleLeft;
             label.Padding=new Padding(4,0,4,0);
-            label.ForeColor=label==metrics ? Ink : MediaStyle.Sub;
+            label.ForeColor=MediaStyle.Sub;
             label.UseMnemonic=false;
         }
         var body=new Panel { Dock=DockStyle.Fill };
         summary.Dock=DockStyle.Bottom;
         timeline.Dock=DockStyle.Bottom;
         caption.Dock=DockStyle.Bottom;
-        graph.Dock=DockStyle.Bottom;
-        body.Controls.AddRange(new Control[]{log,selectedActions,summary,caption,timeline,graph});
-        // The toolbar can wrap to three lines on a small monitor. Leave room
-        // for the column header and five events before growing both charts.
+        resources=new ResourcePane(
+            member=>{resources.Reset();ReceiveProcess(member.Id,member.Start);},
+            member=>Jump(new Item { pid=member.Id,start=member.Start,name=member.Name }));
+        resources.SnapshotChanged+=snapshot=>{
+            log.Visible=!snapshot;
+            summary.Visible=!snapshot;
+            resources.TableView.Visible=snapshot;
+        };
+        resources.TableView.Visible=false;
+        body.Controls.AddRange(new Control[]{resources.TableView,log,summary,caption,timeline,resources});
         EventHandler resize=delegate {
             int em=body.Font.Height;
-            int space=body.ClientSize.Height-summary.Height-caption.Height-11*em;
-            timeline.Height=Math.Max(2*em,Math.Min(9*em/2,space/2));
-            graph.Height=Math.Max(2*em,Math.Min(11*em/2,space-timeline.Height));
+            timeline.Height=Math.Max(2*em,Math.Min(5*em,body.Height/9));
+            resources.Height=Math.Max(6*em,Math.Min(13*em,body.Height/3));
         };
         body.SizeChanged+=resize;
         body.FontChanged+=resize;
 #if HISTORY_COMBINED
-        historyPage.Controls.AddRange(new Control[]{body,metrics,devices,buttons,journal});
+        historyPage.Controls.AddRange(new Control[]{body,devices,buttons,journal});
         tasksPage=new TasksWorkspace(ReceiveProcess) { Visible=false };
         var tabs=MediaStyle.Row();
         historyTab=Command("История",148,OpenHistoryTab);
@@ -669,10 +723,15 @@ partial class Tool : MonitorWorkspace
         historyTab.Highlighted=true;
         explanations.SetToolTip(historyTab,HotkeyLabel(Keys.I));
         explanations.SetToolTip(tasksTab,HotkeyLabel(Keys.T));
-        tabs.Controls.AddRange(new Control[]{historyTab,tasksTab});
-        Controls.AddRange(new Control[]{historyPage,tasksPage,tabs});
+        overlayTab=Command("Оверлей",148,OpenOverlayTab);
+        startupTab=Command("Автозагрузка",145,()=>OpenSystemPage(true));
+        servicesTab=Command("Службы",105,()=>OpenSystemPage(false));
+        framesTab=Command("FPS",79,OpenFramePage);
+        overlayPage=OverlaySettings();
+        tabs.Controls.AddRange(new Control[]{historyTab,tasksTab,servicesTab,startupTab,framesTab,overlayTab});
+        Controls.AddRange(new Control[]{historyPage,tasksPage,overlayPage,tabs});
 #else
-        Controls.AddRange(new Control[]{body,metrics,devices,buttons,journal});
+        Controls.AddRange(new Control[]{body,devices,buttons,journal});
 #endif
         KeyPreview=true;
         KeyDown+=(s,e)=> {
@@ -687,34 +746,20 @@ partial class Tool : MonitorWorkspace
             }
             if(e.KeyCode==Keys.Escape && selectedBin>=0) { Unselect(); LoadHistory(); e.SuppressKeyPress=true; }
         };
-        graph.Paint+=(s,e)=>{
-            var points=chart.ToArray();
-            int h=graph.Height-3;
-            e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using(var axis=new Pen(Color.FromArgb(48,Ink)))
-                for(int i=1;i<=4;i++)e.Graphics.DrawLine(axis,0,h*i/4,graph.Width,h*i/4);
-            if(points.Length<2)return;
-            using(var cpu=new Pen(Accent,2))
-            using(var memory=new Pen(Color.SteelBlue,2))
-            {
-                e.Graphics.DrawLines(cpu,points.Select((p,i)=>new PointF(graph.Width*i/119f,1+h*(1-p.X/100))).ToArray());
-                e.Graphics.DrawLines(memory,points.Select((p,i)=>new PointF(graph.Width*i/119f,1+h*(1-p.Y/100))).ToArray());
-            }
-        };
         Directory.CreateDirectory(folder);
-        recording=!File.Exists(disabled);
+        recording=true;
         ChangeAlerts();
         UpdateMode();
         Sample();
         Every(3000,Sample);
         Every(3000,PollAudio);
-        Open();
     }
     protected override void ReceiveProcess(int pid,long started)
     {
+        navigating=true;
+        try { search.Edit.Clear(); } finally { navigating=false; }
         filter=pid;
         filterStart=started;
-        search.Edit.Clear();
         debounce.Stop();
         Unselect();
         log.ToStart();
@@ -731,6 +776,8 @@ partial class Tool : MonitorWorkspace
         Reveal();
 #if HISTORY_COMBINED
         if(processesSelected) { tasksPage.ActivateView(); return; }
+        if((overlayPage!=null && overlayPage.Visible) || (servicesPage!=null && servicesPage.Visible) ||
+            (startupPage!=null && startupPage.Visible) || (framesPage!=null && framesPage.Visible))return;
 #endif
         LoadHistory();
     }
@@ -738,6 +785,8 @@ partial class Tool : MonitorWorkspace
     {
 #if HISTORY_COMBINED
         if(tasksPage!=null)tasksPage.StopEmbedded();
+        if(framesPage!=null)framesPage.Dispose();
+        if(overlay!=null){overlay.Dispose();overlay=null;}
 #endif
         base.StopModule();
         version++; sampleVersion++;
@@ -753,6 +802,7 @@ partial class Tool : MonitorWorkspace
         if (recording) File.WriteAllText(disabled, "off");
         else File.Delete(disabled);
         recording = !recording;
+        if(!recording)ReportCardReading(-1);
         UpdateMode();
         Sample();
         LoadHistory();
@@ -761,27 +811,28 @@ partial class Tool : MonitorWorkspace
     {
         gpuTask = null;
         gpuRetry = DateTime.MinValue;
-        gpuText = "—";
         previous.Clear();
         nextFrame=DateTime.MinValue;
         deviceEvents.Clear();
-        chart.Clear();
         bytes.Clear();
         initialized = false;
-        graph.Invalidate();
         NoticeCaption();
         sampleVersion++;
         WatchProcesses();
         toggle.Text = recording ? "Отключить запись" : "Включить запись";
-        metrics.Text = recording ? "Сбор показаний…" : "Запись выключена";
+        if(!recording)resources.Live(null);
         if (!recording && query != IntPtr.Zero)
         {
             PdhCloseQuery(query);
-            disk = query = IntPtr.Zero;
+            disk = diskRead = diskWrite = cpuClock = query = IntPtr.Zero;
         }
-        if (recording && PdhOpenQueryW(null, IntPtr.Zero, out query) == 0 &&
-            PdhAddEnglishCounterW(query, @"\PhysicalDisk(_Total)\Disk Bytes/sec", IntPtr.Zero, out disk) != 0)
-            disk = IntPtr.Zero;
+        if (recording && query==IntPtr.Zero && PdhOpenQueryW(null, IntPtr.Zero, out query)==0)
+        {
+            PdhAddEnglishCounterW(query, @"\PhysicalDisk(_Total)\Disk Bytes/sec",IntPtr.Zero,out disk);
+            PdhAddEnglishCounterW(query, @"\PhysicalDisk(_Total)\Disk Read Bytes/sec",IntPtr.Zero,out diskRead);
+            PdhAddEnglishCounterW(query, @"\PhysicalDisk(_Total)\Disk Write Bytes/sec",IntPtr.Zero,out diskWrite);
+            PdhAddEnglishCounterW(query, @"\Processor Information(_Total)\Processor Frequency",IntPtr.Zero,out cpuClock);
+        }
     }
     void ClearHistory()
     {
@@ -790,7 +841,6 @@ partial class Tool : MonitorWorkspace
         version++;
         loading = false;
         earliestGpu=DateTime.UtcNow;
-        gpuText="—";
         previous.Clear();
         initialized=false;
         bytes.Clear();
@@ -801,8 +851,8 @@ partial class Tool : MonitorWorkspace
         nextFrame=DateTime.MinValue;
         File.Delete(Path.Combine(Root, "activity.log"));
         log.Replace(new Item[0],"История очищена");
-        chart.Clear();
-        graph.Invalidate();
+        resources.SetSeries(null);
+        nextResourceScan=DateTime.MinValue;
         peak = 0;
         Unselect();
         Array.Clear(peaks,0,peaks.Length);
@@ -1052,6 +1102,9 @@ partial class Tool : MonitorWorkspace
         DateTime until = bin < 0 ? DateTime.UtcNow : rangeEnd;
         DateTime from = bin < 0 ? until.AddMinutes(-minutes[period.SelectedIndex]) : rangeStart;
         DateTime latest=bin<0?until:visibleUntil;
+        int requestedPeriod=period.SelectedIndex;
+        bool scanResources=bin<0 && (resourcePeriod!=requestedPeriod || until>=nextResourceScan);
+        resources.Search(searchText);
         loading = true;
         summary.Text = "Читаю журнал…";
         try
@@ -1086,7 +1139,8 @@ partial class Tool : MonitorWorkspace
                     recent.Enqueue(item);
                     if(recent.Count>1500)recent.Dequeue();
                 }
-                return new { recent, leader, bins, totals };
+                var series=scanResources?ResourceSeries.Scan(Files("perf").ToArray(),from,until,()=>token!=version):null;
+                return new { recent, leader, bins, totals, series };
             });
             if (token != version || results == null) return;
             if (bin < 0)
@@ -1096,6 +1150,12 @@ partial class Tool : MonitorWorkspace
                 rangeStart = from;
                 rangeEnd = visibleUntil = until;
                 nextTrim = until.AddSeconds(Math.Min(60, (until-from).TotalSeconds/Buckets));
+            }
+            if(results.series!=null)
+            {
+                resourcePeriod=requestedPeriod;
+                nextResourceScan=until.AddSeconds(requestedPeriod==0?6:60);
+                resources.SetSeries(results.series);
             }
             timeline.Invalidate();
             TimelineCaption(-1);
@@ -1131,11 +1191,11 @@ partial class Tool : MonitorWorkspace
     [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr query);
     [DllImport("pdh.dll")] static extern int PdhGetFormattedCounterValue(IntPtr counter, int flags, IntPtr type, out Counter value);
     [DllImport("pdh.dll")] static extern int PdhCloseQuery(IntPtr query);
-    Task<double> thermalRead;
+    Task<double[]> thermalRead;
     DateTime nextThermalRead,thermalStarted,thermalTime;
-    double thermal=-1;
+    double[] thermal={-1,-1,-1};
 
-    double ReadThermalSnapshot(DateTime now)
+    double[] ReadThermalSnapshot(DateTime now)
     {
         if(thermalRead!=null && thermalRead.IsCompleted)
         {
@@ -1144,7 +1204,7 @@ partial class Tool : MonitorWorkspace
             try {thermal=finished.GetAwaiter().GetResult();}
             catch(Exception e)
             {
-                thermal=-1;
+                thermal=new[]{-1.0,-1.0,-1.0};
                 Console.Error.WriteLine("Термозоны Windows: "+e.Message);
             }
             thermalTime=thermalStarted;
@@ -1153,9 +1213,9 @@ partial class Tool : MonitorWorkspace
         {
             thermalStarted=now;
             nextThermalRead=now.AddSeconds(15);
-            thermalRead=Task.Run(()=>ReadThermalZones());
+            thermalRead=Task.Run(()=>ReadTemperatures());
         }
-        return (now-thermalTime).TotalSeconds<=30 && now>=thermalTime ? thermal : -1;
+        return (now-thermalTime).TotalSeconds<=30 && now>=thermalTime ? thermal : new[]{-1.0,-1.0,-1.0};
     }
 
     static double ReadThermalZones()
@@ -1187,45 +1247,89 @@ partial class Tool : MonitorWorkspace
         catch(TimeoutException){return -1;}
     }
 
-    double[] Metrics(double cpu, double seconds,double gpu,double temperature)
+    static double[] ReadTemperatures()
+    {
+        double[] temperatures={ReadThermalZones(),-1,-1};
+        foreach(string provider in new[]{"LibreHardwareMonitor","OpenHardwareMonitor"})
+        {
+            try
+            {
+                using(var query=new ManagementObjectSearcher(@"root\"+provider,
+                    "SELECT Identifier,Value FROM Sensor WHERE SensorType='Temperature'"))
+                {
+                    query.Options.Timeout=TimeSpan.FromSeconds(2);
+                    query.Options.Rewindable=false;
+                    using(var sensors=query.Get())
+                    foreach(ManagementBaseObject sensor in sensors)using(sensor)
+                    {
+                        string id=Convert.ToString(sensor["Identifier"]);
+                        double value;
+                        if(sensor["Value"]==null || !Double.TryParse(Convert.ToString(sensor["Value"]),out value) ||
+                            value<0 || value>125 || Double.IsNaN(value))continue;
+                        if(id.StartsWith("/intelcpu/") || id.StartsWith("/amdcpu/"))
+                            temperatures[1]=Math.Max(temperatures[1],value);
+                        else if(id.StartsWith("/gpu-nvidia/") || id.StartsWith("/gpu-amd/") || id.StartsWith("/gpu-intel/"))
+                            temperatures[2]=Math.Max(temperatures[2],value);
+                    }
+                }
+            }
+            catch(ManagementException){}
+            catch(COMException){}
+            catch(UnauthorizedAccessException){}
+            catch(NotSupportedException){}
+            catch(NotImplementedException){}
+            catch(TimeoutException){}
+        }
+        return temperatures;
+    }
+    static double CounterReading(IntPtr counter,double divisor)
+    {
+        Counter value;
+        return counter!=IntPtr.Zero && PdhGetFormattedCounterValue(counter,512,IntPtr.Zero,out value)==0 &&
+            value.status>=0 && value.status<=1 && value.value>=0 && !Double.IsInfinity(value.value)
+            ? value.value/divisor : -1;
+    }
+    double[] Metrics(double cpu, double seconds,double gpu,double[] temperature)
     {
         var memory = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
         bool known = GlobalMemoryStatusEx(ref memory);
-        Counter value;
-        string io = "—", network = "—";
-        double ioRate=-1,netRate=-1;
-        if (disk != IntPtr.Zero && PdhCollectQueryData(query) == 0 &&
-            PdhGetFormattedCounterValue(disk, 512, IntPtr.Zero, out value) == 0 && value.status <= 1)
-        {
-            ioRate=value.value / 1048576;
-            io=ioRate.ToString("F1")+" МБ/с";
-        }
+        const double mb=1048576;
+        bool counters=query!=IntPtr.Zero && PdhCollectQueryData(query)==0;
+        double ioRate=counters?CounterReading(disk,mb):-1;
+        double receive=-1,send=-1;
         try
         {
-            long delta = 0;
+            var next=new Dictionary<string,long[]>();
+            long down=0,up=0;
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces().Where(n =>
                 n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))
             {
                 var stats = adapter.GetIPStatistics();
-                long total = stats.BytesReceived + stats.BytesSent, old;
-                if (bytes.TryGetValue(adapter.Id, out old)) delta += Math.Max(0, total - old);
-                bytes[adapter.Id] = total;
+                long[] old;
+                if(bytes.TryGetValue(adapter.Id,out old))
+                {
+                    down+=Math.Max(0,stats.BytesReceived-old[0]);
+                    up+=Math.Max(0,stats.BytesSent-old[1]);
+                }
+                next[adapter.Id]=new[]{stats.BytesReceived,stats.BytesSent};
             }
-            if (initialized && seconds<=12)
-            {
-                netRate=delta/seconds/1048576;
-                network=netRate.ToString("F1")+" МБ/с";
-            }
+            bytes=next;
+            if(initialized && seconds<=12){receive=down/seconds/mb;send=up/seconds/mb;}
         }
-        catch (NetworkInformationException) { network = "нет данных"; }
-        catch (NotImplementedException) { network = "—"; }
-        catch (NotSupportedException) { network = "—"; }
-        metrics.Text = "6 мин    CPU " + cpu.ToString("F1") + "%   ·   ОЗУ " + (known ? memory.load + "%" : "—") +
-            "   ·   GPU " + gpuText + "   ·   Диск " + io + "   ·   Сеть " + network;
-        chart.Enqueue(new PointF((float)cpu, memory.load));
-        if (chart.Count > 120) chart.Dequeue();
-        graph.Invalidate();
-        return new[]{initialized && seconds<=12?cpu:-1,known?(double)memory.load:-1,gpu,ioRate,netRate,temperature};
+        catch(NetworkInformationException){bytes.Clear();}
+        catch(NotImplementedException){bytes.Clear();}
+        catch(NotSupportedException){bytes.Clear();}
+        overlayDetails[0]=receive;overlayDetails[1]=send;
+        overlayDetails[2]=counters?CounterReading(diskRead,mb):-1;
+        overlayDetails[3]=counters?CounterReading(diskWrite,mb):-1;
+        overlayDetails[4]=counters?CounterReading(cpuClock,1):-1;
+        overlayDetails[5]=known && memory.total>=memory.free?(memory.total-memory.free)/1073741824.0:-1;
+#if HISTORY_COMBINED
+        var frames=framesPage as FrameAnalysis;
+        overlayDetails[6]=frames==null?-1:frames.LiveFps;
+#endif
+        return new[]{initialized && seconds<=12?cpu:-1,known?(double)memory.load:-1,gpu,ioRate,
+            receive<0 || send<0 ? -1 : receive+send,temperature[0],temperature[1],temperature[2]};
     }
     void Sample()
     {
@@ -1318,13 +1422,11 @@ partial class Tool : MonitorWorkspace
         if(epoch!=sampleVersion || closing || !recording || IsDisposed)return;
         double gpuPeak=-1;
         if (gpuTask != null && (now - gpuStarted).TotalSeconds > 7)
-            gpuText = "нет свежих данных";
         if (gpuTask != null && gpuTask.IsCompleted)
         {
             var task = gpuTask;
             gpuTask = null;
             var engines = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
-            gpuText = "недоступен";
             if (engines == null)
             {
                 gpuRetry = now.AddSeconds(30);
@@ -1343,7 +1445,6 @@ partial class Tool : MonitorWorkspace
                 if (leader.Key != 0)
                 {
                     gpuPeak=leader.Value;
-                    gpuText = leader.Value.ToString("F1") + "% · PID " + leader.Key;
                     if (leader.Value > 0)
                     {
                         var entry = current[leader.Key];
@@ -1368,6 +1469,11 @@ partial class Tool : MonitorWorkspace
         records.AddRange(deviceEvents);
         deviceEvents.Clear();
         double[] readings=Metrics(Math.Min(100, cpu),seconds,gpuPeak,ReadThermalSnapshot(now));
+        ReportCardReading((int)Math.Round(readings[0]));
+        resources.Live(readings);
+#if HISTORY_COMBINED
+        if(overlay!=null)overlay.SetReadings(readings,overlayDetails);
+#endif
         string frame=null;
         if(now>=nextFrame)
         {

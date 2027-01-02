@@ -33,12 +33,16 @@ partial class Tool : Orbit
     {
         double zoom = 1;
         Point position, anchor;
+        internal Func<int,bool> PageScroll;
         internal bool CanPan { get { return zoom > 1; } }
         internal Viewer()
         {
             Dock = DockStyle.Fill;
             DoubleBuffered = true;
-            MouseWheel += (s,e) => Zoom(e.Delta > 0 ? 1.25 : .8);
+            MouseWheel += (s,e) => {
+                if(e.Delta!=0 && ((Control.ModifierKeys&Keys.Control)!=0 || PageScroll==null || !PageScroll(-Math.Sign(e.Delta))))
+                    Zoom(e.Delta > 0 ? 1.25 : .8);
+            };
             MouseDoubleClick += (s,e) => { if (e.Button==MouseButtons.Left) Zoom(0); };
             MouseDown += (s,e) => { anchor = e.Location; };
             MouseMove += (s,e) => {
@@ -104,7 +108,22 @@ partial class Tool : Orbit
     readonly DocumentText text = new DocumentText();
     readonly Label hint = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter,
         Padding=new Padding(28), Visible=false, UseMnemonic=false };
-    bool media, picking;
+    bool media, picking, turning, muted=true;
+    readonly Button speaker=new Button { Width=42, Height=31, FlatStyle=FlatStyle.Flat, AccessibleName="Звук", TabStop=false };
+    readonly TrackBar volume=new TrackBar { Width=105, Height=30, AutoSize=false, Minimum=0, Maximum=100, Value=65, TickStyle=TickStyle.None };
+    readonly FlowLayoutPanel audio=new FlowLayoutPanel { Dock=DockStyle.Bottom, Height=38, WrapContents=false, Visible=false };
+    void MediaVolume()
+    {
+        speaker.Text=muted ? "🔇" : "🔊";
+        speaker.AccessibleName=muted ? "Включить звук" : "Выключить звук";
+        MediaCommand((char)(128+(muted ? 0 : volume.Value)));
+    }
+    void ToggleSound(){muted=!muted;MediaVolume();}
+    void HideVolume(object sender,EventArgs e)
+    {
+        if(!audio.ClientRectangle.Contains(audio.PointToClient(Cursor.Position)))volume.Hide();
+    }
+
     void MediaCommand(char action)
     {
         if (decoder == null || decoder.HasExited) return;
@@ -213,6 +232,10 @@ partial class Tool : Orbit
     System.Threading.Mutex uniquePreview;
     bool ownsPreview;
     Keys suppressed=Keys.None;
+    Keys PreviewKeyCode
+    {
+        get { var configured=EffectiveKey(Keys.Space);return configured==Keys.None?Keys.Space:configured; }
+    }
 
     IntPtr PreviewKey(int code,IntPtr message,IntPtr data)
     {
@@ -225,7 +248,7 @@ partial class Tool : Orbit
             return new IntPtr(1);
         }
         bool isDown=kind==0x100 || kind==0x104;
-        bool shortcut=key==EffectiveKey(Keys.Space) && CurrentModifiers()==EffectiveModifiers(Keys.Space);
+        bool shortcut=key==PreviewKeyCode && CurrentModifiers()==EffectiveModifiers(Keys.Space);
         if(isDown && (Marshal.ReadInt32(data,8)&0x10)==0 && !picking && Enabled)
         {
             if(Visible && (shortcut || key==Keys.Space && CurrentModifiers()==0) &&
@@ -264,6 +287,15 @@ partial class Tool : Orbit
         Controls.Add(hint);
         Controls.Add(text);
         Controls.Add(picture);
+        audio.Controls.Add(speaker);audio.Controls.Add(volume);Controls.Add(audio);
+        audio.BringToFront();
+        volume.Hide();volume.AccessibleName="Громкость";
+        speaker.Click+=(s,e)=>ToggleSound();
+        speaker.MouseEnter+=(s,e)=>volume.Show();
+        speaker.MouseLeave+=HideVolume;volume.MouseLeave+=HideVolume;audio.MouseLeave+=HideVolume;
+        volume.Scroll+=(s,e)=>{muted=volume.Value==0;MediaVolume();};
+        picture.PageScroll=delta=>{if(pages<=1)return false;Turn(delta);return true;};
+        Deactivate+=(s,e)=>{if(!picking && Visible)Dismiss();};
         MouseDown+=MoveOrDismiss;
         hint.MouseDown+=MoveOrDismiss;
         text.MouseDown+=MoveOrDismiss;
@@ -283,7 +315,7 @@ partial class Tool : Orbit
                 Clear();
                 explorer = null;
                 files = new string[0];
-                page=pages=0;
+                page=pages=0;turning=false;
             }
         };
         if(Environment.OSVersion.Platform==PlatformID.Win32NT)
@@ -307,7 +339,10 @@ partial class Tool : Orbit
         if(key==(Keys.Control|Keys.Enter) && files.Length>0)
         {
             var options=new OpenAs { path=files[index],flags=4 };
-            int hr=SHOpenWithDialog(Handle,ref options);
+            int hr;
+            picking=true;
+            try {hr=SHOpenWithDialog(Handle,ref options);}
+            finally {picking=false;}
             if (hr<0 && hr!=unchecked((int)0x800704C7)) Warn(Marshal.GetExceptionForHR(hr).Message);
             return true;
         }
@@ -333,7 +368,7 @@ partial class Tool : Orbit
         if(media)
         {
             if(key==Keys.P) { MediaCommand('p'); return true; }
-            if(key==Keys.M) { MediaCommand('m'); return true; }
+            if(key==Keys.M) { ToggleSound(); return true; }
             if(key==Keys.J || key==Keys.L) { MediaCommand(key==Keys.J ? '-' : '+'); return true; }
         }
         if (pages > 1 && (key == Keys.PageUp || key == Keys.PageDown))
@@ -376,7 +411,7 @@ partial class Tool : Orbit
         }
         if (picture.IsDisposed) return;
         picture.Zoom(0);
-        media=false;
+        media=false;audio.Hide();volume.Hide();muted=true;
         turns=0;
         var prev = picture.Image;
         picture.Image = null;
@@ -396,8 +431,11 @@ partial class Tool : Orbit
     }
     void Turn(int delta)
     {
-        if (files.Length != 0 && page + delta >= 0 && page + delta < pages)
+        if (!turning && files.Length != 0 && page + delta >= 0 && page + delta < pages)
+        {
+            turning=true;
             LoadFile(files[index], page + delta);
+        }
     }
     protected override void Open()
     {
@@ -405,13 +443,13 @@ partial class Tool : Orbit
         Text="sTools · Быстрый просмотр";
         origin=Environment.OSVersion.Platform==PlatformID.Win32NT ? GetForegroundWindow() : IntPtr.Zero;
         Fit(new Size(600,180));
-        ShowMessage((EffectiveKey(Keys.Space)==Keys.None ? "Выберите клавишу просмотра в настройках sTools." :
-            "Выделите файл или папку в Проводнике и нажмите " + HotkeyLabel(Keys.Space) + ".")+
+        ShowMessage("Выделите файл или папку в Проводнике и нажмите " +
+            (EffectiveKey(Keys.Space)==Keys.None?"Space":HotkeyLabel(Keys.Space))+"."+
             "\r\n\r\nCtrl + O    Выбрать файл       Esc    Закрыть");
         Reveal();
     }
     // A visible preview never queries a selection. The hook consumes only
-    // the configured preview chord when a file list in Explorer has focus.
+    // a preview chord when a file list in Explorer has focus.
     bool ShouldOpen(bool trigger,bool space,bool escape,uint modifiers)
     {
         bool start=trigger && !held;
@@ -430,9 +468,9 @@ partial class Tool : Orbit
     }
     void Tick()
     {
-        var key=EffectiveKey(Keys.Space);
+        var key=PreviewKeyCode;
         bool space=Down(Keys.Space);
-        bool trigger=key==Keys.Space?space:key!=Keys.None && Down(key);
+        bool trigger=key==Keys.Space?space:Down(key);
         if(suppressed!=Keys.None)return;
         if(!ShouldOpen(trigger,space,Visible && Down(Keys.Escape),CurrentModifiers()))return;
         if(keyboard!=IntPtr.Zero)return; // The hook owns opening; polling still handles dismissal.
@@ -546,6 +584,7 @@ partial class Tool : Orbit
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true };
             media = !Directory.Exists(path) && IsMedia(Path.GetExtension(path).ToLowerInvariant());
             decoder = child = Process.Start(start);
+            if(media){MediaVolume();audio.Show();}
             bool first = true;
             using (var input = new BinaryReader(child.StandardOutput.BaseStream))
             {
@@ -602,7 +641,7 @@ partial class Tool : Orbit
                     if (old != null) old.Dispose();
                     text.Visible=hint.Visible=false;
                     picture.Visible=true;
-                    pages = (int)frame.Tag;
+                    pages = (int)frame.Tag;turning=false;
                     if (pages > 1)
                     {
                         Text = Path.GetFileName(path) + "   ·   " + (page + 1) + " / " + pages;
@@ -614,6 +653,7 @@ partial class Tool : Orbit
         {
             if (version == generation)
             {
+                turning=false;
                 Fit(new Size(560,210));
                 ShowMessage("Просмотр недоступен. " + e.Message);
             }
@@ -623,7 +663,7 @@ partial class Tool : Orbit
             if (decoder == child && child != null)
             {
                 decoder = null;
-                media=false;
+                media=false;audio.Hide();
                 if (!done && !child.HasExited)
                 {
                     try { child.Kill(); }
@@ -888,7 +928,7 @@ partial class Tool : Orbit
                    : ext == ".mp3" ? magic.StartsWith("ID3") || (header[0] == 255 && (header[1] & 224) == 224)
                    : magic.Substring(4, 4) == "ftyp";
         if (!valid) throw new InvalidDataException("Неизвестный контейнер.");
-        var player = new Media.MediaPlayer();
+        var player = new Media.MediaPlayer { Volume=0 };
         using (var timer = new System.Windows.Forms.Timer { Interval = 50 })
         {
             player.MediaFailed += (s, e) => { Message(output, e.ErrorException.Message); Application.ExitThread(); };
@@ -937,7 +977,7 @@ partial class Tool : Orbit
                                     if (stopped) { player.Pause(); timer.Stop(); }
                                     else { player.Play(); timer.Start(); }
                                 }
-                                else if (action == 'm') player.IsMuted = !player.IsMuted;
+                                else if (action >= 128 && action <= 228) player.Volume = (action-128)/100.0;
                                 else if (action == '-' || action == '+')
                                 {
                                     double seconds = Math.Max(0,player.Position.TotalSeconds + (action == '+' ? 10 : -10));

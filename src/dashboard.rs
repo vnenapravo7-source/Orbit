@@ -30,7 +30,6 @@ fn matches_filter(id: &str, active: bool, filter: i32) -> bool {
 
 fn title(m: &Module) -> &'static str {
     match m.0 {
-        "audio" => "Аудиохаб",
         "brightness" => "Мониторы",
         _ => m.1,
     }
@@ -44,6 +43,9 @@ fn order(id: &str) -> usize {
         "preview" => 7,
         _ => 8,
     })
+}
+fn visible_card(module: &&Module) -> bool {
+    !matches!(module.0, "tasks" | "trace")
 }
 
 impl State {
@@ -61,7 +63,7 @@ impl State {
         let mut cards = Vec::new();
         let mut featured = vec![Card::default(); FEATURED.len()];
         let mut detail = Card::default();
-        for m in CATALOG.iter().filter(|module| module.0 != "tasks") {
+        for m in CATALOG.iter().filter(visible_card) {
             let on = self.active(m.0);
             active += i32::from(on);
             let card = Card {
@@ -70,11 +72,13 @@ impl State {
                 info: m.2.into(),
                 size: packages::size(m.0).into(),
                 active: on,
+                error: self.module_errors.get(m.0).map_or("", String::as_str).into(),
                 installed: installed(m.0),
                 removable: !on && storage::removable(&self.db.0, m.0),
                 stopping: self.stopping.contains_key(m.0),
                 installing: self.installing.contains(m.0),
                 ready: packages::expected(m.0).is_some(),
+                running: self.workers.contains_key(m.0),
             };
             if let Some(i) = FEATURED.iter().position(|&id| id == m.0) {
                 featured[i] = card.clone();
@@ -100,7 +104,7 @@ impl State {
             _ => cards.sort_by_key(|m| order(&m.id)),
         }
         ui.set_count(active);
-        ui.set_total(CATALOG.iter().filter(|module| module.0 != "tasks").count() as i32);
+        ui.set_total(CATALOG.iter().filter(visible_card).count() as i32);
         ui.set_capture_active(self.active("capture"));
         ui.set_cards(Rc::new(VecModel::from(cards)).into());
         ui.set_featured(Rc::new(VecModel::from(featured)).into());
@@ -122,6 +126,7 @@ impl State {
         );
         ui.set_overview(self.pref("overview", 0) != 0);
         ui.set_dark(self.pref("dark", 0) != 0);
+        ui.global::<Theme>().set_motion(platform::client_animations());
         self.theme.publish(ui.get_dark(), mint, ui.get_matrix());
         self.fly.set_mint(mint);
         self.fly.set_matrix(ui.get_matrix());
@@ -145,6 +150,10 @@ impl State {
         if !CATALOG.iter().any(|m| m.0 == id) {
             return Err("Нет такой карточки".into());
         }
+        if matches!(id, "desktop" | "studio" | "preview" | "convert" | "history" | "weather") {
+            return Ok(());
+        }
+        if id=="clicker" { clicker_settings::load(ui)?; }
         if ui.get_selection().id != id {
             self.close_card(ui);
             ui.set_selection(Card {
@@ -158,7 +167,14 @@ impl State {
             }
         }
         if self.active(id) {
-            if native(id) {
+            if id == "battery" {
+                if let Some(widget) = &self.charge {
+                    widget.arm(&self.db);
+                }
+            }
+            if id == "brightness" {
+                self.refresh_displays_on_open(ui);
+            } else if native(id) {
                 self.request(ui, id, Request::default());
             } else if id == "camera" {
                 self.panel.info()?;
@@ -183,6 +199,7 @@ fn command(id: &str, key: &str) -> Option<u8> {
         ("capture", "screen") => Some(b'M'),
         ("capture", "all") => Some(b'F'),
         ("home", "favorites") => Some(b'Q'),
+        ("clicker", "clear-point") => Some(b'U'),
         ("studio", "start") => Some(b'R'),
         ("studio", "last") => Some(b'L'),
         ("studio", "folder") => Some(b'F'),
@@ -247,8 +264,8 @@ impl Commands {
     }
 }
 
-const MAX_HOME_PACKET: u64 = 32768;
-const MAX_HOME_ROWS: usize = 8;
+const MAX_HOME_PACKET: u64 = 65536;
+const MAX_HOME_ROWS: usize = 32;
 
 #[derive(serde::Deserialize, PartialEq, Eq, Clone)]
 struct HomeFavorite {
@@ -257,6 +274,8 @@ struct HomeFavorite {
     location: String,
     mode: u8,
     ready: bool,
+    #[serde(default)]
+    color: bool,
 }
 
 fn valid_favorite(row: &HomeFavorite) -> bool {
@@ -265,7 +284,7 @@ fn valid_favorite(row: &HomeFavorite) -> bool {
             .id
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c))
-        && row.mode <= 3
+        && row.mode <= 4
         && !row.title.trim().is_empty()
         && row
             .title
@@ -294,6 +313,7 @@ fn home_packet(row: &HomeFavorite, value: i32) -> Option<Vec<u8>> {
         (0 | 3, 1) => '1',
         (1 | 3, 0) => '0',
         (2, 2) => 'S',
+        (_, 10..=15) if row.color => (b'A' + (value - 10) as u8) as char,
         _ => return None,
     };
     Some(format!("J{code}{}\n", row.id).into_bytes())
@@ -432,6 +452,18 @@ impl Panel {
             .map_err(|_| "Умный дом занят. Повторите действие.".to_string())
     }
 
+    pub(super) fn home_auth(&self, key: &str, remember: bool) -> Status {
+        let token = key.trim();
+        if token.is_empty() || token.len() > 4096 ||
+            !token.bytes().all(|c| (33..=126).contains(&c) && c != b'"' && c != b'\\') {
+            return Err("Вставьте OAuth-токен без пробелов.".into());
+        }
+        let packet = format!("K{}{token}\n", u8::from(remember)).into_bytes();
+        self.channels.get("home").ok_or("Сначала включите Умный дом")?
+            .tx.try_send((packet, Instant::now()))
+            .map_err(|_| "Умный дом занят. Повторите действие.".into())
+    }
+
     fn sync_home(&mut self, ui: &Hub) {
         let Some(feed) = &self.home else { return };
         let Ok(rows) = feed.lock() else { return };
@@ -446,6 +478,7 @@ impl Panel {
                 detail: row.location.as_str().into(),
                 level: i32::from(row.mode),
                 included: row.ready,
+                symbol: i32::from(row.color),
                 ..Default::default()
             })
             .collect::<Vec<_>>();

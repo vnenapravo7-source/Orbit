@@ -3,47 +3,50 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 pub type Binding = (u32, u32);
 const DEFAULTS: &[(&str, &str, Binding)] = &[
-    ("audio.A", "Звук · автогромкость", (3, 65)),
-    ("audio.G", "Gaming · следующий выход", (3, 71)),
-    ("audio.J", "Chat · следующий выход", (3, 74)),
-    ("audio.K", "Микрофон · следующий вход", (3, 75)),
-    ("audio.B", "Gaming и Chat · общий выход", (3, 66)),
-    ("history.T", "Процессы · показать", (3, 84)),
-    ("history.I", "История · показать", (3, 73)),
-    ("desktop.Space", "Управление Smooth", (3, 32)),
-    ("pets.P", "Codex Pets · показать или скрыть", (3, 80)),
-    ("preview.Space", "Просмотр · в Проводнике", (0, 32)),
-    ("home.H", "Дом · сценарии", (3, 72)),
-    ("voice.D", "Диктовка · начать или закончить", (3, 68)),
-    ("voice.X", "Диктовка · отменить", (3, 88)),
-    ("layout.L", "Раскладка · исправить текст", (3, 76)),
+    ("audio.A", "Звук · автогромкость", (0, 0)),
+    ("audio.G", "Gaming · следующий выход", (0, 0)),
+    ("audio.J", "Chat · следующий выход", (0, 0)),
+    ("audio.K", "Микрофон · следующий вход", (0, 0)),
+    ("audio.B", "Gaming и Chat · общий выход", (0, 0)),
+    ("history.T", "Процессы · показать", (0, 0)),
+    ("history.I", "История · показать", (0, 0)),
+    ("desktop.Space", "Управление Smooth", (0, 0)),
+    ("pets.P", "Codex Pets · показать или скрыть", (0, 0)),
+    ("preview.Space", "Просмотр · в Проводнике", (0, 0)),
+    ("home.H", "Дом · сценарии", (0, 0)),
+    ("voice.D", "Диктовка · начать или закончить", (0, 0)),
+    ("voice.X", "Диктовка · отменить", (0, 0)),
+    ("layout.L", "Раскладка · исправить текст", (0, 0)),
     (
         "layout.P",
         "Перевод · перевести ответ перед отправкой",
-        (7, 80),
+        (0, 0),
     ),
-    ("layout.Y", "Перевод · перевести набранное", (3, 89)),
-    ("layout.R", "Перевод · перевести выделение", (3, 82)),
-    ("layout.O", "Перевод · перевести область экрана", (3, 79)),
-    ("layout.U", "Раскладка · отменить автосмену", (3, 85)),
-    ("convert.C", "Конвертер · открыть", (3, 67)),
-    ("capture.S", "Снимок · область", (3, 83)),
-    ("capture.W", "Снимок · окно", (3, 87)),
-    ("capture.M", "Снимок · монитор под курсором", (3, 77)),
-    ("capture.F", "Снимок · все мониторы", (3, 70)),
-    ("camera.F9", "Камера · ладонь · чёрный кадр", (0, 120)),
+    ("layout.Y", "Перевод · перевести набранное", (0, 0)),
+    ("layout.R", "Перевод · перевести выделение", (0, 0)),
+    ("layout.O", "Перевод · перевести область экрана", (0, 0)),
+    ("layout.U", "Раскладка · отменить автосмену", (0, 0)),
+    ("convert.C", "Конвертер · открыть", (0, 0)),
+    ("capture.S", "Снимок · область", (0, 0)),
+    ("capture.W", "Снимок · окно", (0, 0)),
+    ("capture.M", "Снимок · монитор под курсором", (0, 0)),
+    ("capture.F", "Снимок · все мониторы", (0, 0)),
+    ("camera.F9", "Камера · ладонь · чёрный кадр", (0, 0)),
     ("camera.F13", "Камера · объектив · чёрный кадр", (0, 0)),
     ("camera.F14", "Камера · тшш · микрофон", (0, 0)),
     ("camera.F15", "Камера · два пальца · снимок", (0, 0)),
     ("camera.F16", "Камера · коза · начать запись", (0, 0)),
     ("camera.F17", "Камера · кулак · завершить запись", (0, 0)),
-    ("timer.T", "Таймер · круговое меню", (7, 84)),
-    ("studio.F10", "Студия · начать или остановить", (0, 121)),
+    ("timer.T", "Таймер · круговое меню", (0, 0)),
+    ("studio.F10", "Студия · начать или остановить", (0, 0)),
     ("studio.F8", "Студия · пауза или продолжение", (0, 0)),
-    ("studio.Z", "Студия · маркер приближения", (3, 90)),
-    ("clicker.F6", "Автокликер · левая кнопка", (0, 117)),
-    ("clicker.F7", "Автокликер · правая кнопка", (0, 118)),
-    ("clicker.F8", "Автокликер · стоп", (0, 119)),
+    ("studio.Z", "Студия · маркер приближения", (0, 0)),
+    ("clicker.F6", "Автокликер · левая кнопка", (0, 0)),
+    ("clicker.F7", "Автокликер · правая кнопка", (0, 0)),
+    ("clicker.F8", "Автокликер · стоп", (0, 0)),
+    ("radial.R", "Радиальное меню · показать", (0, 0)),
+    ("history.O", "Диспетчер задач · настройки оверлея", (0, 0)),
+    ("weather.W", "Погода · открыть окно", (0, 0)),
 ];
 fn codes() -> impl Iterator<Item = u32> {
     std::iter::once(0)
@@ -155,9 +158,6 @@ fn validate(db: &Store, index: usize, binding: Binding) -> Status {
     if k == 123 {
         return Err("F12 зарезервирована Windows. Выберите другую клавишу.".into());
     }
-    if k == 0 && DEFAULTS[index].0 == "clicker.F8" {
-        return Err("Для аварийной остановки нужна клавиша.".into());
-    }
     if k != 0 {
         for (i, (_, title, _)) in DEFAULTS.iter().enumerate() {
             if index != i && read(db, i) == binding {
@@ -177,9 +177,6 @@ pub fn for_card(db: &Store, module: &str) -> Vec<Shortcut> {
                 return None;
             }
             let value = read(db, i);
-            if value.1 == 0 {
-                return None;
-            }
             // Going to the next output affects only the named route.
             let caption = match *key {
                 "audio.G" | "audio.J" | "audio.K" | "audio.B" => *name,
@@ -195,10 +192,16 @@ pub fn for_card(db: &Store, module: &str) -> Vec<Shortcut> {
             Some(Shortcut {
                 title: title.into(),
                 binding: label(value).into(),
+                index: i as i32,
             })
         })
         .collect()
 }
+pub fn first(module: &str) -> Option<i32> {
+    DEFAULTS.iter().position(|(id, _, _)| id.split_once('.').is_some_and(|(owner, _)| shortcut_owner(owner)==module))
+        .map(|index| index as i32)
+}
+
 pub fn refresh(ui: &Hub, db: &Store) {
     let list = DEFAULTS
         .iter()
@@ -206,6 +209,7 @@ pub fn refresh(ui: &Hub, db: &Store) {
         .map(|(i, (_, name, _))| Shortcut {
             title: (*name).into(),
             binding: label(read(db, i)).into(),
+            index: i as i32,
         })
         .collect::<Vec<_>>();
     ui.set_bindings(Rc::new(VecModel::from(list)).into());
@@ -295,6 +299,11 @@ impl State {
             }
         }
         refresh(ui, &self.db);
+        self.catalog(ui);
+        let scope = ui.get_binding_module();
+        if !scope.is_empty() {
+            ui.set_module_bindings(Rc::new(VecModel::from(for_card(&self.db, &scope))).into());
+        }
         ui.set_selected_key(-1);
         ui.set_status(format!("{title} · {}", label((m, k))).into());
         Ok(())
@@ -311,11 +320,11 @@ mod tests {
         for (i, (_, _, v)) in DEFAULTS.iter().enumerate() {
             assert!(validate(&db, i, *v).is_ok())
         }
-        assert!(validate(&db, 0, (3, 83)).is_err());
+        assert!(validate(&db, 0, (3, 83)).is_ok());
         assert!(validate(&db, 0, (0, 65)).is_err());
         assert!(validate(&db, 0, (0, 0)).is_ok());
-        assert!(validate(&db, DEFAULTS.len() - 1, (0, 0)).is_err());
-        assert_eq!(env(&db, "capture"), "S=3,83;W=3,87;M=3,77;F=3,70");
+        assert!(validate(&db, DEFAULTS.len() - 1, (0, 0)).is_ok());
+        assert_eq!(env(&db, "capture"), "S=0,0;W=0,0;M=0,0;F=0,0");
         let routes = for_card(&db, "audio");
         assert_eq!(routes[0].title.as_str(), "Автогромкость");
         assert_eq!(routes[1].title.as_str(), "Gaming · следующий выход");
@@ -323,10 +332,11 @@ mod tests {
         assert_eq!(routes[3].title.as_str(), "Микрофон · следующий вход");
         assert_eq!(
             audio_bindings(&db).last(),
-            Some((AUDIO_COUNT as i32, "Gaming и Chat · общий выход", (3, 66)))
+            Some((AUDIO_COUNT as i32, "Gaming и Chat · общий выход", (0, 0)))
         );
-        assert_eq!(env(&db, "studio"), "F10=0,121;F8=0,0;Z=3,90");
+        assert_eq!(env(&db, "studio"), "F10=0,0;F8=0,0;Z=0,0");
         let pause = DEFAULTS.iter().position(|v| v.0 == "studio.F8").unwrap();
+        db.0.execute("INSERT INTO hotkeys VALUES ('clicker.F8',0,119), ('studio.Z',3,90)", []).unwrap();
         assert!(validate(&db, pause, (0, 119)).is_err());
         assert!(validate(&db, pause, (3, 90)).is_err());
         assert!(validate(&db, pause, (0, 116)).is_ok());

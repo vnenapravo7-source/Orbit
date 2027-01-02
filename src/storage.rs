@@ -366,10 +366,15 @@ pub fn refresh(app: &State, ui: &Hub) {
             .find(|m| m.0 == a.owner)
             .map_or("Камера", |m| m.1);
         let title = format!("{} · {}", owner, a.label);
-        let disabled = app.active(a.owner)
-            || app.stopping.contains_key(a.owner)
-            || (a.key == "argus"
-                && (app.active("history") || app.stopping.contains_key("history")));
+        let stop_id = if app.active(a.owner) {
+            a.owner
+        } else if a.key == "argus" && app.active("history") {
+            "history"
+        } else {
+            ""
+        };
+        let disabled = !stop_id.is_empty() || app.stopping.contains_key(a.owner)
+            || (a.key == "argus" && app.stopping.contains_key("history"));
         let amount = if total >= 1_048_576 {
             format!("{:.1} МиБ", total as f64 / 1_048_576.)
         } else {
@@ -381,6 +386,22 @@ pub fn refresh(app: &State, ui: &Hub) {
             size: amount.into(),
             blocked: disabled,
             whole: bundled_program(a.owner),
+            stop_id: stop_id.into(),
+            module_row: false,
+        });
+    }
+    for module in CATALOG.iter().filter(|module| module.0 != "tasks") {
+        let id = module.0;
+        let Ok(file) = fs::symlink_metadata(packages::module(id)) else { continue };
+        if !file.file_type().is_file() { continue; }
+        let active = app.active(id);
+        rows.push(StorageRow {
+            key: id.into(), title: module.1.into(),
+            size: format!("{} КиБ", file.len().div_ceil(1024)).into(),
+            blocked: active || app.stopping.contains_key(id),
+            stop_id: if active { id.into() } else { "".into() },
+            whole: true,
+            module_row: true,
         });
     }
     ui.set_storage_rows(Rc::new(slint::VecModel::from(rows)).into());
@@ -433,10 +454,10 @@ mod tests {
                 assert_eq!(prev, a.owner)
             }
         }
-        assert_eq!(extra_size("cat"), 10_446_485);
+        assert_eq!(extra_size("cat"), 8_529_535);
         assert_eq!(extra_size("wall"), 54_989_293);
         assert_eq!(extra_size("timer"), 0);
-        assert_eq!(extra_size("pets"), 73_349_770);
+        assert_eq!(extra_size("pets"), 61_426_250);
         assert_eq!(extra_size("camera"), 284_335);
         let voice = index()
             .iter()
@@ -448,7 +469,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             (voice.len(), voice.iter().map(|a| a.bytes).sum::<u64>()),
-            (14, 4_393_576_679)
+            (16, 4_897_901_283)
         );
         assert_eq!(
             index()

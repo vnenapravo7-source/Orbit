@@ -59,7 +59,7 @@ partial class Tool
                     string directory=Path.Combine(Home,"Fork");
                     child=Portable.Start(new ProcessStartInfo(Path.Combine(directory,"Timer.exe")){
                         UseShellExecute=false,WorkingDirectory=directory,
-                        Arguments="--from-stools --background",RedirectStandardInput=true
+                        Arguments=command=='O'?"--from-stools":"--from-stools --background",RedirectStandardInput=true
                     },digest);
                     if(child==null)throw new IOException("Не удалось запустить трекер времени.");
                 }

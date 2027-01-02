@@ -29,6 +29,8 @@ pub struct Settings {
 pub struct Report {
     pub active: [String; 3],
     pub attached: bool,
+    #[serde(default)]
+    pub ready: [bool; 3],
     pub message: String,
 }
 pub fn application(title: &str) -> Option<String> {
@@ -38,6 +40,19 @@ pub fn application(title: &str) -> Option<String> {
         && !app.contains(['/', '\\', ':'])
         && !app.chars().any(char::is_control))
     .then_some(app)
+}
+pub fn session_pids<'a>(key: &'a str, title: &'a str) -> impl Iterator<Item = u32> + 'a {
+    let ids = title.lines().nth(3).unwrap_or_else(|| key.rsplit_once('|').map_or("", |(_, pid)| pid));
+    ids.split(',').filter_map(|id| id.parse().ok()).filter(|pid| *pid != 0)
+}
+#[test]
+fn mixer_metadata_reports_all_processes_and_accepts_old_workers() {
+    assert_eq!(
+        session_pids("app:mixer:key", "Discord.exe\nHeadset\nout:abc\n21,22,invalid,0").collect::<Vec<_>>(),
+        [21, 22]
+    );
+    assert_eq!(session_pids("app:legacy|42", "Discord.exe").collect::<Vec<_>>(), [42]);
+    assert!(session_pids("app:mixer:key", "Системные звуки\nHeadset\nout:abc\n").next().is_none());
 }
 pub fn endpoint_name(title: &str) -> &str {
     title.split_once(" · ").map_or(title, |(_, name)| name)
@@ -49,7 +64,12 @@ pub fn virtual_id(title: &str) -> Option<usize> {
         .position(|name| normalized.contains(name))
 }
 pub fn virtual_endpoint_keys(items: &[crate::core::Item]) -> Option<[&str; 3]> {
+    let keys = virtual_keys_by_bus(items);
+    Some([keys[0]?, keys[1]?, keys[2]?])
+}
+pub fn virtual_keys_by_bus(items: &[Item]) -> [Option<&str>; 3] {
     let mut keys = [None; 3];
+    let mut duplicates = [false; 3];
     for crate::core::Item(key, title, _, _) in items {
         if !key.starts_with("in:") && !key.starts_with("out:") {
             continue;
@@ -58,10 +78,10 @@ pub fn virtual_endpoint_keys(items: &[crate::core::Item]) -> Option<[&str; 3]> {
             continue;
         };
         if valid_endpoint(key, bus) && keys[bus].replace(key.as_str()).is_some() {
-            return None;
+            duplicates[bus] = true;
         }
     }
-    Some([keys[0]?, keys[1]?, keys[2]?])
+    std::array::from_fn(|bus| if duplicates[bus] { None } else { keys[bus] })
 }
 fn valid_endpoint(k: &str, bus: usize) -> bool {
     k.starts_with(if bus == 2 { "in:" } else { "out:" })
@@ -88,6 +108,7 @@ fn virtual_endpoints_have_unique_roles_and_match_their_direction() {
         false,
     ));
     assert_eq!(virtual_endpoint_keys(&rows), None);
+    assert_eq!(virtual_keys_by_bus(&rows), [Some("out:game"), None, Some("in:mic")]);
 }
 impl Plan {
     pub fn valid(&self) -> bool {

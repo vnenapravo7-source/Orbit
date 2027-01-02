@@ -112,6 +112,68 @@
     }
   }
 
+  const presetEditor = document.getElementById('preset-editor');
+  const presetList = document.getElementById('preset-editor-list');
+  const presetFields = document.getElementById('preset-editor-fields');
+  const presetName = document.getElementById('preset-editor-name');
+  const presetMinutes = document.getElementById('preset-editor-minutes');
+  const presetFeedback = document.getElementById('preset-editor-feedback');
+  const presetAdd = document.getElementById('preset-editor-add');
+  const presetDelete = document.getElementById('preset-editor-delete');
+  let presetDraft = [];
+  let selectedPreset = -1;
+  let presetLimit = 8;
+
+  function editPreset(index) {
+    selectedPreset = index;
+    presetFields.hidden = index < 0;
+    presetName.disabled = presetMinutes.disabled = index < 0;
+    presetName.value = presetDraft[index]?.Name ?? '';
+    presetMinutes.value = index < 0 ? '' : String(presetDraft[index].Seconds / 60);
+    presetAdd.disabled = presetDraft.length >= presetLimit;
+    presetDelete.disabled = index < 0;
+    presetList.replaceChildren(...presetDraft.map((preset, row) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'dropdown-item';
+      button.setAttribute('aria-pressed', String(row === index));
+      button.textContent = preset.Name + ' · ' + preset.Seconds / 60 + ' мин';
+      button.addEventListener('click', () => { if (savePresetFields()) editPreset(row); });
+      return button;
+    }));
+  }
+
+  function savePresetFields() {
+    if (selectedPreset < 0) return true;
+    const name = presetName.value.trim();
+    if (!name || !presetMinutes.reportValidity()) {
+      if (!name) { presetFeedback.textContent = 'Укажите название пресета.'; presetName.focus(); }
+      return false;
+    }
+    presetFeedback.textContent = '';
+    presetDraft[selectedPreset] = { Name: name, Seconds: presetMinutes.valueAsNumber * 60 };
+    return true;
+  }
+
+  presetAdd.addEventListener('click', () => {
+    if (!savePresetFields() || presetDraft.length >= presetLimit) return;
+    presetDraft.push({ Name: 'Новый пресет', Seconds: 300 });
+    editPreset(presetDraft.length - 1);
+    presetName.focus();
+    presetName.select();
+  });
+  presetDelete.addEventListener('click', () => {
+    if (selectedPreset < 0) return;
+    presetDraft.splice(selectedPreset, 1);
+    presetFeedback.textContent = '';
+    editPreset(Math.min(selectedPreset, presetDraft.length - 1));
+  });
+  document.getElementById('preset-editor-close').addEventListener('click', () => presetEditor.close());
+  document.getElementById('preset-editor-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (savePresetFields()) postNative({type:'savePresets', items:presetDraft});
+  });
+
   if (isWebView2) {
     document.body.classList.add('is-desktop');
     winControls.hidden = false;
@@ -139,6 +201,16 @@
         }
         postNative({ type: 'theme', theme: state.theme });
         syncTrayStatus();
+      } else if (msg.type === 'presetEditor') {
+        presetDraft = msg.items;
+        presetLimit = msg.limit;
+        editPreset(presetDraft.length ? 0 : -1);
+        presetFeedback.textContent = msg.warning || '';
+        if (!presetEditor.open) presetEditor.showModal();
+      } else if (msg.type === 'presetSaved') {
+        presetEditor.close();
+      } else if (msg.type === 'presetError') {
+        presetFeedback.textContent = msg.message;
       } else if (msg.type === 'forkPreset') {
         if (state.activeRun.status === 'running' || state.activeRun.status === 'paused') {
           postNative({type: 'presetBusy'});
@@ -1070,6 +1142,7 @@
     const run = state.activeRun;
     const isRunning = run.status === 'running';
     const isPaused = run.status === 'paused';
+    miniBtn.hidden = !isRunning && !isPaused;
 
     // Статус в шапке и мини-режиме
     statusPill.dataset.state = run.status;
@@ -1152,6 +1225,7 @@
   // Обработчики событий
   themeToggle.addEventListener('click', toggleTheme);
   miniBtn.addEventListener('click', toggleMiniMode);
+  document.getElementById('fork-edit').addEventListener('click', () => postNative({type:'editPresets'}));
   pinBtn.addEventListener('click', togglePin);
   miniPinBtn.addEventListener('click', togglePin);
   miniExpandBtn.addEventListener('click', toggleMiniMode);
@@ -1170,7 +1244,7 @@
   document.addEventListener('mousedown', (event) => {
     if (!isWebView2 || event.button !== 0) return;
     if (!event.target.closest('[data-drag-region]')) return;
-    if (event.target.closest('button, input, a')) return;
+    if (event.target.closest('button, input, a, summary')) return;
     postNative({ type: 'drag' });
   });
 
@@ -1274,6 +1348,7 @@
 
   // Горячие клавиши
   document.addEventListener('keydown', (event) => {
+    if (presetEditor.open) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
       if (event.key === 'Escape') {

@@ -19,18 +19,18 @@ static class MintTheme
             Dark=(value&1)!=0;
             Enabled=(value&2)!=0 && !SystemInformation.HighContrast;
             Matrix=(value&4)!=0;
-            Base=Tone(0x242031,0xf9f8fc,0x1b1d21,0xe9e6e2);
-            Card=Tone(0x2d283d,0xffffff,0x292c31,0xffffff);
-            Low=Tone(0x544965,0xccc6d9,0x0f1013,0xc7c2bd);
-            Edge=Tone(0x453d59,0xdedbe6,0x393b42,0xd1ccc8);
-            Text=Tone(0xf6efff,0x252035,0xf5f4f3,0x262528);
-            Sub=Tone(0xc0b5d2,0x665f77,0xbbbcc2,0x625f60);
-            Accent=Tone(0xd4bdff,0x553d91,0xff794e,0xbc3710);
-            Primary=Tone(0xdecaff,0x4c3586,0xff794e,0xce4014);
-            Tint=Tone(0x413357,0xeee9fb,0x382923,0xf5ded3);
-            Hover=Tone(0x393149,0xf3effa,0x32363d,0xf6f3ef);
-            OnPrimary=Tone(0x261a3d,0xffffff,0x321308,0xffffff);
-            Well=Tone(0x302940,0xf5f2fa,0x16181c,0xf7f6f4);
+            Base=Tone(0x222431,0xf5f4fb,0x1b1d21,0xe9e6e2);
+            Card=Tone(0x2b2e3c,0xffffff,0x292c31,0xffffff);
+            Low=Tone(0x484d68,0xe5e3f2,0x0f1013,0xc7c2bd);
+            Edge=Tone(0x3b4056,0xe3deef,0x393b42,0xd1ccc8);
+            Text=Tone(0xf4f2fc,0x252536,0xf5f4f3,0x262528);
+            Sub=Tone(0xb8bdd4,0x656780,0xbbbcc2,0x625f60);
+            Accent=Tone(0xb9c3ff,0x5148a8,0xff794e,0xbc3710);
+            Primary=Tone(0xccd2ff,0x5146a7,0xff794e,0xce4014);
+            Tint=Tone(0x3a4163,0xeae7f8,0x382923,0xf5ded3);
+            Hover=Tone(0x34394e,0xf0edf8,0x32363d,0xf6f3ef);
+            OnPrimary=Tone(0x20284b,0xffffff,0x321308,0xffffff);
+            Well=Tone(0x25283a,0xf0eef6,0x16181c,0xf7f6f4);
         }
         // Same order as Theme in controls.slint.
         Color Tone(int mintNight,int mintDay,int night,int day)
@@ -186,6 +186,13 @@ static class AppTypeface
 // Independent Windows 11 utilities. No network or telemetry in the launcher.
 abstract class Orbit : Form
 {
+    int lastCardReading=Int32.MinValue;
+    protected void ReportCardReading(int value)
+    {
+        if(value==lastCardReading)return;
+        lastCardReading=value;
+        Console.WriteLine("card "+value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
     [DllImport("user32.dll")]
     protected static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
@@ -610,7 +617,7 @@ abstract class Orbit : Form
         }
     }
 
-    enum CaptionCommand { Minimize, Maximize, Close, Back }
+    enum CaptionCommand { Minimize, Maximize, Close, Back, Keys }
     sealed class TitleAction : Button
     {
         readonly CaptionCommand command;
@@ -618,7 +625,7 @@ abstract class Orbit : Form
         internal TitleAction(CaptionCommand action)
         {
             command = action;
-            AccessibleName = action == CaptionCommand.Back ? "В каталог sTools" : action == CaptionCommand.Close ? "Закрыть" :
+            AccessibleName = action == CaptionCommand.Back ? "В каталог sTools" : action == CaptionCommand.Keys ? "Клавиши модуля" : action == CaptionCommand.Close ? "Закрыть" :
                 action == CaptionCommand.Maximize ? "Развернуть" : "Свернуть";
             AccessibleRole = AccessibleRole.PushButton;
             DoubleBuffered = true;
@@ -665,6 +672,12 @@ abstract class Orbit : Form
                 {
                     g.DrawLine(pen,x-r,y,x+r,y);
                     g.DrawLines(pen,new[]{new Point(x,y-r),new Point(x-r,y),new Point(x,y+r)});
+                }
+                else if(command==CaptionCommand.Keys)
+                {
+                    g.DrawRectangle(pen,x-2*r,y-r,4*r,2*r);
+                    g.DrawLine(pen,x-r,y+2,x+r,y+2);
+                    for(int i=-1;i<=1;i++)g.DrawLine(pen,x+i*r,y-2,x+i*r+1,y-2);
                 }
                 else if (command == CaptionCommand.Maximize)
                 {
@@ -789,6 +802,12 @@ abstract class Orbit : Form
             var back=new TitleAction(CaptionCommand.Back){Dock=DockStyle.Left};
             back.Click+=delegate {ReturnToCatalogue();};
             title.Controls.Add(back);
+            if(shortcuts.Count!=0)
+            {
+                var keys=new TitleAction(CaptionCommand.Keys);
+                keys.Click+=delegate {SendCatalogue(6,new IntPtr(Process.GetCurrentProcess().Id));};
+                title.Controls.Add(keys);
+            }
         }
         title.MouseDown += delegate(object sender, MouseEventArgs e)
         {
@@ -837,13 +856,14 @@ abstract class Orbit : Form
     static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     [DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr window,uint command,IntPtr wparam,IntPtr lparam);
-    void ReturnToCatalogue()
+    protected void ReturnToCatalogue(){SendCatalogue(5,IntPtr.Zero);}
+    void SendCatalogue(int command,IntPtr argument)
     {
         var tray=FindWindow("sTools_Tray_v031",null);
         uint owner;
         if(tray==IntPtr.Zero || GetWindowThreadProcessId(tray,out owner)==0 || owner!=cataloguePid)return;
         AllowSetForegroundWindow(owner);
-        PostMessage(tray,0x8001,new IntPtr(5),IntPtr.Zero);
+        PostMessage(tray,0x8001,new IntPtr(command),argument);
     }
 
     void FrameResized(object sender, EventArgs e)
@@ -1203,7 +1223,7 @@ abstract class Orbit : Form
             case "capture":return "SWMF";
             case "clicker":return "PX";
             case "studio":return "RPXLFSWAQHCMU";
-            case "home":return "QJ";
+            case "home":return "QJK";
             case "voice":return "XDLT";
             case "timer":return "TC";
             default:return "";
@@ -1211,6 +1231,7 @@ abstract class Orbit : Form
     }
     long pendingAction;
     string pendingHomeSelection;
+    string pendingHomeToken;
     internal void EnqueueAction(string keys,int code,int now)
     {
         if((uint)code>127 || keys.IndexOf((char)code)<0)return;
@@ -1226,6 +1247,22 @@ abstract class Orbit : Form
     {
         return System.Threading.Interlocked.Exchange(ref pendingHomeSelection,null);
     }
+    protected string TakeHomeToken()
+    {
+        return System.Threading.Interlocked.Exchange(ref pendingHomeToken,null);
+    }
+    static string ReadHomeToken(Stream input)
+    {
+        var buffer=new System.Text.StringBuilder();
+        for(int i=0;i<=4097;++i)
+        {
+            int value=input.ReadByte();
+            if(value=='\n')return buffer.Length>=2 && (buffer[0]=='0' || buffer[0]=='1')?buffer.ToString():null;
+            if(value<=32 || value>126 || value=='"' || value=='\\')return null;
+            buffer.Append((char)value);
+        }
+        return null;
+    }
     internal static string ReadHomeSelection(Stream input)
     {
         // The inherited pipe accepts only a verb and one hashed device ID.
@@ -1236,7 +1273,7 @@ abstract class Orbit : Form
             if(value<0)return null;
             command[i]=(char)value;
         }
-        if(input.ReadByte()!='\n' || "01S".IndexOf(command[0])<0)return null;
+        if(input.ReadByte()!='\n' || "01SABCDEF".IndexOf(command[0])<0)return null;
         for(int i=1;i<command.Length;i++)
             if(!(command[i]>='0' && command[i]<='9' || command[i]>='A' && command[i]<='F'))return null;
         return new string(command);
@@ -1265,19 +1302,25 @@ abstract class Orbit : Form
                             if(command==null)break;
                             System.Threading.Interlocked.Exchange(ref pendingHomeSelection,command);
                         }
+                        if(code=='K' && Id=="home")
+                        {
+                            string command=ReadHomeToken(input);
+                            if(command==null)break;
+                            System.Threading.Interlocked.Exchange(ref pendingHomeToken,command);
+                        }
                         EnqueueAction(keys,code,Environment.TickCount);
                     }
                 }
             }
             catch(IOException e){Console.Error.WriteLine(e.Message);}
-            finally{System.Threading.Interlocked.Exchange(ref pendingAction,0);}
+            finally{
+                System.Threading.Interlocked.Exchange(ref pendingAction,0);
+                System.Threading.Interlocked.Exchange(ref pendingHomeToken,null);
+            }
         }){IsBackground=true}.Start();
     }
     protected virtual void CatalogAction(char code,int hostPid) {}
-    protected virtual void StartModule()
-    {
-        Open();
-    }
+    protected virtual void StartModule() {}
     protected virtual void StopModule()
     {
     }
@@ -1306,14 +1349,7 @@ abstract class Orbit : Form
     {
         Shortcut value;
         if (shortcuts.TryGetValue(id.ToString(), out value)) return value;
-#if CAMERA
-        if(id>=Keys.F13 && id<=Keys.F17)return new Shortcut(0,Keys.None);
-        if(id==Keys.F9)return new Shortcut(0,Keys.F9);
-#endif
-#if PREVIEW
-        if (id == Keys.Space) return new Shortcut(0,id);
-#endif
-        return new Shortcut(3,id);
+        return new Shortcut(0, Keys.None);
     }
 #if CAMERA
     protected virtual void BindCameraKeys(){}
@@ -1390,7 +1426,7 @@ abstract class Orbit : Form
     void Register(int id, Keys key)
     {
         if (Windows && !RegisterHotKey(Handle, id, 0x4000 | EffectiveModifiers(key), (uint)EffectiveKey(key)))
-            BeginInvoke((Action)delegate { if (!IsDisposed) Warn("Не удалось зарегистрировать " + HotkeyLabel(key) + "."); });
+            Console.Error.WriteLine("Не удалось зарегистрировать " + HotkeyLabel(key) + ".");
     }
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -1460,6 +1496,7 @@ abstract class Orbit : Form
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush=true });
 #if VOICE
             if (args.Length==1 && args[0]=="--gigaam-asr") return GigaamWorker.Run();
+            if (args.Length==1 && args[0]=="--parakeet-ultra-asr") return ParakeetUltra.Worker();
 #endif
 #if CLEAN_ARCHIVE
             if (args.Length == 2 && args[1] == "--remove-content")

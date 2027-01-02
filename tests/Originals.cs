@@ -1,6 +1,6 @@
 // Optional offline checks. Compile once per adapter with TIMER_TEST,
 // DESKTOP_TEST or PETS_TEST and the same Common/Portable/module sources.
-// Input: the pinned ZIP, smooth.exe or both Pets ZIPs' directory, respectively.
+// Input: the pinned ZIP, or both Pets ZIPs' directory, respectively.
 // The Pets check also takes the repository's assets directory. Nothing runs.
 using System;
 using System.IO;
@@ -66,14 +66,26 @@ sealed class OriginalTests : Orbit
                 Tool.PrepareFork(package,home);
                 Check(Digest(script)==expected && File.ReadAllText(state)=="local","repair without losing tasks");
 #elif DESKTOP_TEST
-                Stage(args[0],Setting("ProgramFile"),4145664,"Digest");
+                Stage(args[0],Setting("Archive"),10520595,"ZipDigest");
                 Tool.Preload(package);
+                var executable=Setting("ProgramFile");
+                Check(Digest(executable)==Setting("Digest"),"pinned widget runtime");
+                Check(File.Exists(Path.Combine(Path.GetDirectoryName(executable),"WIDGETS-LICENSE.txt")),
+                    "license accompanies runtime");
+                File.WriteAllText(executable,"invalid");
+                Tool.Preload(package);
+                Check(Digest(executable)==Setting("Digest"),"cached ZIP repairs the runtime");
                 Tool.Configure(home);
                 string config=Path.Combine(home,"config.toml");
                 string text=File.ReadAllText(config);
                 Check(text.Contains("language = \"ru\"") && text.Contains("welcomed = true") &&
-                    text.Contains("updates = false") && text.Contains("clipboard = false"),"quiet Russian first run");
-                File.WriteAllText(config,"[general]\nwelcomed = false\n");
+                    text.Contains("updates = false") && text.Contains("clipboard = false") &&
+                    text.Contains("glass_spring = true"),"quiet Russian first run with animations");
+                File.WriteAllText(config,"[general]\r\nwelcomed = false\r\n[look] # options\r\nshadow = false\r\n");
+                Tool.Configure(home);
+                Check(File.ReadAllText(config)=="[general]\r\nwelcomed = false\r\n[look] # options\r\nglass_spring = true\r\nshadow = false\r\n",
+                    "existing settings preserved during migration");
+                File.WriteAllText(config,"[look]\nglass_spring = false\n");
                 string before=Digest(config);
                 Tool.Configure(home);
                 Check(Digest(config)==before,"user profile retained");

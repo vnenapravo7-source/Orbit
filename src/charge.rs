@@ -309,6 +309,7 @@ pub fn update_profile(
 }
 
 pub struct Widget {
+    armed: Cell<bool>,
     ui: ChargeWindow,
     data: Rc<Content>,
 }
@@ -382,7 +383,13 @@ impl Widget {
             notify();
             slint::CloseRequestResponse::HideWindow
         });
-        Ok(Self { ui, data })
+        Ok(Self { ui, data, armed: Cell::new(false) })
+    }
+    pub fn arm(&self, db: &Store) {
+        if !self.armed.replace(true) {
+            let items = self.data.items.borrow().clone();
+            self.update(db, &items);
+        }
     }
     pub fn update(&self, db: &Store, items: &[Item]) {
         if items.is_empty() {
@@ -400,7 +407,7 @@ impl Widget {
         }
         *self.data.items.borrow_mut() = items.to_vec();
         self.ui.set_pinned(pinned(db));
-        if !enabled(db) {
+        if !self.armed.get() || !enabled(db) {
             let _ = self.ui.hide();
             return;
         }
@@ -427,6 +434,7 @@ impl Widget {
         rounded(&self.ui);
     }
     pub fn toggle(&self, db: &Store) -> Result<bool, String> {
+        self.armed.set(true);
         let on = !enabled(db);
         set(&db.0, ENABLED, on as i32).map_err(|e| e.to_string())?;
         let items = self.data.items.borrow().clone();

@@ -5,7 +5,7 @@ pub mod wire;
 use crate::stream::bridge::{Bridge, Route};
 use crate::stream::mixer::Outputs;
 use hub::core::Item;
-use hub::routes::{virtual_id, Settings, CHANNELS};
+use hub::routes::{Settings, CHANNELS};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -21,6 +21,7 @@ struct Session {
     updates: mpsc::Sender<Route>,
     last: Option<Route>,
     error: Arc<Mutex<String>>,
+    ready_target: Arc<Mutex<Option<String>>>,
 }
 impl Session {
     fn connect(bus: usize, outputs: Outputs) -> Result<Self, String> {
@@ -33,6 +34,7 @@ impl Session {
         let mut session = Self {
             stop: Arc::default(),
             error: Arc::default(),
+            ready_target: Arc::default(),
             port: None,
             thread: None,
             updates,
@@ -40,6 +42,7 @@ impl Session {
         };
         let stopped = session.stop.clone();
         let error = session.error.clone();
+        let ready_target = session.ready_target.clone();
         session.thread = Some(std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
                 let socket =
@@ -50,7 +53,7 @@ impl Session {
                         .map_err(|e| e.to_string())?;
                 }
                 let run = {
-                    let mut bridge = Bridge::new(rx, error.clone(), outputs);
+                    let mut bridge = Bridge::new(rx, error.clone(), ready_target, outputs);
                     wire::run(socket, bus, &stopped, &mut bridge)
                 };
                 unsafe {
@@ -90,12 +93,13 @@ pub struct Buses {
     errors: [String; 3],
 }
 impl Buses {
-    pub fn sync(&mut self, settings: &Settings, items: &[Item]) -> (bool, String) {
+    pub fn sync(&mut self, settings: &Settings, items: &[Item]) -> ([bool; 3], String) {
         if !settings.plan.virtual_devices {
             *self = Self::default();
-            return (false, String::new());
+            return ([false; 3], String::new());
         }
-        let mut active = 0;
+        let mut ready = [false; 3];
+        let endpoints = hub::routes::virtual_keys_by_bus(items);
         for (bus, slot) in self.sessions.iter_mut().enumerate() {
             if slot
                 .as_ref()
@@ -118,12 +122,10 @@ impl Buses {
                 let target = settings.plan.target(bus, items).unwrap_or_default();
                 s.update(Route::from(settings, items, bus, &target));
                 self.errors[bus] = s.error.lock().unwrap().clone();
-                if items.iter().any(|d| {
-                    d.0.starts_with(if bus == uac::INPUT { "in:" } else { "out:" })
-                        && virtual_id(&d.1) == Some(bus)
-                }) {
-                    active += 1;
-                }
+                ready[bus] = endpoints[bus].is_some()
+                    && !target.is_empty()
+                    && self.errors[bus].is_empty()
+                    && s.ready_target.lock().unwrap().as_deref() == Some(target.as_str());
             }
         }
         let message = self
@@ -133,6 +135,6 @@ impl Buses {
             .find(|(_, s)| !s.is_empty())
             .map(|(bus, text)| format!("{} · {text}", CHANNELS[bus]))
             .unwrap_or_default();
-        (active == 3, message)
+        (ready, message)
     }
 }

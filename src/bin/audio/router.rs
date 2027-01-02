@@ -8,17 +8,12 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 fn applications(items: &[Item]) -> policy::Apps {
     let mut apps = policy::Apps::new();
     for row in items {
-        let Some((_, pid)) = row.0.strip_prefix("app:").and_then(|k| k.rsplit_once('|')) else {
-            continue;
-        };
-        let Ok(pid) = pid.parse::<u32>() else {
-            continue;
-        };
-        if pid == 0 || pid == std::process::id() {
+        if !row.0.starts_with("app:") {
             continue;
         }
-        if let Some(name) = routes::application(&row.1) {
-            apps.entry(name).or_default().insert(pid);
+        let Some(name) = routes::application(&row.1) else { continue };
+        for pid in routes::session_pids(&row.0, &row.1).filter(|pid| *pid != std::process::id()) {
+            apps.entry(name.clone()).or_default().insert(pid);
         }
     }
     apps
@@ -32,12 +27,13 @@ unsafe fn snapshot(e: &IMMDeviceEnumerator) -> Result<(Vec<Item>, policy::Apps),
 fn targets(
     settings: &Settings,
     items: &[Item],
-    attached: bool,
+    ready: [bool; 3],
 ) -> (Report, HashMap<String, String>) {
     let active = std::array::from_fn(|bus| settings.plan.target(bus, items).unwrap_or_default());
     let mut report = Report {
         active,
-        attached,
+        attached: ready.iter().all(|value| *value),
+        ready,
         ..Default::default()
     };
     let mut targets = HashMap::new();
@@ -50,7 +46,7 @@ fn targets(
         let virtual_key = items
             .iter()
             .find(|r| r.0.starts_with("out:") && routes::virtual_id(&r.1) == Some(bus));
-        let target = if attached {
+        let target = if ready[bus] {
             virtual_key.map_or(physical, |d| &d.0)
         } else {
             physical
@@ -59,21 +55,72 @@ fn targets(
             targets.insert(app.clone(), key.to_string());
         }
     }
-    if settings.plan.virtual_devices && !attached {
-        report.message = "Виртуальные устройства не подключены. Действует прямой вывод.".into();
+    if settings.plan.virtual_devices && !report.attached {
+        report.message = "Каналы без готового физического маршрута используют прямое подключение.".into();
     }
     (report, targets)
 }
 
 fn microphone_targets(settings: &Settings, items: &[Item], report: &Report) -> HashMap<String, String> {
     let physical = report.active[2].as_str();
-    let endpoint = if report.attached {
-        routes::virtual_endpoint_keys(items).map_or(physical, |keys| keys[2])
+    let endpoint = if report.ready[2] {
+        routes::virtual_keys_by_bus(items)[2].unwrap_or(physical)
     } else {
         physical
     };
     let Some(id) = endpoint.strip_prefix("in:") else { return HashMap::new() };
     settings.plan.microphone_apps.iter().map(|name| (name.clone(), id.to_owned())).collect()
+}
+unsafe fn restore_unavailable_defaults(
+    e: &IMMDeviceEnumerator,
+    items: &[Item],
+    current: &Report,
+    unavailable: [bool; 3],
+) -> Win<bool> {
+    let virtuals = routes::virtual_keys_by_bus(items);
+    let mut changes = Vec::new();
+    for (flow, prefix) in [(eRender, "out"), (eCapture, "in")] {
+        for role in [eConsole, eMultimedia, eCommunications] {
+            let Ok(existing) = e.GetDefaultAudioEndpoint(flow, role).and_then(|d| d.GetId()) else {
+                continue;
+            };
+            let original = owned(existing);
+            let key = format!("{prefix}:{original}");
+            let Some(bus) = virtuals.iter().position(|&id| id == Some(key.as_str())) else {
+                continue;
+            };
+            if !unavailable[bus] {
+                continue;
+            }
+            let active = current.active[bus].strip_prefix(prefix).and_then(|k| k.strip_prefix(':'));
+            let physical = active.or_else(|| items.iter()
+                .find(|row| row.0.starts_with(&format!("{prefix}:")) && routes::virtual_id(&row.1).is_none())
+                .and_then(|row| row.0.split_once(':').map(|(_, id)| id)));
+            if let Some(target) = physical {
+                changes.push(((flow, role), original, target.to_owned()));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    let policy = policy_config()?;
+    apply_defaults(&changes, |(flow, role), expected, target, restoring| {
+        let current = owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?);
+        if current == target || restoring && current != expected {
+            return Ok(());
+        }
+        if current != expected {
+            return Err(windows::core::Error::new(E_FAIL, "Устройство по умолчанию изменилось в Windows."));
+        }
+        let id = windows::core::HSTRING::from(target);
+        (policy.vtable().set)(policy.as_raw(), windows::core::PCWSTR(id.as_ptr()), role).ok()?;
+        if owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?) != target {
+            return Err(windows::core::Error::new(E_FAIL, "Windows не подтвердила возврат аудиоустройства."));
+        }
+        Ok(())
+    })?;
+    Ok(true)
 }
 fn report(data: &Report) -> bool {
     let out = std::io::stdout();
@@ -120,15 +167,34 @@ unsafe fn serve() -> Result<(), String> {
     let mut mapper = policy::Mapper::new(eRender);
     let mut microphone = policy::Mapper::new(eCapture);
     let mut apps = policy::Apps::new();
+    let mut unavailable_since = [None; 3];
+    let mut last_devices = Vec::new();
     loop {
         let mut current_devices = None;
         let next = match snapshot(&e) {
             Ok((items, running)) => {
                 apps = running;
-                let (attached, reason) = buses.sync(&settings, &items);
-                let (mut current, links) = targets(&settings, &items, attached);
+                let (ready, reason) = buses.sync(&settings, &items);
+                let (mut current, links) = targets(&settings, &items, ready);
                 if !reason.is_empty() {
                     current.message = reason;
+                }
+                let now = Instant::now();
+                let unavailable = std::array::from_fn(|bus| {
+                    if ready[bus] {
+                        unavailable_since[bus] = None;
+                        false
+                    } else {
+                        let since = unavailable_since[bus].get_or_insert(now);
+                        now.duration_since(*since) >= Duration::from_secs(3)
+                    }
+                });
+                if unavailable.iter().any(|value| *value) {
+                    match restore_unavailable_defaults(&e, &items, &current, unavailable) {
+                        Ok(true) => current.message = "Восстановлены физические устройства по умолчанию.".into(),
+                        Ok(false) => {}
+                        Err(error) => current.message = error.to_string(),
+                    }
                 }
                 if let Err(error) = mapper.apply(&apps, &links) {
                     current.message = error;
@@ -136,7 +202,8 @@ unsafe fn serve() -> Result<(), String> {
                 if let Err(error) = microphone.apply(&apps, &microphone_targets(&settings, &items, &current)) {
                     current.message = error;
                 }
-                current_devices = Some(items);
+                last_devices = items;
+                current_devices = Some(&last_devices);
                 current
             }
             Err(message) => Report {
@@ -151,7 +218,7 @@ unsafe fn serve() -> Result<(), String> {
             previous = Some(next);
         }
         if !await_scan(&rx, &mut settings, Duration::from_millis(1100), |new| {
-            if let Some(items) = &current_devices {
+            if let Some(items) = current_devices {
                 buses.sync(new, items);
             }
         }) {
@@ -160,7 +227,13 @@ unsafe fn serve() -> Result<(), String> {
     }
     let playback = mapper.apply(&apps, &HashMap::new());
     let capture = microphone.apply(&apps, &HashMap::new());
-    playback.and(capture)
+    let fallback = if settings.plan.virtual_devices {
+        restore_unavailable_defaults(&e, &last_devices, &targets(&settings, &last_devices, [false; 3]).0, [true; 3])
+            .map(|_| ()).map_err(|error| error.to_string())
+    } else {
+        Ok(())
+    };
+    playback.and(capture).and(fallback)
 }
 // A fader should only change the signal. Preserve the regular hot-plug
 // deadline during long drags and rescan immediately after a routing change.
@@ -248,7 +321,7 @@ fn assigned_app_prefers_live_bus_and_falls_back_to_real_device() {
         ),
         Item("out:chat".into(), "Выход · sTools Chat".into(), 20, false),
     ];
-    assert_eq!(targets(&s, &list, true).1["example.exe"], "chat");
-    assert_eq!(targets(&s, &list, false).1["example.exe"], "speakers");
-    assert!(targets(&s, &list[1..], true).1.is_empty());
+    assert_eq!(targets(&s, &list, [false, true, false]).1["example.exe"], "chat");
+    assert_eq!(targets(&s, &list, [true, false, true]).1["example.exe"], "speakers");
+    assert!(targets(&s, &list[1..], [true; 3]).1.is_empty());
 }

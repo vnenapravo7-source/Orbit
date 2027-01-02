@@ -153,8 +153,8 @@ impl State {
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .map_err(err)?;
-            let out = worker.stdout.take().ok_or("Недоступен ответ аудиохаба")?;
-            let mut input = worker.stdin.take().ok_or("Недоступны команды аудиохаба")?;
+            let out = worker.stdout.take().ok_or("Недоступен ответ модуля «Звук»")?;
+            let mut input = worker.stdin.take().ok_or("Недоступны команды модуля «Звук»")?;
             self.router.generation = self.router.generation.wrapping_add(1);
             let generation = self.router.generation;
             let tx = self.tx.clone();
@@ -202,11 +202,17 @@ impl State {
         if page == "eq" {
             return;
         }
-        let virtual_keys = self.router.status.attached.then(|| hub::routes::virtual_endpoint_keys(items)).flatten();
+        let virtual_keys = hub::routes::virtual_keys_by_bus(items);
         let endpoints: Vec<slint::SharedString> = (0..3).map(|bus| {
-            virtual_keys.map(|keys|keys[bus].to_owned())
+            virtual_keys[bus].filter(|_| plan.virtual_devices).map(str::to_owned)
                 .or_else(||plan.target(bus,items)).unwrap_or_default().into()
         }).collect();
+        let ready = self.router.status.ready.iter().enumerate().map(|(bus, value)|
+            *value && plan.target(bus, items).as_deref() == Some(self.router.status.active[bus].as_str())
+        ).collect::<Vec<_>>();
+        if !ui.get_audio_ready().iter().eq(ready.iter().copied()) {
+            ui.set_audio_ready(Rc::new(VecModel::from(ready)).into());
+        }
         if !ui.get_audio_endpoints().iter().eq(endpoints.iter().cloned()) {
             ui.set_audio_endpoints(Rc::new(VecModel::from(endpoints)).into());
         }
@@ -353,7 +359,7 @@ impl State {
         if matches!(action, "route-cycle" | "route-cycle-all") {
             if let Err(e) = crate::route_notice::show(channel, &label, ui.get_dark(), ui.get_mint())
             {
-                eprintln!("Уведомление аудиохаба: {e}");
+                eprintln!("Уведомление модуля «Звук»: {e}");
             }
         }
         Ok(())

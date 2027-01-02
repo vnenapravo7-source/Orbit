@@ -82,10 +82,11 @@ partial class Tool
             Check(app.ProcessCmdKey(ref repeat,Keys.Space) && app.Visible,"opening key repeat");
             other.Show();
             other.Activate();
-            Application.DoEvents();
+            WaitForPreview(()=>!app.Visible);
             app.ShouldOpen(false,false,false,0);
-            Check(!app.ShouldOpen(true,true,false,0) && !app.Visible && app.decoder==null &&
-                app.picture.Image==null && app.files.Length==0,"Space after focus change, no Explorer query");
+            Check(app.decoder==null && app.picture.Image==null && app.files.Length==0 &&
+                !app.CanPreview(other.Handle),"focus change clears the preview and limits opening to Explorer");
+            Check(app.ShouldOpen(true,true,false,0),"recognize a fresh key press before checking the source window");
             Check(!app.ShouldOpen(true,true,false,0),"held Space cannot reopen");
             Message late=System.Windows.Forms.Message.Create(app.Handle,0x100,(IntPtr)32,IntPtr.Zero);
             app.ProcessCmdKey(ref late,Keys.Space);
@@ -109,7 +110,7 @@ partial class Tool
             Check(app.text.Text.Contains(phrase), "decoder delivered text "+app.text.Text.Substring(0,Math.Min(120,app.text.TextLength)));
             Check(app.TopMost && app.FormBorderStyle==FormBorderStyle.None && !app.ShowInTaskbar,"frameless topmost");
             Check(!app.hint.Visible && !app.picture.Visible,"content only");
-            Check(app.Height<400 && app.Width<850 && app.Region!=null,"short note stays compact");
+            Check(app.Height<400 && app.Width<850 && (app.Region!=null || Orbit.NativeCorners(app,true)),"short note stays compact");
             if(wait)
             {
                 var timer=app.Every(120000,Application.ExitThread);

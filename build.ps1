@@ -14,7 +14,8 @@ try {
     }
     function Build-ManagedModule($kind, $outFile, $sources) {
         $defines = if ($outFile -like "*preview.exe") { "/define:PREVIEW" } else { "/define:ORBIT" }
-        & $compiler /nologo /noconfig $defines /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources
+        $icon = if ($kind -eq "winexe" -and !($sources -like "/win32icon:*")) { @("/win32icon:assets/stools.ico") } else { @() }
+        & $compiler /nologo /noconfig $defines /nostdlib /codepage:65001 /optimize+ /platform:x64 "/target:$kind" "/out:$outFile" @refs @sources @icon
         if ($LASTEXITCODE) { throw "Compilation failed for $outFile" }
     }
     function Get-CoolingRuntime {
@@ -70,7 +71,7 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
         $inputs = @('/define:TIMER_FORK','/main:TimerApp.Program','modules/Common.cs','modules/camera/MediaUi.cs',
-            'modules/timer/Dial.cs','modules/timer/Presets.cs','modules/timer/PresetEditor.cs',
+            'modules/timer/Dial.cs','modules/timer/Presets.cs',
             'modules/timer/TaskCards.cs','modules/timer/TaskSnapshot.cs',
             'modules/timer/fork/Program.cs','modules/timer/fork/Panels.cs','/win32icon:modules/timer/fork/app.ico')
         try {
@@ -124,7 +125,10 @@ try {
             $sources += @('/define:CLEAN_ARCHIVE','/resource:modules/shared/components.tsv,sTools.Components.tsv')
         }
         if ($id -eq 'tasks') { $sources += 'modules/tasks/Rules.cs' }
-        if ($id -eq 'history') { $sources += @('/define:HISTORY_COMBINED','modules/tasks.cs','modules/tasks/Rules.cs') }
+        if ($id -eq 'history') {
+            $sources += @('/define:HISTORY_COMBINED','modules/tasks.cs','modules/tasks/Rules.cs','modules/trace.cs','modules/shared/Portable.cs')
+            $sources += @(Get-ChildItem 'modules/trace/*.cs' | ForEach-Object { $_.FullName })
+        }
         if ($id -in @('pets','timer','desktop','wall','cat')) { $sources += '/define:PRELOAD' }
         if ($id -eq 'camera') { $sources += '/define:CAMERA' }
         if ($id -eq 'trace') { $sources += '/define:STUTTOMETER_MODULE' }
@@ -144,6 +148,7 @@ try {
         if ($id -eq 'camera') { $sources += @("/resource:$bin\stools-camera-setup.exe,sTools.CameraSetup.exe","/resource:$bin\camera-source.sha256,sTools.CameraSource.sha256") }
         if ($id -eq 'studio') { $sources += @("modules/camera/DirectShow.cs","modules/camera/Effects.cs","modules/camera/MediaUi.cs") }
         if ($id -eq 'timer') { $sources += @(Build-TaskTimerFork) }
+        if ($id -eq 'weather') { $sources += @('/resource:assets/fonts/WeatherDigits.ttf,sTools.WeatherDigits.ttf','/resource:assets/fonts/OFL-Manrope.txt,sTools.WeatherDigits.OFL.txt') }
         Build-ManagedModule winexe "dist\packages\$id.exe" $sources
         if ($Test -and $id -in @('camera','studio')) {
             $entry = if ($id -eq "camera") { 'MediaCamera' } else { 'MediaStudio' }
@@ -165,6 +170,18 @@ try {
             Build-ManagedModule exe 'target/ProcessWorkspaceTests.exe' $testSources
             & './target/ProcessWorkspaceTests.exe'
             if ($LASTEXITCODE) { throw 'ProcessWorkspace tests failed' }
+        }
+        if ($Test -and $id -eq 'radial') {
+            $testSources = $sources + @('/main:RadialTests','tests/Radial.cs')
+            Build-ManagedModule exe 'target/RadialTests.exe' $testSources
+            & './target/RadialTests.exe'
+            if ($LASTEXITCODE) { throw 'Radial menu tests failed' }
+        }
+        if ($Test -and $id -eq 'weather') {
+            $testSources = $sources + @('/main:WeatherTests','tests/Weather.cs')
+            Build-ManagedModule exe 'target/WeatherTests.exe' $testSources
+            & './target/WeatherTests.exe'
+            if ($LASTEXITCODE) { throw 'Weather tests failed' }
         }
         if ($Test -and $id -eq 'timer') {
             $testSources = $sources + @('/main:TimerTests','tests/Timer.cs')

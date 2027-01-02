@@ -25,11 +25,10 @@ static class TimerDialGeometry
         return Math.Min(count-1,(int)(offset*count/360));
     }
 
-    internal static int Action(PointF p,int index,int count)
+    internal static bool LaunchZone(PointF p,int index,int count)
     {
-        if(index<0 || Sector(p,count)!=index || Radius(p)<ActionInner || Radius(p)>ActionOuter)return -1;
-        float offset=(Angle(p)-SectorBegin(index,count)+720)%360;
-        return offset<180f/count?0:1;
+        float radius=Radius(p);
+        return index>=0 && Sector(p,count)==index && radius>=ActionInner && radius<=ActionOuter;
     }
 
     internal static PointF Polar(float r,float angle)
@@ -40,8 +39,7 @@ static class TimerDialGeometry
 
 sealed class TimerDial : Control
 {
-    readonly Action<int> launch,edit;
-    readonly Action openEditor;
+    readonly Action<int> launch;
     IReadOnlyList<TimerPreset> items=new TimerPreset[0];
     int selected=-1,outer=-1;
     bool expanded,tracking,heldCenter,showActions;
@@ -58,14 +56,14 @@ sealed class TimerDial : Control
     }
 
 
-    internal TimerDial(Action<int> start,Action<int> change,Action presets)
+    internal TimerDial(Action<int> start)
     {
-        launch=start;edit=change;openEditor=presets;
+        launch=start;
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|
             ControlStyles.UserPaint|ControlStyles.Selectable|ControlStyles.ResizeRedraw,true);
         TabStop=true;
         AccessibleName="Круговой таймер";
-        AccessibleDescription="Enter открывает пресеты или запускает выбранный. Стрелки выбирают пресет, E открывает редактирование.";
+        AccessibleDescription="Стрелки выбирают пресет, Enter запускает его.";
         Cursor=Cursors.Hand;
         animation.Tick+=delegate {
             Invalidate();
@@ -107,13 +105,6 @@ sealed class TimerDial : Control
         Collapse();
     }
 
-    void Edit(int index)
-    {
-        if(index<0 || index>=items.Count) { openEditor();return; }
-        Collapse();
-        edit(index);
-    }
-
     float DialScale { get { return Math.Max(.05f,(float)Math.Min(Width,Height)/TimerDialGeometry.ReferenceSize); } }
     PointF Here(Point p) { return new PointF((p.X-Width/2f)/DialScale,(p.Y-Height/2f)/DialScale); }
 
@@ -150,7 +141,7 @@ sealed class TimerDial : Control
             TimerDialGeometry.Sector(p,items.Count)==selected)
         {
             RevealActions();
-            outer=TimerDialGeometry.Action(p,selected,items.Count);
+            outer=TimerDialGeometry.LaunchZone(p,selected,items.Count)?selected:-1;
         }
         else
         {
@@ -185,9 +176,7 @@ sealed class TimerDial : Control
         tracking=false;
         Capture=false;
         float radius=TimerDialGeometry.Radius(p);
-        if(items.Count==0 && radius<=TimerDialGeometry.Face)Edit(-1);
-        else if(action==1)Edit(target);
-        else if(action==0 || radius>=TimerDialGeometry.Inner && radius<=TimerDialGeometry.Outer && target>=0)
+        if(action>=0 || radius>=TimerDialGeometry.Inner && radius<=TimerDialGeometry.Outer && target>=0)
             Start(target);
         else if(radius>TimerDialGeometry.ActionOuter || wasCenter && radius<=TimerDialGeometry.Face)Collapse();
         else Invalidate();
@@ -226,11 +215,9 @@ sealed class TimerDial : Control
                 return true;
             case Keys.Enter:case Keys.Space:
                 if(!expanded)Expand();
-                else if(items.Count==0)openEditor();
                 else if(selected>=0)Start(selected);
-                else { selected=0;Invalidate(); }
+                else if(items.Count>0) { selected=0;Invalidate(); }
                 return true;
-            case Keys.E:Edit(selected);return true;
             case Keys.Escape:
                 if(!expanded)return false;
                 Collapse();
@@ -356,8 +343,7 @@ sealed class TimerDial : Control
             if(showActions && selected>=0)
             {
                 float start=TimerDialGeometry.SectorBegin(selected,count);
-                ArcAction(g,start,sweep/2,0,"Старт");
-                ArcAction(g,start+sweep/2,sweep/2,1,"Правка");
+                ArcAction(g,start,sweep,selected,"Старт");
             }
         }
         using(var fill=new SolidBrush(Field))g.FillEllipse(fill,Circle(TimerDialGeometry.Face));
@@ -370,7 +356,7 @@ sealed class TimerDial : Control
         else
         {
             DrawClock(g);
-            Label(g,items.Count==0?"Добавить":expanded?"Закрыть":"Пресеты",actionFont,Ink,new PointF(0,23),78);
+            Label(g,items.Count==0?"Пусто":expanded?"Закрыть":"Пресеты",actionFont,Ink,new PointF(0,23),78);
         }
     }
 

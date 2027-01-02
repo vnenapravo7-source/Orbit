@@ -417,6 +417,7 @@ pub fn start(
             cmd.env("STOOLS_HOME_QUICK", "1").stdout(Stdio::piped());
         }
     }
+    if matches!(id, "radial" | "history" | "voice" | "clicker" | "weather") { cmd.stdout(Stdio::piped()); }
     if id == "desktop" {
         cmd.env(
             "STOOLS_SMOOTH_MODE",

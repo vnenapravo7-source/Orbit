@@ -287,7 +287,11 @@ sealed class LiveCapture : IDisposable
     }
 }
 
+#if HISTORY_COMBINED
+sealed class FrameAnalysis : Orbit
+#else
 class Tool : Orbit
+#endif
 {
     readonly Stuttometer full=new Stuttometer(Root);
     Stuttometer.Host host;
@@ -317,6 +321,37 @@ class Tool : Orbit
     long latest;
     int request;
     bool closed,stopping,busy,filling;
+#if HISTORY_COMBINED
+    DateTime liveFpsAt;
+    string liveFpsProcess;
+    long liveFpsRow;
+    double liveFps=-1;
+    internal double LiveFps
+    {
+        get {return capture!=null && !capture.Finished && (DateTime.UtcNow-liveFpsAt).TotalSeconds<=3 ? liveFps : -1;}
+    }
+
+    void UpdateLiveFps()
+    {
+        if(capture==null || selected==null || selected.IsBundle || selected.Frames.Length==0)return;
+        var frames=selected.Frames;
+        long row=frames[frames.Length-1].Row;
+        if(liveFpsProcess==selected.Name && liveFpsRow==row)return;
+        liveFpsProcess=selected.Name;liveFpsRow=row;
+        double mean=frames.Skip(Math.Max(0,frames.Length-60)).Average(frame=>frame.Ms);
+        liveFps=mean>0?1000/mean:-1;
+        liveFpsAt=DateTime.UtcNow;
+    }
+
+    internal FrameAnalysis()
+    {
+        TopLevel=false;
+        FormBorderStyle=FormBorderStyle.None;
+        Dock=DockStyle.Fill;
+        StartModule();
+        Disposed+=delegate { if(!closed)StopModule(); };
+    }
+#endif
     static Label Caption(int height)
     {
         return new Label { ForeColor=MediaStyle.Sub,Dock=DockStyle.Top,Height=height,TextAlign=ContentAlignment.MiddleLeft,
@@ -390,7 +425,11 @@ class Tool : Orbit
         stop=Button("Стоп",70,StopCapture);
         summary=Button("Сводка",103,ShowSummary);
         export=Button("JSON",73,Export);
+#if HISTORY_COMBINED
+        bar.Controls.AddRange(new Control[]{open,start,stop,summary,export});
+#else
         bar.Controls.AddRange(new Control[]{original,open,start,stop,summary,export});
+#endif
         hint.SetToolTip(original,"Официальный инструмент ETW для поиска причин рывков и звуковых сбоев");
         hint.SetToolTip(open,"Открыть файл PresentMon или Stuttometer  ·  Ctrl + O");
         hint.SetToolTip(start,"Выбрать локальный PresentMon CLI 2.x для записи CSV");
@@ -416,7 +455,7 @@ class Tool : Orbit
 
         var optionsRow=MediaStyle.Row();
         optionsRow.WrapContents=false;
-        optionsRow.Controls.AddRange(new Control[]{reportName,process,threshold,live,notify,anonymous});
+        optionsRow.Controls.AddRange(new Control[]{reportName,process,threshold,live,anonymous});
         optionsRow.SizeChanged+=delegate {
             int spare=optionsRow.Width-optionsRow.Padding.Horizontal-process.Margin.Horizontal-4;
             foreach(var item in new Control[]{threshold,live,notify,anonymous})spare-=item.Width+item.Margin.Horizontal;
@@ -612,6 +651,9 @@ class Tool : Orbit
             if(profile!=selected.Profile || selected.AppliedThreshold!=threshold.Value)profile.Analyze(selected,threshold.Value);
         }
         stats.Data=selected;
+#if HISTORY_COMBINED
+        UpdateLiveFps();
+#endif
         string interval=selected.IsBundle?"События Stuttometer":selected.Count.ToString("N0")+" кадров   ·   "+selected.Profile.Title+
             (selected.Limit>0?"   "+selected.Limit.ToString("F1")+" мс":"");
         caption=interval+"   ·   Выделите интервал мышью. ПКМ сбрасывает выбор.";

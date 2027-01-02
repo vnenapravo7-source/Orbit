@@ -168,14 +168,14 @@ partial class Tool
         download.Visible=importButton.Visible=remove.Visible=!windows;
         download.Text=ready?"Проверить":"Скачать";
         remove.Enabled=!windows && File.Exists(Path.Combine(folder,model.Name));
-        locale.Visible=language.Visible=!windows && !model.Parakeet && !model.Gigaam;
+        locale.Visible=language.Visible=!windows && !model.Parakeet && !model.Gigaam && !model.Ultra;
         if(windows)summary.Text="Windows Speech · язык из системы";
         else
         {
             string needed=Cached(model)?"":model.Amount;
             var engine=LocalSpeech.EngineFor(model);
             if(!Cached(engine))needed+=(needed==""?"":" + ")+engine.Amount+" для движка";
-            summary.Text=(ready?"Установлено":needed)+(model.Gigaam?" · русский, CPU":model.Parakeet?" · автоязык":" · Whisper");
+            summary.Text=(ready?"Установлено":needed)+(model.Gigaam?" · русский, CPU":(model.Parakeet || model.Ultra)?" · автоязык":" · Whisper");
         }
         if(!windows)voiceTip.SetToolTip(summary,model.Name+" · "+model.Url);
         else voiceTip.SetToolTip(summary,"Встроенный голосовой пакет Windows");
@@ -258,7 +258,7 @@ partial class Tool
         if(closed || job!=null || Model==null)return;
         var model=Model;
         var engine=LocalSpeech.EngineFor(model);
-        string engineLabel=model.Gigaam?"Sherpa-ONNX":"whisper.cpp";
+        string engineLabel=model.Gigaam?"Sherpa-ONNX":model.Ultra?"transcribe.cpp":"whisper.cpp";
         bool check=Available(model) && !fromDisk;
         var cts=job=new CancellationTokenSource();
         UpdateUi();Report(check?"Проверка контрольных сумм…":"Подготовка файлов…");
@@ -285,15 +285,15 @@ partial class Tool
                 {
                     if(!engineValid)
                     {
-                        picker.Title=model.Gigaam ? "Архив Sherpa-ONNX · Windows x64" : "Движок whisper-bin-x64.zip · b5907";
-                        picker.Filter=model.Gigaam ? "Движок|*.tar.bz2" : "Движок|*.zip";
+                        picker.Title=model.Gigaam ? "Архив Sherpa-ONNX · Windows x64" : model.Ultra ? "Архив transcribe.cpp · Windows x64" : "Движок whisper-bin-x64.zip · b5907";
+                        picker.Filter=model.Gigaam ? "Движок|*.tar.bz2" : model.Ultra ? "Движок|*.tar.gz" : "Движок|*.zip";
                         if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
                         runtime=picker.FileName;
                     }
                     if(engineValid || !Cached(model))
                     {
                         picker.FileName="";picker.Title="Модель "+model.Name;
-                        picker.Filter=model.Gigaam ? "Модель|*.tar.bz2" : "Модель|*.bin";
+                        picker.Filter=model.Gigaam ? "Модель|*.tar.bz2" : model.Ultra ? "Модель|*.gguf" : "Модель|*.bin";
                         if(picker.ShowDialog(this)!=DialogResult.OK || closed || cts.IsCancellationRequested)return;
                         source=picker.FileName;
                     }

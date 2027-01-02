@@ -41,7 +41,10 @@ partial class Tool : Orbit
         }
     }
     LightingBridge lighting;
-    LightingDialog lightingWindow;
+    LightingPanel lightingPage;
+    Panel coolingPage;
+    MediaButton coolingTab,lightingTab;
+    Label lightingError;
     Task<OutputInventory> scan;
     FanTarget[] detectedTargets=new FanTarget[0];
     sealed class OutputInventory
@@ -58,7 +61,8 @@ partial class Tool : Orbit
     MediaButton controlFan,stopFans,remove,plus,minus;
     Settings draft;
     string editName="";
-    bool filling,stopped,refreshing,catalogReady;
+    string startupProblem;
+    bool filling,stopped,refreshing,catalogReady,inventoryRequested;
     readonly string[] presets = new[] { "Тихий", "Сбалансированный", "Усиленный", "Своя кривая" };
     long hintEnd;
     int hover=-1;
@@ -82,8 +86,7 @@ partial class Tool : Orbit
         remove=new MediaButton("Удалить",93,RemoveProfile);
         var save=new MediaButton("Сохранить",110,SaveProfile);
         var exchange=new MediaButton("Кривые из файла",159,Exchange);
-        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange,
-            new MediaButton("Подсветка",113,OpenLighting)});
+        actions.Controls.AddRange(new Control[]{profiles,save,remove,exchange});
         tips.SetToolTip(save,"Сохранить текущие настройки или создать именованный профиль");
         tips.SetToolTip(exchange,"Открыть кривую из JSON или добавить её в новую копию конфигурации FanControl");
         var controlRow=MediaStyle.Row();
@@ -145,7 +148,16 @@ partial class Tool : Orbit
         band.ValueChanged+=delegate { Edit(true); };
         delay.ValueChanged+=delegate { Edit(true); };
         hint.Dock=DockStyle.Bottom;
-        Controls.AddRange(new Control[]{layout,hint,adjustments,fanState,controlRow,actions});
+        coolingPage=new Panel {Dock=DockStyle.Fill};
+        coolingPage.Controls.AddRange(new Control[]{layout,hint,adjustments,fanState,controlRow,actions});
+        coolingTab=new MediaButton("Охлаждение",145,OpenCooling,true);
+        lightingTab=new MediaButton("Подсветка",128,OpenLighting);
+        var tabs=MediaStyle.Row();
+        tabs.Controls.AddRange(new Control[]{coolingTab,lightingTab});
+        lightingError=Caption(32);
+        lightingError.Dock=DockStyle.Fill;
+        lightingError.Visible=false;
+        Controls.AddRange(new Control[]{coolingPage,lightingError,tabs});
 
         var errors=new List<string>();
         try { draft=library.Load(); } catch (Exception e) { errors.Add(e.Message); }
@@ -170,16 +182,16 @@ partial class Tool : Orbit
         LoadSettings(draft);
         Every(500,delegate {
             CollectOutputs();
-            if (controls!=null || Visible && WindowState!=FormWindowState.Minimized) Poll(false);
+            if (controls!=null || Visible && coolingPage.Visible && scan==null &&
+                WindowState!=FormWindowState.Minimized) Poll(false);
         });
-        ScanOutputs();
-        Open();
-        if (errors.Count>0) BeginInvoke((Action)delegate { Warn(String.Join("\r\n",errors)); });
+        if (errors.Count>0) startupProblem=String.Join("\r\n",errors);
     }
 
     void ScanOutputs()
     {
         if (stopped || controls!=null || scan!=null) return;
+        inventoryRequested=true;
         fanState.Text="Поиск управляемых вентиляторов…";
         fanPicker.Enabled=controlFan.Enabled=false;
         scan=Task.Run(delegate {
@@ -192,9 +204,9 @@ partial class Tool : Orbit
                     if(!board.BoardAccess)result.Notes.Add("Для каналов платы нужен подписанный PawnIO.");
                 }
             }
-            catch(Exception e){result.Notes.Add(e.GetBaseException().Message);}
+            catch(Exception e){result.Notes.Add("Плата и контроллеры · "+e.GetBaseException().Message);}
             try{using(var gpu=new NvidiaFans())result.Targets.AddRange(gpu.Targets());}
-            catch(Exception e){result.Notes.Add(e.GetBaseException().Message);}
+            catch(Exception e){result.Notes.Add("NVIDIA NVML · "+e.GetBaseException().Message);}
             return result;
         });
     }
@@ -332,14 +344,26 @@ partial class Tool : Orbit
     {
         stopped=true;
         if (controls!=null) controls.Dispose();
-        if (lightingWindow!=null) lightingWindow.Close();
+        if (lightingPage!=null) lightingPage.Dispose();
         if (lighting!=null) lighting.Dispose();
         tips.Dispose();
         base.StopModule();
     }
+    void OpenCooling()
+    {
+        coolingTab.Highlighted=true;
+        lightingTab.Highlighted=false;
+        if(lightingPage!=null)lightingPage.Hide();
+        lightingError.Hide();
+        coolingPage.Show();
+        if(!inventoryRequested)ScanOutputs();
+    }
     void OpenLighting()
     {
-        if(lightingWindow!=null)return;
+        coolingTab.Highlighted=false;
+        lightingTab.Highlighted=true;
+        coolingPage.Hide();
+        if(lightingPage!=null){lightingPage.Show();return;}
         try
         {
             if(lighting==null)
@@ -347,19 +371,28 @@ partial class Tool : Orbit
                 var args=Environment.GetCommandLineArgs();
                 int parent;
                 if(args.Length<2 || !Int32.TryParse(args[1],out parent) || parent<=0)
-                    throw new InvalidOperationException("Откройте «Охлаждение» из каталога sTools.");
+                    throw new InvalidOperationException("Откройте «Охлаждение и подсветку» из каталога sTools.");
                 lighting=new LightingBridge(HostPath(parent));
             }
-            using(lightingWindow=new LightingDialog(lighting,Path.Combine(Root,"lighting-presets.json")))
-                lightingWindow.ShowDialog(this);
+            lightingPage=new LightingPanel(lighting,Path.Combine(Root,"lighting-presets.json"));
+            lightingError.Hide();
+            Controls.Add(lightingPage);
+            Controls.SetChildIndex(lightingPage,0);
+            lightingPage.Scan();
         }
-        catch(Exception e){fanState.Text=e.GetBaseException().Message;}
-        finally{lightingWindow=null;}
+        catch(Exception e){lightingError.Text=e.GetBaseException().Message;lightingError.Show();}
     }
     protected override void Open()
     {
         Reveal();
-        Poll(true);
+        if(startupProblem!=null)
+        {
+            string message=startupProblem;
+            startupProblem=null;
+            Warn(message);
+        }
+        if(!inventoryRequested && coolingPage.Visible)ScanOutputs();
+        else if(coolingPage.Visible && scan==null)Poll(true);
     }
 
     Settings Current()

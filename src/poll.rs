@@ -20,6 +20,7 @@ type Token = Arc<AtomicBool>;
 pub enum ReadKind {
     Regular,
     DisplayScan,
+    DisplayContrast,
     AudioDefaults,
 }
 struct Process {
@@ -133,7 +134,7 @@ fn request(
     r: Request,
     cancel: &AtomicBool,
     deadline: Instant,
-) -> Output {
+) -> Result<Output, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Опрос отменён".into());
     }
@@ -144,7 +145,7 @@ fn request(
     if id != "audio" || result.is_err() {
         *process = None;
     }
-    result?
+    result
 }
 fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<Event>) {
     let mut process = None;
@@ -167,6 +168,7 @@ fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<
         let (r, cancel) = job;
         let kind = match (id.as_str(), r.action.as_str()) {
             ("brightness", "scan") => ReadKind::DisplayScan,
+            ("brightness", "contrast-read" | "contrast-set") => ReadKind::DisplayContrast,
             ("audio", "prefer-virtual") => ReadKind::AudioDefaults,
             _ => ReadKind::Regular,
         };
@@ -174,7 +176,7 @@ fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<
         let mut result = request(&mut process, &id, r, &cancel, deadline);
         if kind == ReadKind::DisplayScan
             && Instant::now() < deadline
-            && !matches!(&result,Ok(items) if !items.is_empty())
+            && matches!(&result, Ok(reply) if !matches!(reply, Ok(items) if !items.is_empty()))
             && !cancel.load(Ordering::Acquire)
         {
             let fallback = request(
@@ -187,7 +189,7 @@ fn supervise(id: String, rx: mpsc::Receiver<(Request, Token)>, tx: mpsc::Sender<
                 &cancel,
                 deadline,
             );
-            if matches!(&fallback,Ok(items) if !items.is_empty()) {
+            if matches!(&fallback, Ok(Ok(items)) if !items.is_empty()) || fallback.is_err() {
                 result = fallback;
             }
         }

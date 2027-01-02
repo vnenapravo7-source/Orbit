@@ -8,8 +8,47 @@ use windows::{
     },
 };
 thread_local! {static ROOT:std::cell::RefCell<Option<slint::Weak<crate::Hub>>>=const{std::cell::RefCell::new(None)};}
+pub(crate) fn client_animations() -> bool {
+    let mut enabled = windows::core::BOOL(0);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut windows::core::BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok() && enabled.as_bool()
+}
 unsafe extern "system" fn handler(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DISPLAYCHANGE
+        || msg == WM_POWERBROADCAST && wp.0 == PBT_APMRESUMEAUTOMATIC as usize
+    {
+        ROOT.with(|r| {
+            if let Some(weak) = r.borrow().as_ref() {
+                let _ = weak.upgrade_in_event_loop(|ui| {
+                    ui.invoke_action("display-environment-changed".into(), "".into(), 0);
+                });
+            }
+        });
+    }
+    if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETCLIENTAREAANIMATION.0 as usize {
+        ROOT.with(|r| {
+            if let Some(ui) = r.borrow().as_ref().and_then(slint::Weak::upgrade) {
+                ui.global::<crate::Theme>().set_motion(client_animations());
+            }
+        });
+    }
     if msg == WM_APP + 1 {
+        if wp.0 == 6 {
+            let pid = lp.0 as i32;
+            ROOT.with(|r| {
+                if let Some(weak) = r.borrow().as_ref() {
+                    let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_action("module-keys-pid".into(), "".into(), pid));
+                }
+            });
+            return LRESULT(0);
+        }
         let page = match wp.0 {
             1 => "audio",
             2 => "battery",

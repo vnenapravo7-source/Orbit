@@ -1,4 +1,4 @@
-//! Only an active isochronous transfer can open a physical endpoint.
+//! Only an active isochronous transfer starts a physical endpoint.
 //! WASAPI objects and filter state stay on their owning MTA thread.
 use super::*;
 use crate::virtualbus::wire::Audio;
@@ -8,7 +8,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Route {
-    target: String,
+    pub target: String,
     mic: bool,
     bus: usize,
     ceiling: u8,
@@ -25,7 +25,6 @@ impl Route {
             })
             .and_then(|it| settings.profiles.get(&it.0));
         let hardware = settings.profiles.get(target).cloned().unwrap_or_default();
-        let global = settings.profiles.get("global").cloned().unwrap_or_default();
         let stages = if mic {
             // Run voice preprocessing once. Bypassing the hardware EQ must not
             // bypass the virtual microphone, nor should a disabled virtual
@@ -48,7 +47,7 @@ impl Route {
             second.gate = 0;
             [pre, first, second]
         } else {
-            [global, endpoint.cloned().unwrap_or_default(), hardware]
+            [Profile::default(), endpoint.cloned().unwrap_or_default(), hardware]
         };
         Self {
             mic,
@@ -180,11 +179,13 @@ pub struct Bridge {
     rx: mpsc::Receiver<Route>,
     retry: Instant,
     error: Arc<Mutex<String>>,
+    ready_target: Arc<Mutex<Option<String>>>,
 }
 impl Bridge {
     pub fn new(
         rx: mpsc::Receiver<Route>,
         error: Arc<Mutex<String>>,
+        ready_target: Arc<Mutex<Option<String>>>,
         outputs: mixer::Outputs,
     ) -> Self {
         Self {
@@ -194,14 +195,16 @@ impl Bridge {
             rx,
             retry: Instant::now(),
             error,
+            ready_target,
         }
     }
-    fn transfer(&mut self, src: &[u8], dst: &mut [u8]) {
+    fn update_route(&mut self) {
         if let Some(update) = self.rx.try_iter().last() {
             if self.route.target != update.target {
                 self.link = None;
                 self.retry = Instant::now();
                 self.error.lock().unwrap().clear();
+                *self.ready_target.lock().unwrap() = None;
             } else if let Some(link) = self.link.as_mut() {
                 link.ceiling = update.ceiling;
                 for (i, p) in update.stages.iter().enumerate() {
@@ -212,22 +215,66 @@ impl Bridge {
             }
             self.route = update;
         }
-        if self.route.target.is_empty() || self.retry > Instant::now() {
+    }
+
+    fn failed(&mut self, error: impl std::fmt::Display) {
+        self.link = None;
+        self.retry = Instant::now() + Duration::from_secs(2);
+        *self.ready_target.lock().unwrap() = None;
+        *self.error.lock().unwrap() = format!("Проверьте доступ к аудиоустройству ({error})");
+    }
+
+    fn confirm_target(&self) {
+        self.error.lock().unwrap().clear();
+        *self.ready_target.lock().unwrap() = Some(self.route.target.clone());
+    }
+
+    fn probe(&mut self) {
+        if self.route.target.is_empty() || self.retry > Instant::now() ||
+            self.ready_target.lock().unwrap().is_some() {
             return;
         }
         let result = unsafe {
             (|| -> Result<()> {
+                let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let flow = if self.route.mic { eCapture } else { eRender };
+                let endpoint = device(&enumerator, &self.route.target, flow)?;
+                if identity::label(&enumerator, &endpoint).map_or(true, |s| virtual_id(&s).is_some()) {
+                    return Err("Для маршрута нужно физическое аудиоустройство".into());
+                }
+                let client = open(&endpoint)?;
+                if self.route.mic {
+                    let _: IAudioCaptureClient = client.0.GetService()?;
+                } else {
+                    let _: IAudioRenderClient = client.0.GetService()?;
+                }
+                Ok(())
+            })()
+        };
+        match result {
+            Ok(()) => self.confirm_target(),
+            Err(error) => self.failed(error),
+        }
+    }
+
+    fn transfer(&mut self, src: &[u8], dst: &mut [u8]) {
+        self.update_route();
+        if self.route.target.is_empty() || self.retry > Instant::now() {
+            return;
+        }
+        let opening = self.link.is_none();
+        let result = unsafe {
+            (|| -> Result<()> {
                 if self.link.is_none() {
                     self.link = Some(Link::open(&self.route, &self.outputs)?);
-                    self.error.lock().unwrap().clear();
                 }
                 self.link.as_mut().unwrap().transfer(src, dst)
             })()
         };
-        if let Err(e) = result {
-            self.link = None;
-            self.retry = Instant::now() + Duration::from_secs(2);
-            *self.error.lock().unwrap() = format!("Проверьте доступ к аудиоустройству ({e})");
+        match result {
+            Ok(()) if opening => self.confirm_target(),
+            Ok(()) => {}
+            Err(error) => self.failed(error),
         }
     }
 }
@@ -241,9 +288,11 @@ impl Audio for Bridge {
     fn idle(&mut self) {
         if let Some(mut link) = self.link.take() {
             if let Err(e) = unsafe { link.finish() } {
-                *self.error.lock().unwrap() = format!("Не удалось завершить воспроизведение ({e})");
+                self.failed(e);
             }
         }
+        self.update_route();
+        self.probe();
     }
 }
 #[cfg(test)]
@@ -314,7 +363,7 @@ mod tests {
         }
     }
     #[test]
-    fn global_and_hardware_gains_apply_to_playback_only() {
+    fn playback_uses_only_the_channel_and_device_eq() {
         let mut s = Settings::default();
         for key in ["global", "out:key", "out:v"] {
             s.profiles.insert(
@@ -336,7 +385,7 @@ mod tests {
         for p in &r.stages {
             Processor::new(p, false).process(&mut test);
         }
-        assert!((test[BLOCK - 1][1] - 0.06295).abs() < 0.0001);
+        assert!((test[BLOCK - 1][1] - 0.12559).abs() < 0.0001);
         let mic = Route::from(&s, &items, 2, "in:key");
         assert!(mic.stages.iter().all(|p| p.preamp == 0));
     }

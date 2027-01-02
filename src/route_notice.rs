@@ -140,7 +140,7 @@ unsafe fn paint(hwnd: HWND) {
             SelectObject(dc, old);
             let _ = DeleteObject(font.into());
         };
-        text("Аудиохаб", px(37), 15, right - px(20), 14, 600, secondary);
+        text("Звук", px(37), 15, right - px(20), 14, 600, secondary);
         text(
             "×",
             (area.right - px(28)).max(0),
@@ -183,7 +183,7 @@ pub fn show(channel: &str, device: &str, dark: bool, mint: bool) -> Result<()> {
             None => CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 class,
-                w!("sTools · Аудиохаб"),
+                w!("sTools · Звук"),
                 WS_POPUP,
                 0,
                 0,

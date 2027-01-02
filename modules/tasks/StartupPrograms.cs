@@ -19,6 +19,12 @@ partial class Tool
     {
         using(var window=new StartupWindow())window.ShowDialog(WorkspaceOwner);
     }
+#if HISTORY_COMBINED
+    internal static Control StartupPage()
+    {
+        return new StartupWindow(true);
+    }
+#endif
 
     sealed class StartupWindow : Orbit
     {
@@ -31,7 +37,7 @@ partial class Tool
         StartupPrograms.Snapshot snapshot;
         bool busy;
 
-        internal StartupWindow()
+        internal StartupWindow(bool embedded=false)
         {
             Text="sTools · Автозагрузка";
             ClientSize=new Size(810,490);
@@ -48,7 +54,14 @@ partial class Tool
             actions.Controls.AddRange(new Control[]{filter,refresh,settings});
             Controls.AddRange(new Control[]{table,status,actions});
             filter.Edit.TextChanged+=delegate{table.ToStart();Render();};
-            Shown+=delegate{RefreshItems();};
+            if(embedded)
+            {
+                TopLevel=false;
+                FormBorderStyle=FormBorderStyle.None;
+                Dock=DockStyle.Fill;
+                VisibleChanged+=delegate{if(Visible)RefreshItems();};
+            }
+            else Shown+=delegate{RefreshItems();};
         }
 
         async void RefreshItems()

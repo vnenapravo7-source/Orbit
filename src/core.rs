@@ -6,6 +6,7 @@ pub struct Module(
     pub &'static str,
 );
 pub const CATALOG: &[Module] = &[
+    Module("radial", "Радиальное меню", "Два уровня действий, хоткей и пресеты", "Radial menu"),
     Module(
         "audio",
         "Звук",
@@ -20,7 +21,7 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "desktop",
-        "Панель",
+        "Кастомная панель задач",
         "Smooth · панель, Пуск и Alt+Tab",
         "Smooth",
     ),
@@ -38,7 +39,7 @@ pub const CATALOG: &[Module] = &[
     ),
     Module(
         "history",
-        "Процессы и история",
+        "Диспетчер задач",
         "Список процессов, журнал запусков и уведомления",
         "AppControl Argus",
     ),
@@ -57,7 +58,7 @@ pub const CATALOG: &[Module] = &[
     Module(
         "preview",
         "Быстрый просмотр",
-        "Файлы в Проводнике по пробелу",
+        "Предпросмотр файлов при нажатии Space (пробел)",
         "QuickLook",
     ),
     Module(
@@ -84,7 +85,7 @@ pub const CATALOG: &[Module] = &[
         "Речь в текст, автосмена RU ↔ EN и перевод",
         "Handy, Clover",
     ),
-    Module("convert", "Конвертер", "Фото, видео и документы", "Filee"),
+    Module("convert", "Конвертер", "Удерживайте Ctrl при перетаскивании файла", "Filee"),
     Module(
         "trace",
         "Анализ FPS",
@@ -121,6 +122,7 @@ pub const CATALOG: &[Module] = &[
         "Круговой таймер, быстрые пресеты и отсчёт в трее",
         "Task Timer Pomodoro",
     ),
+    Module("weather", "Погода", "Прогноз на сегодня, неделю и месяц", "Open-Meteo"),
 ];
 pub fn available(id: &str) -> bool {
     CATALOG.iter().any(|m| m.0 == id)

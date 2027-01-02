@@ -1,45 +1,59 @@
-import {RouteRow,Theme,Txt,ScrollPane,FlatButton} from "controls.slint";
+import {RouteRow,Theme,SoundTone,Txt,ScrollPane,Drop} from "controls.slint";
 
 export component RouteLane inherits VerticalLayout {
     in property<int> bus;
-    in property<string> name;
-    in property<bool> header:true;
     in property<[RouteRow]> primary;
     in property<[RouteRow]> excluded;
     callback action(string,string,int);
-    spacing:6px;
-    if root.header:HorizontalLayout{height:34px;spacing:5px;
-        Txt{text:root.name;font-size:16px;font-weight:600;horizontal-stretch:1;}
-        FlatButton{width:93px;label:"Переключить";hit=>{root.action("route-cycle","",root.bus);}}
-    }
+    private property<bool> drag-on-excluded;
+    private property<bool> dragging;
     pane:=ScrollPane{
         property<length> row-height:47px;
         property<length> separator-y:max(1,root.primary.length)*self.row-height;
         property<length> excluded-y:self.separator-y + 32px;
-        viewport-height:self.excluded-y + max(1,root.excluded.length)*self.row-height;
-        if root.primary.length==0:Txt{x:8px;y:0px;height:pane.row-height;text:"Перетащите устройство сюда";font-size:12px;color:Theme.sub;}
+        viewport-height:self.excluded-y + root.excluded.length*self.row-height;
+        if root.primary.length==0:Txt{x:8px;y:0px;height:pane.row-height;text:"Приоритет пуст";font-size:12px;color:Theme.sub;}
         for row[i] in root.primary:Rectangle{
             y:i*pane.row-height;width:pane.visible-width - 3px;height:pane.row-height - 4px;
-            border-radius:9px;border-width:1px;border-color:grip.pressed ? Theme.accent:Theme.edge;
-            background:row.selected ? Theme.tint:Theme.high;
-            Txt{x:9px;y:2px;height:23px;width:parent.width - 18px;font-size:13px;font-weight:600;text:row.title;}
-            Txt{x:9px;y:24px;height:15px;text:row.selected ? "Выбрано":row.online ? "В резерве":"Отключено";font-size:11px;color:Theme.sub;}
+            border-radius:10px;border-width:1px;border-color:grip.pressed ? Theme.accent:transparent;
+            background:row.selected ? SoundTone.selection:Theme.base;
+            opacity:grip.pressed ? 0.62:1;
+            animate opacity{duration:Theme.motion ? 140ms:0ms;}
+            Txt{x:6px;width:14px;text:"⠿";color:Theme.sub;}
+            Txt{x:23px;y:2px;height:23px;width:parent.width - 56px;font-size:13px;font-weight:600;overflow:elide;text:row.title;}
+            Txt{x:23px;y:24px;height:15px;text:row.selected ? "Выбрано":row.online ? "В резерве":"Отключено";font-size:11px;
+                color:row.selected ? Theme.accent:Theme.sub;}
             grip:=TouchArea{mouse-cursor:grab;
+                moved=>{if self.pressed {
+                    if abs(self.mouse-y - self.pressed-y)>5px {root.dragging=true;}
+                    root.drag-on-excluded=self.mouse-y + parent.y>=pane.separator-y;
+                }}
                 pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {
                     let drop=grip.mouse-y + parent.y;
+                    root.dragging=false;
+                    root.drag-on-excluded=false;
                     if abs(grip.mouse-y - grip.pressed-y)>5px {
                         if drop>=pane.separator-y {root.action("route-drop",row.key,root.bus*10000 + 5000 + max(0,floor((drop - pane.excluded-y)/pane.row-height)));}
                         else {root.action("route-drop",row.key,root.bus*10000 + max(0,floor(drop/pane.row-height)));}
                     }
-                }}
-            }}
-        Rectangle{x:3px;y:pane.separator-y + 6px;width:pane.visible-width - 6px;height:1px;background:Theme.edge;}
-        Txt{x:7px;y:pane.separator-y + 9px;height:21px;text:"Исключённые";font-weight:600;font-size:12px;color:Theme.sub;}
-        if root.excluded.length==0:Txt{x:8px;y:pane.excluded-y;height:pane.row-height;text:"Перетащите устройство сюда";font-size:12px;color:Theme.sub;}
+                }else if e.kind==PointerEventKind.cancel {root.dragging=false;root.drag-on-excluded=false;}}
+            }
+            Drop{x:parent.width - 30px;y:(parent.height - self.height)/2;width:24px;height:23px;icon-only:true;quiet:true;label:"Приоритет устройства";align-right:true;
+                menu-width:143px;options:["Первым","Исключить"];current:-1;
+                pick(n)=>{root.action("route-drop",row.key,root.bus*10000+(n==1 ? 5000:0));}}
+        }
+        Rectangle{x:0;y:pane.separator-y;width:pane.visible-width;height:pane.viewport-height - self.y;
+            border-radius:8px;background:root.drag-on-excluded ? SoundTone.selection.with-alpha(0.7):transparent;
+            animate background {duration:Theme.motion ? 140ms:0ms;}
+        }
+        if root.excluded.length>0 || root.dragging:
+            Txt{x:7px;y:pane.separator-y + 6px;height:22px;text:"Исключённые";font-weight:600;font-size:12px;
+                color:root.drag-on-excluded ? Theme.accent:Theme.sub;}
         for row[i] in root.excluded:Rectangle{
             y:pane.excluded-y + i*pane.row-height;width:pane.visible-width - 3px;height:pane.row-height - 4px;
-            border-radius:9px;border-width:1px;border-color:excluded-grip.pressed ? Theme.accent:Theme.edge;background:Theme.high;
-            Txt{x:9px;width:parent.width - 18px;text:row.title;font-size:13px;color:Theme.sub;}
+            border-radius:10px;border-width:1px;border-color:excluded-grip.pressed ? Theme.accent:transparent;background:Theme.base;
+            Txt{x:6px;width:14px;text:"⠿";color:Theme.sub;}
+            Txt{x:23px;width:parent.width - 56px;overflow:elide;text:row.title;font-size:13px;color:Theme.sub;}
             excluded-grip:=TouchArea{mouse-cursor:grab;
                 pointer-event(e)=>{if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {
                     let drop=excluded-grip.mouse-y + parent.y;
@@ -48,6 +62,10 @@ export component RouteLane inherits VerticalLayout {
                         else {root.action("route-drop",row.key,root.bus*10000 + max(0,floor(drop/pane.row-height)));}
                     }
                 }}
-            }}
+            }
+            Drop{x:parent.width - 30px;y:(parent.height - self.height)/2;width:24px;height:23px;icon-only:true;quiet:true;label:"Приоритет устройства";align-right:true;
+                menu-width:143px;options:["Вернуть в приоритет"];current:-1;
+                pick(n)=>{root.action("route-drop",row.key,root.bus*10000);}}
+        }
     }
 }

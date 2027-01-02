@@ -270,14 +270,16 @@ impl State {
         self.fly.set_matrix(ui.get_matrix());
         self.fly.set_sync(ui.get_sync());
         self.fly.set_step(ui.get_step());
-        self.fly.set_message("Поиск экранов…".into());
-        self.fly.set_warning(false);
+        if self.display_refresh.scan_on_open(std::time::Instant::now()) {
+            self.fly.set_message("Поиск экранов…".into());
+            self.fly.set_warning(false);
+        }
         self.update_panel();
         self.refresh_panel();
         self.fly.show().map_err(err)?;
         chrome::popup(&self.fly, 19);
         self.refresh_panel();
-        self.request(ui, "brightness", Request::default());
+        self.refresh_displays_on_open(ui);
         Ok(())
     }
 
@@ -511,6 +513,10 @@ impl State {
 
         ui.set_minimum(self.pref(&format!("lo/{key}"), 0));
         ui.set_maximum(self.pref(&format!("hi/{key}"), 100));
+        ui.set_display_contrast(-1);
+        if key.starts_with("ddc:") {
+            self.request(ui, "brightness", Request { action: "contrast-read".into(), key: key.to_owned(), ..Default::default() });
+        }
         ui.set_display_edit_open(true);
         Ok(())
     }

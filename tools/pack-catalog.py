@@ -19,10 +19,10 @@ def main():
     args = parser.parse_args()
 
     manifest = Path(__file__).resolve().parents[1] / "packages.sha256"
-    files = sorted(
+    files = sorted({
         name for _, name in (line.split("  ", 1) for line in manifest.read_text().splitlines())
         if name != "layout.exe"
-    )
+    } | {"radial.exe", "weather.exe"})
     native = {"audio.exe", "battery.exe", "brightness.exe"}
     archives = args.output / "catalog-packages"
     archives.mkdir(parents=True, exist_ok=True)

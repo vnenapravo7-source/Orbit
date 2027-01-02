@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 
 partial class Tool
 {
-    const int CardLimit=8;
+    const int CardLimit=32;
     BlockingCollection<string> quickSnapshots;
     string lastQuickSnapshot;
 
@@ -48,26 +48,30 @@ partial class Tool
         public string location {get;set;}
         public int mode {get;set;}
         public bool ready {get;set;}
+        public bool color {get;set;}
         internal CardFavorite(Target target){Target=target;}
     }
 
-    IEnumerable<CardFavorite> CardFavorites()
+    IEnumerable<CardFavorite> CardFavorites(bool all=false)
     {
         if(!connected || data==null || stopping)yield break;
-        foreach(var target in data.Items.Values.Where(t=>Favorite(t) && !Hidden(t)).OrderBy(t=>t.Title).ThenBy(t=>t.Key))
+        foreach(var target in data.Items.Values.Where(t=>(all || Favorite(t)) && !Hidden(t))
+            .OrderBy(t=>!Favorite(t)).ThenBy(t=>t.Title).ThenBy(t=>t.Key))
         {
             int mode;
+            bool color=!target.Scenario && target.CanChange &&
+                SettingsFor(target).Any(setting=>setting.Type==ColorType && setting.Instance=="hsv");
             if(target.Scenario)mode=2;
             else
             {
                 var function=Switch(target.Data);
-                if(function==null)continue;
-                bool? active=State(function);
-                mode=active.HasValue?(active.Value?1:0):3;
+                if(function==null && !color)continue;
+                bool? active=function==null?null:State(function);
+                mode=function==null?4:active.HasValue?(active.Value?1:0):3;
             }
             yield return new CardFavorite(target){
                 id=FavoriteKey(target.Key),title=CardText(target.Name),location=CardText(target.Location),
-                mode=mode,ready=Current(target) && (target.Scenario?Available(target.Data):target.CanChange)
+                mode=mode,color=color,ready=Current(target) && (target.Scenario?Available(target.Data):target.CanChange)
             };
         }
     }
@@ -80,7 +84,7 @@ partial class Tool
     void PublishQuickSnapshot()
     {
         if(quickSnapshots==null)return;
-        var rows=CardFavorites().Take(CardLimit).ToArray();
+        var rows=CardFavorites(true).Take(CardLimit).ToArray();
         string line=new JavaScriptSerializer().Serialize(rows);
         if(line==lastQuickSnapshot)return;
         lastQuickSnapshot=line;
@@ -92,7 +96,7 @@ partial class Tool
     void RunFavorite(string request)
     {
         if(String.IsNullOrEmpty(request) || request.Length!=65)return;
-        var item=CardFavorites().Take(CardLimit).FirstOrDefault(row=>row.id==request.Substring(1));
+        var item=CardFavorites(true).Take(CardLimit).FirstOrDefault(row=>row.id==request.Substring(1));
         if(item==null || !item.ready)
         {
             PublishQuickSnapshot();
@@ -106,8 +110,15 @@ partial class Tool
     {
         if(item==null || !item.ready)return null;
         if(verb=='S' && item.mode==2)return Command.Scenario(item.Target.Id);
-        if((verb=='0' || verb=='1') && item.mode!=2 && item.mode!=(verb-'0'))
+        if((verb=='0' || verb=='1') && item.mode!=2 && item.mode<4 && item.mode!=(verb-'0'))
             return Command.Action(item.Target,Power,"on",verb=='1');
+        if(verb>='A' && verb<='F' && item.color)
+        {
+            int[] hue={0,37,115,192,270,0};
+            return Command.Action(item.Target,ColorType,"hsv",new Dictionary<string,object>{
+                {"h",hue[verb-'A']},{"s",verb=='F'?0:100},{"v",100}
+            });
+        }
         return null;
     }
 }

@@ -22,6 +22,7 @@ export component Navigation inherits Rectangle {
     in property<bool> update;
     callback nav(string);
     callback action(string,string,int);
+    callback theme-toggle(length,length);
     height:64px;horizontal-stretch:1;min-width:0px;
     in property<bool> compact;
     // The full unoccupied strip, logo and spaces between tabs are drag targets.
@@ -35,7 +36,9 @@ export component Navigation inherits Rectangle {
             y:16px;width:36px;label:"Вернуться в каталог";code:"back";selected:true;hit=>{root.nav("");}
         }
         Rectangle{horizontal-stretch:1;}
-        Switch{y:19px;theme:true;label:Theme.dark ? "Светлая тема":"Тёмная тема";on:Theme.dark;hit=>{root.action("theme","",0);}}
+        Switch{y:19px;theme:true;label:Theme.dark ? "Светлая тема":"Тёмная тема";on:Theme.dark;hit=>{
+            root.theme-toggle(self.absolute-position.x + self.width/2, self.absolute-position.y + self.height/2);
+        }}
         ToolButton{y:16px;label:"Настройки";code:"settings";selected:root.page=="settings";dot:root.update;hit=>{root.nav("settings");}}
         ToolButton{y:16px;label:"Выйти из sTools";code:"exit";hit=>{root.action("exit","",0);}}
         Rectangle{width:1px;y:20px;height:24px;background:Theme.edge;}
@@ -57,11 +60,14 @@ export component Appearance inherits ScrollPane {
     in property<bool> overview;
     in property<int> cols;
     callback action(string,string,int);
+    callback theme-toggle(length,length);
     viewport-height:208px;
     VerticalLayout{x:6px;y:4px;width:root.visible-width - 12px;height:194px;spacing:10px;
         HorizontalLayout{height:36px;spacing:12px;
             Txt{text:"Тёмная тема";horizontal-stretch:1;}
-            Switch{theme:true;on:Theme.dark;label:"Тёмная тема";hit=>{root.action("theme","",0);}}
+            Switch{theme:true;on:Theme.dark;label:"Тёмная тема";hit=>{
+                root.theme-toggle(self.absolute-position.x + self.width/2, self.absolute-position.y + self.height/2);
+            }}
         }
         HorizontalLayout{height:38px;spacing:12px;
             Txt{text:"Шрифт";horizontal-stretch:1;}
@@ -126,32 +132,82 @@ component SummaryCard inherits Rectangle {
         }
     }
     if root.slider:Rail{x:13px;y:parent.height - 30px;width:parent.width - 26px;
-        step:root.slot==0 ? 2:5;value:root.device.level;tint:root.tone;live:true;small:true;
+        step:root.slot==0 ? 2:5;value:root.device.level;tint:root.tone;live:root.slot==0;small:true;
         track:root.tone.with-alpha(0.24);grip:root.inverted ? Theme.primary:Theme.high;
         label:root.card.title+" · "+root.device.name;set(v)=>{root.change(v);}}
+}
+
+component CardSignal inherits Rectangle {
+    in property<Card> card;
+    in property<[Device]> devices;
+    in property<bool> camera-live;
+    in property<int> favorites;
+    in property<int> activity:-1;
+    private property<bool> device-kind:card.id=="audio" || card.id=="brightness" || card.id=="battery";
+    private property<bool> measured:card.active && device-kind && devices.length>0;
+    private property<bool> camera:card.id=="camera";
+    private property<bool> home:card.id=="home";
+    private property<bool> meter:card.active && activity>=0 && (card.id=="voice" || card.id=="history");
+    out property<string> reading:measured ?
+        (card.id=="battery" ? "Заряд " : card.id=="brightness" ? "Яркость " : "Громкость ") + devices[0].level+"%" :
+        root.meter ? (card.id=="voice" ? "Вход " : "ЦП ")+activity+"%" :
+        card.active && card.id=="clicker" && activity>=0 ? "Клики · "+activity :
+        card.active && card.id=="weather" && activity>=0 ? "Погода · "+(activity - 100)+"°C" :
+        card.active && camera && camera-live ? "Камера активна" :
+        card.active && home && favorites>0 ? "Устройства · "+favorites : "";
+
+    visible:reading!="";
+    clip:true;
+    border-radius:7px;
+    background:Theme.base;
+    if root.measured || root.meter:Rectangle {
+        x:5px;y:(parent.height - self.height)/2;width:parent.width - 10px;height:5px;
+        border-radius:3px;background:Theme.edge;
+        Rectangle{
+            x:0;y:0;width:parent.width * clamp(root.measured ? root.devices[0].level : root.activity,0,100)/100;
+            height:parent.height;border-radius:3px;
+            background:root.measured && root.devices[0].muted ? Theme.low : Theme.accent;
+            animate width,background { duration:Theme.motion ? 230ms:0ms; }
+        }
+    }
+    if !root.measured && !root.meter && root.reading!="":Glyph {
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+        code:root.card.id;width:14px;height:14px;colorize:Theme.accent;
+    }
 }
 
 component CatalogCard inherits Rectangle {
     in property<Card> card;
     in property<bool> selected;
     in property<bool> cleaning;
+    in property<[Device]> signals;
+    in property<bool> camera-live;
+    in property<int> favorites;
+    in property<int> activity:-1;
     callback inspect();
     callback install();
     callback toggle();
     callback open();
+    callback edit-keys();
     private property<bool> busy:card.stopping || card.installing;
     private property<bool> room-for-icon:self.width>=210px;
-    accessible-role:button;accessible-label:card.title+" · "+card.info;accessible-action-default=>{inspect();}
+    accessible-role:button;accessible-label:card.title+" · "+card.info+
+        (indicator.reading!="" ? " · "+indicator.reading:"");accessible-action-default=>{inspect();}
     Rectangle{border-radius:16px;border-width:1px;
         border-color:root.selected || keys.has-focus || tap.has-hover ? Theme.accent : Theme.edge;
         background:root.selected ? Theme.tint : tap.has-hover ? Theme.hover : Theme.high;}
     if root.room-for-icon:Rectangle{x:12px;y:11px;width:32px;height:32px;border-radius:10px;background:Theme.tint;
         Glyph{code:root.card.id;width:17px;colorize:Theme.accent;}}
     Txt{x:root.room-for-icon ? 52px:12px;y:9px;width:parent.width - self.x - (root.card.installed ? 60px:9px);height:38px;text:root.card.title;font-size:14px;font-weight:600;wrap:word-wrap;}
-    Txt{x:12px;y:48px;width:parent.width - 24px;height:34px;text:root.card.info;
-        color:Theme.sub;font-size:12px;wrap:word-wrap;}
-    Rectangle{x:12px;y:86px;width:parent.width - 24px;height:1px;background:Theme.edge;}
-    Txt{x:12px;y:91px;height:29px;width:parent.width - 74px;
+    Txt{x:12px;y:48px;width:parent.width - 24px;height:indicator.reading!="" ? 34px:56px;
+        overflow:elide;text:root.card.error=="" ? root.card.info : root.card.error;
+        color:root.card.error=="" ? Theme.sub : Theme.danger;font-size:12px;wrap:word-wrap;}
+    indicator:=CardSignal{x:12px;y:86px;width:44px;height:20px;card:root.card;
+        devices:root.signals;camera-live:root.camera-live;favorites:root.favorites;activity:root.activity;}
+    Txt{x:64px;y:85px;height:22px;width:parent.width - 76px;overflow:elide;
+        text:indicator.reading;color:Theme.sub;font-size:12px;}
+    Rectangle{x:12px;y:parent.height - 40px;width:parent.width - 24px;height:1px;background:Theme.edge;}
+    Txt{x:12px;y:parent.height - 37px;height:29px;width:parent.width - 74px;overflow:elide;
         text:root.card.stopping ? "Выключение…" : root.card.installing ? "Установка…" : !root.card.installed ? root.card.size : root.card.active ? "Включён":"Выключен";
         color:root.card.active ? Theme.accent : Theme.sub;font-size:12px;}
     keys:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.inspect();return accept;}return reject;}}
@@ -162,9 +218,14 @@ component CatalogCard inherits Rectangle {
     if !root.busy && root.card.ready && !root.card.installed:ToolButton{
         x:parent.width - self.width - 11px;y:parent.height - 38px;
         code:"download";label:"Скачать "+root.card.title;selected:true;hit=>{root.install();}}
-    if !root.busy && root.card.installed && root.card.id=="desktop":ToolButton{
-        x:parent.width - self.width - 11px;y:parent.height - 38px;
-        code:"settings";label:"Настройки панели Smooth";hit=>{root.open();}}
+    if !root.busy && root.card.installed && (root.card.id=="preview" || root.card.id=="studio" ||
+      root.card.id=="desktop" || root.card.id=="history" || root.card.id=="convert" || root.card.id=="weather"):ToolButton{
+        x:parent.width - self.width - (root.card.id=="preview" || root.card.id=="convert" ? 11px:94px);
+        y:parent.height - 38px;code:"keyboard";label:"Клавиши модуля";hit=>{root.edit-keys();}}
+    if !root.busy && root.card.installed && (root.card.id=="desktop" || root.card.id=="studio" || root.card.id=="history" || root.card.id=="weather"):FlatButton{
+        x:parent.width - self.width - 11px;y:parent.height - 34px;width:78px;
+        label:root.card.id=="desktop" ? "Настроить":"Открыть";hit=>{root.open();}}
+
 
 }
 
@@ -190,6 +251,12 @@ export component Dashboard inherits Rectangle {
     in property<[Device]> screens;
     in property<[Device]> batteries;
     in property<[Device]> home-favorites;
+    in property<int> history-reading:-1;
+    in property<int> voice-reading:-1;
+    in property<int> clicker-reading:-1;
+    in property<[int]> clicker-options;
+    in property<bool> clicker-point;
+    in property<int> weather-reading:-1;
     in property<bool> guarded;
     in property<int> ceiling;
     in property<bool> sync;
@@ -281,17 +348,23 @@ export component Dashboard inherits Rectangle {
         position<=>root.position;
         private property<int> cols:min(root.columns,max(1,floor((self.width - 17px)/165px)));
         private property<length> card-width:(self.width - 17px)/self.cols - root.spacing;
-        private property<length> row-height:root.spacing + 128px;
+        private property<length> row-height:root.spacing + 153px;
         viewport-height:ceil(root.cards.length / self.cols)*self.row-height;
         for m[i] in root.cards:CatalogCard {
             x:mod(i,grid.cols) * (grid.card-width + root.spacing) + root.spacing/2;
             y:floor(i/grid.cols)*grid.row-height + root.spacing/2;
             width:grid.card-width;height:grid.row-height - root.spacing;
             card:m;selected:m.id==root.selected.id;cleaning:root.cleaning;
+            signals:m.id=="audio" ? root.audio : m.id=="brightness" ? root.screens : root.batteries;
+            camera-live:root.camera-active;
+            favorites:root.home-favorites.length;
+            activity:m.id=="history" ? root.history-reading : m.id=="voice" ? root.voice-reading :
+                m.id=="clicker" ? root.clicker-reading : m.id=="weather" ? root.weather-reading:-1;
             inspect=>{root.action("inspect",self.selected ? "":m.id,0);}
             install=>{if !root.cleaning && !root.downloading {root.action("install",m.id,0);}}
             toggle=>{root.action("toggle",m.id,0);}
             open=>{root.action("module-open",m.id,0);}
+            edit-keys=>{root.action("module-keys",m.id,0);}
         }
     }
     if root.cards.length==0:Rectangle{x:0;y:grid.y;width:grid.width;height:grid.height;
@@ -306,6 +379,8 @@ export component Dashboard inherits Rectangle {
         card:root.selected;position<=>root.detail-y;
         removal<=>root.removal;downloading:root.downloading;cleaning:root.cleaning;
         audio:root.audio;screens:root.screens;batteries:root.batteries;home-favorites:root.home-favorites;
+        clicker-options:root.clicker-options;
+        clicker-point:root.clicker-point;
         guarded:root.guarded;ceiling:root.ceiling;sync:root.sync;widget-enabled:root.widget-enabled;
         widget-pinned:root.widget-pinned;widget-scale:root.widget-scale;battery-edit<=>root.battery-edit;battery-draft<=>root.battery-draft;
         display-tiles:root.display-tiles;desktop-width:root.desktop-width;desktop-height:root.desktop-height;display-id:root.display-id;

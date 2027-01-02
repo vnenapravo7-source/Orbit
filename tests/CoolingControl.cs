@@ -160,6 +160,10 @@ static class CoolingControlTests
 
     static void VerifyUsbLightingReports()
     {
+        var color=System.Drawing.Color.FromArgb(17,89,201);
+        Check(LightingPanel.OrderChannels(color,0).SequenceEqual(new byte[]{17,89,201}),"default USB color order");
+        Check(LightingPanel.OrderChannels(color,2).SequenceEqual(new byte[]{89,17,201}),"GRB USB channel mapping");
+        Check(LightingPanel.OrderChannels(color,5).SequenceEqual(new byte[]{201,89,17}),"BGR USB channel mapping");
         int channels;
         Check(UsbLighting.CorsairModel(0x0c1a,out channels)=="Corsair Lighting Node Core" && channels==1 &&
             UsbLighting.CorsairModel(0x0c0b,out channels)=="Corsair Lighting Node Pro" && channels==2 &&

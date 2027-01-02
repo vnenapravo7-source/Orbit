@@ -26,10 +26,10 @@ static class GigaamWorker
     }
 
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
-    static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
+    internal static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
     [DllImport("kernel32.dll",CharSet=CharSet.Ansi,ExactSpelling=true)]
     static extern IntPtr GetProcAddress(IntPtr library,string function);
-    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr library);
+    [DllImport("kernel32.dll")] internal static extern bool FreeLibrary(IntPtr library);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr Version();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr Create(ref RecognizerConfig config);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr MakeStream(IntPtr recognizer);
@@ -38,14 +38,14 @@ static class GigaamWorker
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Decode(IntPtr recognizer,IntPtr stream);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr Result(IntPtr stream);
 
-    static T Api<T>(IntPtr dll,string name) where T:class
+    internal static T Api<T>(IntPtr dll,string name) where T:class
     {
         var entry=GetProcAddress(dll,name);
         if(entry==IntPtr.Zero)throw new IOException("В библиотеке распознавания отсутствует "+name+".");
         return (T)(object)Marshal.GetDelegateForFunctionPointer(entry,typeof(T));
     }
 
-    static IntPtr Utf8(string value,List<IntPtr> allocated)
+    internal static IntPtr Utf8(string value,List<IntPtr> allocated)
     {
         var bytes=Encoding.UTF8.GetBytes(value+"\0");
         var pointer=Marshal.AllocHGlobal(bytes.Length);
@@ -54,7 +54,7 @@ static class GigaamWorker
         return pointer;
     }
 
-    static string ReadUtf8(IntPtr value)
+    internal static string ReadUtf8(IntPtr value)
     {
         if(value==IntPtr.Zero)return "";
         const int limit=131072;
@@ -75,10 +75,10 @@ static class GigaamWorker
             if(reader.ReadUInt32()!=0x45564157 || reader.ReadUInt32()!=0x20746d66 || reader.ReadInt32()!=16 ||
                 reader.ReadUInt16()!=1 || reader.ReadUInt16()!=1 || reader.ReadInt32()!=Rate ||
                 reader.ReadInt32()!=Rate*2 || reader.ReadUInt16()!=2 || reader.ReadUInt16()!=16 || reader.ReadUInt32()!=0x61746164)
-                throw new InvalidDataException("GigaAM ожидает моно PCM 16 бит, 16 кГц.");
+                throw new InvalidDataException("Ожидается моно PCM 16 бит, 16 кГц.");
             int bytes=reader.ReadInt32();
             if(bytes<2 || bytes%2!=0 || bytes>Rate*2*MaxSeconds || total!=bytes+36)
-                throw new InvalidDataException("Запись GigaAM повреждена или превышает 120 секунд.");
+                throw new InvalidDataException("Запись повреждена или превышает 120 секунд.");
             byte[] pcm=reader.ReadBytes(bytes);
             try
             {

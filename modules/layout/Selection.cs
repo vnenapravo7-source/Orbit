@@ -161,12 +161,15 @@ partial class Tool
             int start=WordStart(prior,prior.Length);
             if(prior.Length==82 && start==0)return null;
             selected=prior.Substring(start);
-            if(range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,start)!=start ||
-                range.GetText(83)!=selected)return null;
+            // UIA character units and UTF-16 offsets may disagree before the last
+            // word (emoji, CRLF). Build the bounded suffix from the caret itself.
+            range=selection.Clone();
+            range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,-selected.Length);
+            if(range.GetText(83)!=selected)return null;
 
         }
         bool editable=Object.Equals(range.GetAttributeValue(TextPattern.IsReadOnlyAttribute),false);
-        if(!editable && kind==ControlType.Edit && current.TryGetCurrentPattern(ValuePattern.Pattern,out raw))
+        if(!editable && current.TryGetCurrentPattern(ValuePattern.Pattern,out raw))
             editable=!((ValuePattern)raw).Current.IsReadOnly;
         return new Target{window=window,handle=handle,element=new object[]{current,range,selection},text=selected,
             writable=editable,

@@ -8,6 +8,7 @@ using System.Linq;
 sealed class LaunchFilter
 {
     internal int Mode;
+    internal bool Camera=true,Microphone=true;
     internal string Monitor = "";
     internal readonly SortedSet<string> Muted=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
     internal bool Accept(string kind,string name)
@@ -45,6 +46,8 @@ sealed class LaunchFilter
             if(name.StartsWith("monitor=",StringComparison.Ordinal) && name.Length<=128 &&
                 name.Skip(8).All(c=>!Char.IsControl(c)))
                 result.Monitor=name.Substring(8);
+            else if(name=="camera=0")result.Camera=false;
+            else if(name=="microphone=0")result.Microphone=false;
             else result.Add(name);
         }
         return result;
@@ -54,7 +57,10 @@ sealed class LaunchFilter
         string temp=path+"."+Guid.NewGuid().ToString("N")+".part";
         try
         {
-            File.WriteAllLines(temp,new[]{Mode.ToString(), "monitor="+Monitor}.Concat(Muted));
+            var settings=new List<string>{Mode.ToString(),"monitor="+Monitor};
+            if(!Camera)settings.Add("camera=0");
+            if(!Microphone)settings.Add("microphone=0");
+            File.WriteAllLines(temp,settings.Concat(Muted));
             if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
         }
         finally { if(File.Exists(temp))File.Delete(temp); }
@@ -95,7 +101,8 @@ partial class Tool
     {
         try
         {
-            var updated=new LaunchFilter{Mode=noticeRules.Mode,Monitor=noticeRules.Monitor};
+            var updated=new LaunchFilter{Mode=noticeRules.Mode,Monitor=noticeRules.Monitor,
+                Camera=noticeRules.Camera,Microphone=noticeRules.Microphone};
             updated.Muted.UnionWith(noticeRules.Muted);
             updated.Add(name);
             updated.Save(filterFile);
@@ -108,6 +115,8 @@ partial class Tool
     sealed class LaunchDialog : Orbit
     {
         readonly MediaCheck show=new MediaCheck("Показывать оповещения",239);
+        readonly MediaCheck camera=new MediaCheck("Доступ к камере",238);
+        readonly MediaCheck microphone=new MediaCheck("Доступ к микрофону",238);
         readonly MediaChoice mode=new MediaChoice("Оповещения",276,"Запуски и завершения","Только запуски","Только завершения",
             "Без подписи или недоверенная");
         readonly MediaChoice monitor=new MediaChoice("Монитор оповещений",380);
@@ -126,14 +135,18 @@ partial class Tool
             Text="Оповещения о процессах";
             Padding=new Padding(20,0,20,14);
             FormBorderStyle=FormBorderStyle.FixedToolWindow;
-            ClientSize=new Size(597,385);
+            ClientSize=new Size(597,427);
             Options.Muted.UnionWith(prior.Muted);
             show.Checked=enabled;
             mode.SelectedIndex=prior.Mode;
             mode.Enabled=show.Checked;
-            show.CheckedChanged+=delegate { mode.Enabled=show.Checked; };
+            camera.Checked=prior.Camera;microphone.Checked=prior.Microphone;
+            camera.Enabled=microphone.Enabled=show.Checked;
+            show.CheckedChanged+=delegate { mode.Enabled=camera.Enabled=microphone.Enabled=show.Checked; };
             var top=MediaStyle.Row();
             top.Controls.AddRange(new Control[]{show,mode});
+            var devices=MediaStyle.Row();
+            devices.Controls.AddRange(new Control[]{camera,microphone});
             var screens=Screen.AllScreens.OrderBy(screen=>screen.DeviceName,StringComparer.OrdinalIgnoreCase).ToArray();
             var deviceNames=new[]{""}.Concat(screens.Select(screen=>screen.DeviceName)).ToList();
             var displayNames=new[]{"Основной монитор"}.Concat(screens.Select(screen=>
@@ -164,11 +177,12 @@ partial class Tool
             var cancel=new MediaButton("Отмена",114,()=>DialogResult=DialogResult.Cancel);
             footer.Controls.AddRange(new Control[]{new MediaButton("Применить",147,delegate {
                 Options.Mode=mode.SelectedIndex;
+                Options.Camera=camera.Checked;Options.Microphone=microphone.Checked;
                 Options.Monitor=deviceNames[Math.Max(0,monitor.SelectedIndex)];
                 DialogResult=DialogResult.OK;
             },true),cancel});
             CancelButton=cancel;
-            Controls.AddRange(new Control[]{exceptions,input,prompt,info,monitorRow,top,footer});
+            Controls.AddRange(new Control[]{exceptions,input,prompt,info,monitorRow,devices,top,footer});
             edit.KeyDown+=(s,e)=>{ if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true;Add(); } };
             RefreshList();
         }

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -26,6 +27,7 @@ static class TimerTests
             string digest=Tool.PrepareFork(package,profile);
             Check(!File.Exists(Path.Combine(profile,"Timer.exe")),"upstream executable is not unpacked");
             Check(File.Exists(Path.Combine(fork,"WebView2Loader.dll")),"pinned WebView2 loader is unpacked");
+            Check(File.ReadAllText(Path.Combine(fork,"www","index.html")).Contains("<dialog class=\"preset-editor\""),"preset editor inherits timer UI");
             Check(File.ReadAllText(script).Contains("forkTaskControl"),"modified task interface is used");
             File.WriteAllText(program,"partial executable");
             File.WriteAllText(script,"partial script");
@@ -53,6 +55,43 @@ static class TimerTests
         try { store.Load();throw new Exception("malformed preset accepted"); }
         catch(ArgumentException) {}
         File.Delete(file);
+    }
+
+    static void RecoverInvalidPresets(string folder)
+    {
+        string profile=Path.Combine(folder,"TaskTimer");
+        string fork=Path.Combine(profile,"Fork");
+        string file=Path.Combine(folder,"timer-presets.json");
+        ResolveEventHandler resolve=(sender,args)=>{
+            string name=new AssemblyName(args.Name).Name;
+            if(name!="Microsoft.Web.WebView2.Core" && name!="Microsoft.Web.WebView2.WinForms")return null;
+            return Assembly.Load(File.ReadAllBytes(Path.Combine(fork,name+".dll")));
+        };
+        AppDomain.CurrentDomain.AssemblyResolve+=resolve;
+        try { CheckInvalidPresetCases(fork,profile,file); }
+        finally { AppDomain.CurrentDomain.AssemblyResolve-=resolve; }
+    }
+
+    static void CheckInvalidPresetCases(string fork,string profile,string file)
+    {
+        var type=Assembly.Load(File.ReadAllBytes(Path.Combine(fork,"Timer.exe"))).GetType("TimerApp.TimerForm",true);
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var save=type.GetMethod("SaveForkPresets",flags);
+        var json=new JavaScriptSerializer();
+        foreach(string bad in new[]{"[{","[{\"Name\":\"\",\"Seconds\":300}]"})
+        {
+            File.WriteAllText(file,bad);
+            using(var form=(Form)Activator.CreateInstance(type,new object[]{fork,profile}))
+            {
+                var presets=(System.Collections.ICollection)type.GetField("_presets",flags).GetValue(form);
+                Check(presets.Count==5 && type.GetField("_presetWarning",flags).GetValue(form)!=null,
+                    "invalid profile opens with the default presets and a warning");
+                save.Invoke(form,new[]{json.DeserializeObject("[{\"Name\":\"\",\"Seconds\":60}]")});
+                Check(File.ReadAllText(file)==bad,"invalid save preserves the original profile");
+                save.Invoke(form,new[]{json.DeserializeObject("[{\"Name\":\"Focus\",\"Seconds\":60}]")});
+                Check(new TimerPresets(file).Load().Single().Name=="Focus","valid save repairs the profile");
+            }
+        }
     }
 
     static TaskSnapshot TaskCardsState(string folder)
@@ -118,9 +157,9 @@ static class TimerTests
             float sweep=360f/count;
             Check(TimerDialGeometry.Sector(TimerDialGeometry.Polar(100,begin+sweep/2),count)==index,
                 "sector matches the displayed preset, including wraparound");
-            Check(TimerDialGeometry.Action(TimerDialGeometry.Polar(170,begin+sweep/4),index,count)==0,"outer start action");
-            Check(TimerDialGeometry.Action(TimerDialGeometry.Polar(170,begin+sweep*3/4),index,count)==1,"outer edit action");
-            Check(TimerDialGeometry.Action(TimerDialGeometry.Polar(100,begin+sweep/4),index,count)<0,"inside the preset ring");
+            Check(TimerDialGeometry.LaunchZone(TimerDialGeometry.Polar(170,begin+sweep/4),index,count),"outer start action");
+            Check(TimerDialGeometry.LaunchZone(TimerDialGeometry.Polar(170,begin+sweep*3/4),index,count),"full arc starts the selected preset");
+            Check(!TimerDialGeometry.LaunchZone(TimerDialGeometry.Polar(100,begin+sweep/4),index,count),"inside the preset ring");
         }
     }
 
@@ -132,6 +171,7 @@ static class TimerTests
         try {
             ForkInstall(path);
             Storage(path);
+            RecoverInvalidPresets(path);
             Geometry();
             var tasks=TaskCardsState(path);
             Console.WriteLine("Fork installation, preset persistence and radial geometry verified.");
@@ -158,9 +198,9 @@ static class TimerTests
     static void ExerciseTimer()
     {
         Application.EnableVisualStyles();
-        int launched=-1, edited=-1;
+        int launched=-1;
         using(var form=new Form {ClientSize=new Size(TimerDialGeometry.PopupSize,TimerDialGeometry.PopupSize)})
-        using(var dial=new TimerDial(i=>launched=i,i=>edited=i,()=>edited=-2){Dock=DockStyle.Fill})
+        using(var dial=new TimerDial(i=>launched=i){Dock=DockStyle.Fill})
         {
             form.Controls.Add(dial);
             form.Show();
@@ -174,13 +214,7 @@ static class TimerTests
             DialMouse(dial,0x0200,start,true);
             DialMouse(dial,0x0202,start,false);
             Check(!dial.Expanded && launched==2,"outer launch dispatches exactly the chosen preset");
-            dial.Expand();
-            DialMouse(dial,0x0200,preset,false);
-            var edit=TimerDialGeometry.Polar(166,angle+54);
-            DialMouse(dial,0x0200,edit,false);
-            DialMouse(dial,0x0201,edit,true);
-            DialMouse(dial,0x0202,edit,false);
-            Check(!dial.Expanded && edited==2 && launched==2,"outer edit never launches the timer");
+            Check(!dial.HandleKey(Keys.E), "the ring does not open the editor");
             Check(dial.HandleKey(Keys.Enter) && dial.Expanded,"open ring with Enter");
             Check(dial.HandleKey(Keys.Right) && dial.HandleKey(Keys.Enter) && launched==0,"keyboard selects and launches");
         }

@@ -35,7 +35,8 @@ static class OpenRgbLightingTest
             writer.Write(direct?32:64);
             for(int i=0;i<6;i++)writer.Write(0);
             writer.Write(direct?1:2);
-            writer.Write((ushort)0);
+            writer.Write((ushort)(direct?0:1));
+            if(!direct)writer.Write(0u);
             writer.Write((ushort)1);
             StringField(writer,"Case");
             writer.Write(1);writer.Write(2);writer.Write(2);writer.Write(2);
@@ -92,6 +93,16 @@ static class OpenRgbLightingTest
                 Check(stream.ReadByte()==-1,"no writes during discovery or on stale topology");
                 return;
             }
+            if(!direct)
+            {
+                var mode=Request(input,1101);
+                Check(BitConverter.ToInt32(mode,0)==mode.Length && BitConverter.ToInt32(mode,4)==0,
+                    "uses the advertised mode index");
+                Check(mode.Skip(mode.Length-4).SequenceEqual(expected),"sets the mode-specific color");
+                Request(input,1);
+                Reply(output,1,Controller(serial,new byte[8],false));
+                return;
+            }
             Check(Request(input,1100).Length==0,"enables direct mode");
             var update=Request(input,1050);
             Check(BitConverter.ToInt32(update,0)==update.Length && BitConverter.ToUInt16(update,4)==2,
@@ -124,6 +135,7 @@ static class OpenRgbLightingTest
                 Exchange(listener,"replacement");
                 Exchange(listener,"serial",changed:true);
                 Exchange(listener,"serial",direct:false);
+                Exchange(listener,"serial",new byte[]{100,20,127,0},direct:false);
             });
             var lighting=new OpenRgbLighting(port);
             var controller=lighting.List().Single();
@@ -132,7 +144,9 @@ static class OpenRgbLightingTest
             lighting.Apply(controller.id,200,40,254,50,false);
             Reject(()=>lighting.Apply(controller.id,200,40,254,50,true));
             Reject(()=>lighting.Apply(controller.id,200,40,254,50,true));
-            Check(lighting.List().Length==0,"omit devices without Direct");
+            controller=lighting.List().Single();
+            Check(!controller.Direct && controller.Effects.Single().Name=="Breathe","discovers effects without Direct");
+            lighting.Apply(controller.id,200,40,254,50,true,controller.Effects.Single());
             Check(server.Wait(6000),"SDK fixture completed");
             Console.WriteLine("OpenRGB SDK tests passed");
         }

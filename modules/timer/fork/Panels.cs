@@ -17,31 +17,30 @@ namespace TimerApp
         private TimerDial _dial;
         private TaskCards _cards;
         private System.Windows.Forms.Timer _cardClock;
-        private TimerPresetEditor _presetEditor;
         private TaskSnapshot _tasks;
-        private bool _editingPresets, _pageReady, _pendingTaskControl;
+        private bool _pageReady, _pendingTaskControl;
         private int? _queuedPreset;
         private string _pageError;
+        private string _presetWarning;
 
         private void InitForkPanels(string profile)
         {
             _presetStore = new TimerPresets(Path.Combine(Path.GetDirectoryName(profile), "timer-presets.json"));
             try { _presets = _presetStore.Load(); }
-            catch (ArgumentException ex)
+            catch (Exception ex)
             {
+                if (!PresetError(ex)) throw;
                 Console.Error.WriteLine(ex.Message);
                 _presets = TimerPresets.Defaults();
+                _presetWarning = "Не удалось прочитать сохранённые пресеты. Доступны стандартные. " + ex.Message;
             }
-            catch (UnauthorizedAccessException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-                _presets = TimerPresets.Defaults();
-            }
-            catch (IOException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-                _presets = TimerPresets.Defaults();
-            }
+        }
+
+        private static bool PresetError(Exception ex)
+        {
+            return ex is InvalidDataException || ex is ArgumentException || ex is InvalidOperationException ||
+                ex is UnauthorizedAccessException || ex is IOException || ex is InvalidCastException ||
+                ex is FormatException || ex is OverflowException;
         }
 
         internal void ListenForForkPanels()
@@ -77,7 +76,6 @@ namespace TimerApp
 
         private void ShowForkRing()
         {
-            if (_editingPresets) return;
             if (_ring != null && _ring.Visible) { _ring.Hide(); return; }
             if (_ring == null)
             {
@@ -86,7 +84,7 @@ namespace TimerApp
                     ShowInTaskbar = false, TopMost = true, StartPosition = FormStartPosition.Manual,
                     KeyPreview = true, BackColor = TimerDial.MaskColor, TransparencyKey = TimerDial.MaskColor
                 };
-                _dial = new TimerDial(StartForkPreset, EditForkPresets, () => EditForkPresets(-1)) { Dock = DockStyle.Fill };
+                _dial = new TimerDial(StartForkPreset) { Dock = DockStyle.Fill };
                 _ring.Controls.Add(_dial);
                 _ring.KeyDown += (sender, e) =>
                 {
@@ -139,30 +137,27 @@ namespace TimerApp
             return DeviceDpi;
         }
 
-        private void EditForkPresets(int index)
+        private void EditForkPresets()
         {
-            if (_editingPresets) return;
-            _editingPresets = true;
-            Rectangle anchor = _ring.Bounds;
-            _ring.Hide();
+            if (_ring != null) _ring.Hide();
+            PostToWeb(new { type = "presetEditor", items = _presets, limit = TimerPresets.Limit, warning = _presetWarning });
+        }
+
+        private void SaveForkPresets(object serialized)
+        {
             try
             {
-                using (var editor = new TimerPresetEditor(_presets, index, items =>
-                {
-                    _presetStore.Save(items);
-                    _presets = items;
-                }, _currentTheme == "dark"))
-                {
-                    Rectangle area = Screen.FromRectangle(anchor).WorkingArea;
-                    editor.StartPosition = FormStartPosition.Manual;
-                    editor.Location = new Point(
-                        Within(anchor.Left + (anchor.Width - editor.Width) / 2, area.Left, area.Right - editor.Width),
-                        Within(anchor.Top + (anchor.Height - editor.Height) / 2, area.Top, area.Bottom - editor.Height));
-                    _presetEditor = editor;
-                    editor.ShowDialog();
-                }
+                var items = _json.Deserialize<List<TimerPreset>>(_json.Serialize(serialized));
+                _presetStore.Save(items);
+                _presets = items;
+                _presetWarning = null;
+                PostToWeb(new { type = "presetSaved" });
             }
-            finally { _presetEditor = null; _editingPresets = false; }
+            catch (Exception ex)
+            {
+                if (!PresetError(ex)) throw;
+                PostToWeb(new { type = "presetError", message = ex.Message });
+            }
         }
 
         private void StartForkPreset(int index)
@@ -225,7 +220,6 @@ namespace TimerApp
 
         private void DisposeForkPanels()
         {
-            if (_presetEditor != null) _presetEditor.Close();
             if (_cardClock != null) _cardClock.Dispose();
             if (_cards != null) _cards.Dispose();
             if (_ring != null) _ring.Dispose();

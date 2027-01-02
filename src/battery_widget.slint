@@ -19,11 +19,11 @@ export component ChargeWindow inherits Window {
     preferred-width:(max(1,root.meters.length) * 67px + (root.last-start>0 ? 19px : 0px)) * factor;
     preferred-height:26px * factor;
     private property<length> u:root.height / 26;
-    private property<color> ink:mint ? (night ? #f6efff : #252035) : night ? #f5f4f3 : #262528;
-    private property<color> outline:mint ? (night ? #c0b5d2 : #665f77) : night ? #bbbcc2 : #625f60;
-    private property<color> accent:mint ? (night ? #d4bdff : #553d91) : night ? #40dbb1 : #0e9a80;
+    private property<color> ink:mint ? (night ? #f4f2fc : #252536) : night ? #f5f4f3 : #262528;
+    private property<color> outline:mint ? (night ? #b8bdd4 : #656780) : night ? #bbbcc2 : #625f60;
+    private property<color> accent:mint ? (night ? #b9c3ff : #5148a8) : night ? #40dbb1 : #0e9a80;
     private property<color> warning:mint ? (night ? #ffad95 : #b73b1c) : #f15a31;
-    background:mint ? (night ? #2d283d : #ffffff) : night ? #1b1d21 : #e9e6e2;
+    background:mint ? (night ? #2b2e3c : #ffffff) : night ? #1b1d21 : #e9e6e2;
     callback drag(int);
     callback cycle(int);
     Rectangle {

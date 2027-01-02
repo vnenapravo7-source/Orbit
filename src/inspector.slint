@@ -1,5 +1,6 @@
 import {Card,Device,DisplayTile,Shortcut,Theme,Txt,Soft,Btn,FlatButton,Switch,ScrollPane,Rail,Glyph} from "controls.slint";
 import {MonitorMap,BatteryWorkspace} from "workspace.slint";
+import {LineEdit} from "std-widgets.slint";
 
 component CheckLine inherits HorizontalLayout {
     in property<string> label;
@@ -14,13 +15,14 @@ component ValueLine inherits VerticalLayout {
     in property<string> label;
     in property<int> value;
     in property<int> minimum;
+    in property<bool> live:true;
     callback set(int);
     spacing:0px;height:44px;
     HorizontalLayout{height:20px;
         Txt{text:root.label;font-size:13px;horizontal-stretch:1;}
         Txt{text:root.value+"%";font-size:13px;font-weight:600;color:Theme.accent;horizontal-alignment:right;}
     }
-    Rail{small:true;label:root.label;value:root.value;minimum:root.minimum;live:true;step:5;set(v)=>{root.set(v);}}
+    Rail{small:true;label:root.label;value:root.value;minimum:root.minimum;live:root.live;step:5;set(v)=>{root.set(v);}}
 }
 
 component Explanation inherits Txt {
@@ -56,6 +58,8 @@ export component Inspector inherits Rectangle {
     in property<[Device]> screens;
     in property<[Device]> batteries;
     in property<[Device]> home-favorites;
+    in property<[int]> clicker-options;
+    in property<bool> clicker-point;
     in property<bool> guarded;
     in property<int> ceiling;
     in property<bool> sync;
@@ -83,7 +87,9 @@ export component Inspector inherits Rectangle {
     private property<bool> busy:card.stopping || card.installing;
     private property<string> key:card.id;
     private property<string> home-confirm;
-    changed key => {root.home-confirm="";}
+    private property<string> home-selected;
+    private property<bool> home-auth-open;
+    changed key => {root.home-confirm="";root.home-selected="";root.home-auth-open=false;}
     private property<bool> live:card.active && !busy;
     private property<bool> special:key=="audio" || key=="brightness" || key=="battery" || key=="camera";
     private property<bool> confirming:removal==key;
@@ -108,6 +114,7 @@ export component Inspector inherits Rectangle {
         x:11px;width:parent.width - 18px;y:69px;height:parent.height - 81px;
         position<=>root.position;viewport-height:box.preferred-height + 14px;
         box:=VerticalLayout{x:5px;y:3px;width:detail.width - 22px;height:self.preferred-height;spacing:10px;
+            if root.card.error!="":Explanation{text:root.card.error;color:Theme.danger;}
             if !root.live || !root.special:Explanation{text:root.card.info;font-size:14px;}
             if root.key=="camera":Rectangle{
                 height:self.width * 9/16;border-radius:13px;clip:true;background:#14161a;
@@ -144,9 +151,10 @@ export component Inspector inherits Rectangle {
                     action(k,id,v)=>{root.action(k,id,v);}}
                 for d in root.screens:VerticalLayout{spacing:2px;
                     FlatButton{label:d.name;hit=>{root.action("display",d.key,0);}}
-                    ValueLine{label:"Яркость";value:d.level;set(v)=>{root.action("quick-screen",d.key,v);}}
+                    ValueLine{label:"Яркость";live:false;value:d.level;set(v)=>{root.action("quick-screen",d.key,v);}}
                 }
                 if root.screens.length>1:CheckLine{label:"Менять все экраны";checked:root.sync;hit=>{root.action("sync","",0);}}
+                FlatButton{label:"Обновить показания";height:32px;hit=>{root.action("monitor-rescan","",0);}}
                 FlatButton{label:"Панель в трее";height:32px;hit=>{root.action("panel","",0);}}
             }
             if root.live && root.key=="battery":VerticalLayout{spacing:9px;
@@ -156,34 +164,62 @@ export component Inspector inherits Rectangle {
                     edit-key<=>root.battery-edit;draft<=>root.battery-draft;
                     action(k,id,v)=>{root.action(k,id,v);}}
             }
-            if root.live && root.key=="capture":VerticalLayout{spacing:7px;
-                FlatButton{height:32px;label:"Активное окно";hit=>{root.action("quick-action","window",0);}}
-                FlatButton{height:32px;label:"Экран под курсором";hit=>{root.action("quick-action","screen",0);}}
-                FlatButton{height:32px;label:"Все мониторы";hit=>{root.action("quick-action","all",0);}}
+            if root.live && root.key=="capture":VerticalLayout{spacing:8px;
+                HorizontalLayout{height:66px;spacing:5px;
+                    for label[i] in ["Область","Окно","Монитор","Все"]:Soft{border-radius:11px;
+                        accessible-role:button;accessible-label:label;
+                        accessible-action-default=>{if i==0 {root.nav("capture");}else{root.action("quick-action",["","window","screen","all"][i],0);}}
+                        VerticalLayout{padding:5px;spacing:4px;
+                            Rectangle{height:24px;
+                                Glyph{code:["capture","open","brightness","grid"][i];width:22px;colorize:Theme.accent;}}
+                            Txt{text:label;font-size:12px;horizontal-alignment:center;}
+                        }
+                        TouchArea{mouse-cursor:pointer;clicked=>{if i==0 {root.nav("capture");}else{root.action("quick-action",["","window","screen","all"][i],0);}}}
+                    }
+                }
                 FlatButton{height:32px;label:"Папка сохранения";hit=>{root.action("capture-folder","",0);}}
             }
             if root.live && root.key=="home":VerticalLayout{spacing:7px;
-                if root.home-favorites.length==0:Explanation{text:"Добавьте устройства и сценарии в избранное в окне «Умный дом».";}
+                HorizontalLayout{height:31px;spacing:6px;
+                    FlatButton{label:root.home-auth-open ? "Свернуть вход":"Подключить аккаунт";
+                        hit=>{root.home-auth-open=!root.home-auth-open;}}
+                    FlatButton{label:"Обновить";hit=>{root.action("quick-action","favorites",0);}}
+                }
+                if root.home-auth-open:VerticalLayout{spacing:6px;
+                    Explanation{text:"Вставьте OAuth-токен Яндекс Умного дома с правами iot:view и iot:control.";}
+                    credential:=LineEdit{height:32px;input-type:password;placeholder-text:"OAuth-токен";}
+                    keep:=CheckLine{label:"Сохранить вход в Windows";checked:false;hit=>{self.checked=!self.checked;}}
+                    FlatButton{label:"Подключить";accent:true;hit=>{
+                        root.action("home-auth",credential.text,keep.checked ? 1:0);credential.text="";
+                    }}
+                }
+                if root.home-favorites.length==0:Explanation{text:"После подключения здесь появятся устройства и сценарии.";}
                 for d in root.home-favorites:VerticalLayout{spacing:4px;
-                    HorizontalLayout{height:40px;spacing:8px;
-                        VerticalLayout{horizontal-stretch:1;spacing:1px;
-                            Txt{text:d.title;font-size:13px;font-weight:600;overflow:elide;}
-                            if d.detail!="":Txt{text:d.detail;font-size:11px;color:Theme.sub;overflow:elide;}
+                    FlatButton{height:31px;label:d.title;accent:root.home-selected==d.key;hit=>{
+                        root.home-confirm="";root.home-selected=root.home-selected==d.key ? "":d.key;
+                    }}
+                    if root.home-selected==d.key:VerticalLayout{spacing:5px;
+                        if d.detail!="":Explanation{text:d.detail;}
+                        if !d.included:Explanation{text:"Устройство недоступно.";}
+                        if d.included && d.level<2:CheckLine{label:"Питание";checked:d.level==1;
+                            hit=>{root.action("home-favorite",d.key,d.level==1 ? 0:1);}}
+                        if d.included && d.level==3:HorizontalLayout{height:30px;spacing:6px;
+                            FlatButton{label:"Вкл";hit=>{root.action("home-favorite",d.key,1);}}
+                            FlatButton{label:"Выкл";hit=>{root.action("home-favorite",d.key,0);}}
                         }
-                        if d.included && d.level<2:Switch{label:d.title;on:d.level==1;hit=>{root.action("home-favorite",d.key,d.level==1 ? 0:1);}}
-                        if d.included && d.level==2:FlatButton{width:77px;label:"Запустить";hit=>{root.home-confirm=root.home-confirm==d.key ? "":d.key;}}
-                        if !d.included:Txt{text:"Недоступно";width:78px;font-size:11px;color:Theme.sub;horizontal-alignment:right;}
-                    }
-                    if d.included && d.level==3:HorizontalLayout{height:30px;spacing:6px;
-                        FlatButton{label:"Вкл";hit=>{root.action("home-favorite",d.key,1);}}
-                        FlatButton{label:"Выкл";hit=>{root.action("home-favorite",d.key,0);}}
-                    }
-                    if d.included && d.level==2 && root.home-confirm==d.key:HorizontalLayout{height:30px;spacing:6px;
-                        FlatButton{label:"Отмена";hit=>{root.home-confirm="";}}
-                        FlatButton{label:"Подтвердить";accent:true;hit=>{root.home-confirm="";root.action("home-favorite",d.key,2);}}
+                        if d.included && d.level==2:FlatButton{label:root.home-confirm==d.key ? "Подтвердить запуск":"Запустить сценарий";
+                            hit=>{if root.home-confirm==d.key {root.home-confirm="";root.action("home-favorite",d.key,2);}
+                                else {root.home-confirm=d.key;}}}
+                        if d.included && d.symbol==1:HorizontalLayout{height:32px;spacing:7px;
+                            for swatch[i] in [#ff3030,#ffab30,#5cda40,#38cef5,#9060ff,#faf9f7]:Rectangle{
+                                width:26px;height:26px;border-radius:10px;background:swatch;border-width:1px;border-color:Theme.edge;
+                                accessible-role:button;accessible-label:["Красный","Янтарный","Зелёный","Голубой","Фиолетовый","Белый"][i];
+                                accessible-action-default=>{root.action("home-favorite",d.key,10+i);}
+                                TouchArea{mouse-cursor:pointer;clicked=>{root.action("home-favorite",d.key,10+i);}}
+                            }
+                        }
                     }
                 }
-                FlatButton{label:"Все избранные команды";hit=>{root.action("quick-action","favorites",0);}}
             }
             if root.live && root.key=="studio":VerticalLayout{spacing:7px;
                 HorizontalLayout{height:30px;spacing:6px;
@@ -210,7 +246,19 @@ export component Inspector inherits Rectangle {
                 FlatButton{label:"Папка проектов";hit=>{root.action("quick-action","folder",0);}}
             }
             if root.live && root.key=="clicker":VerticalLayout{spacing:7px;
-                FlatButton{height:32px;label:"Выбрать точку";hit=>{root.action("quick-action","point",0);}}
+                for label[i] in ["Кликов в секунду","Лимит кликов","Лимит в секундах"]:HorizontalLayout{
+                    height:32px;spacing:5px;
+                    Txt{text:label;font-size:13px;horizontal-stretch:1;}
+                    LineEdit{width:72px;input-type:number;text:""+root.clicker-options[i];
+                        accepted(value)=>{if value.is-float() {root.action("clicker-setting",["rate","limit","seconds"][i],floor(value.to-float()));}}}
+                }
+                CheckLine{label:"Двойной клик";checked:root.clicker-options[3]==1;
+                    hit=>{root.action("clicker-setting","double",self.checked ? 0:1);}}
+                CheckLine{label:"Стоп при смене окна";checked:root.clicker-options[4]==1;
+                    hit=>{root.action("clicker-setting","focus",self.checked ? 0:1);}}
+                FlatButton{height:32px;label:root.clicker-point ? "Сменить точку за 3 с":"Выбрать точку за 3 с";
+                    hit=>{root.action("quick-action","point",0);}}
+                if root.clicker-point:FlatButton{height:32px;label:"Сбросить точку";hit=>{root.action("quick-action","clear-point",0);}}
                 FlatButton{height:32px;label:"Остановить";hit=>{root.action("quick-action","stop",0);}}
             }
             if root.live && root.key=="voice":VerticalLayout{spacing:6px;
@@ -219,9 +267,9 @@ export component Inspector inherits Rectangle {
                 FlatButton{height:32px;label:"Перевод текста и экрана";hit=>{root.action("quick-action","translation",0);}}
                 FlatButton{height:32px;label:"Отменить диктовку";hit=>{root.action("quick-action","cancel",0);}}
             }
-            if root.card.installed && !root.busy && root.key!="desktop" && root.key!="brightness" && root.key!="battery":Btn{
+            if root.card.installed && !root.busy && root.key!="desktop" && root.key!="brightness" && root.key!="battery" && root.key!="clicker" && root.key!="home":Btn{
                 label:root.key=="capture" ? "Выделить область" : root.key=="camera" ? "Открыть камеру" :
-                    root.key=="audio" ? "Открыть аудиохаб" : "Открыть";
+                    root.key=="audio" ? "Открыть звук" : "Открыть";
                 primary:true;hit=>{if root.key=="camera" {root.action("show-camera","",0);}else{root.nav(root.key);}}
             }
             if root.card.installed && !root.busy && root.key=="timer":HorizontalLayout{spacing:8px;
@@ -235,9 +283,9 @@ export component Inspector inherits Rectangle {
                 Rectangle{height:1px;background:Theme.edge;}
                 for s in root.shortcuts:HorizontalLayout{height:33px;spacing:4px;
                     Txt{text:s.title;font-size:12px;wrap:word-wrap;horizontal-stretch:1;}
-                    Txt{text:s.binding;color:Theme.sub;font-size:12px;horizontal-alignment:right;}
+                    FlatButton{label:s.binding;height:32px;hit=>{root.action("key-edit","",s.index);}}
                 }
-                FlatButton{label:"Настроить клавиши";height:32px;hit=>{root.action("settings-tab","",1);}}
+
             }
             if root.card.removable && !root.busy && !root.confirming:FlatButton{label:"Удалить модуль и данные";height:32px;
                 hit=>{if !root.downloading && !root.cleaning {root.removal=root.key;}}}

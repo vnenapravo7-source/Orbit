@@ -25,6 +25,10 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<(), String> {
     let run = || -> rusqlite::Result<()> {
         let tx = db.unchecked_transaction()?;
         tx.execute("DELETE FROM prefs_v03 WHERE id=?1", [id])?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='module_errors' AND type='table')",
+            [], |row| row.get::<_, bool>(0))? {
+            tx.execute("DELETE FROM module_errors WHERE id=?1", [id])?;
+        }
         tx.execute(
             "DELETE FROM hotkeys WHERE action GLOB ?1",
             [format!("{id}.*")],
@@ -97,7 +101,9 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "cat" => &[("sphynx-settings.json", ""), ("sphynx.json", "")],
         "pets" => &[("pets-settings.json", "")],
+        "weather" => &[("weather.json", "new")],
         "history" => &[
+            ("metrics-overlay.json", "part"),
             ("activity.log", ""),
             ("history.options", "part"),
             ("history-alerts.txt", "part"),
@@ -141,6 +147,7 @@ fn files(id: &str) -> &'static [(&'static str, &'static str)] {
             ("sTools.Camera.ico", "new"),
         ],
         "studio" => &[("studio.json", "tmp")],
+        "radial" => &[("radial-menu.json", "part")],
         "clicker" => &[("clicker-settings.json", "part")],
         "timer" => &[
             ("timer-presets.json", ""),
@@ -1035,6 +1042,18 @@ fn sweep(root: &Path, id: &str, apply: bool) -> Result<(), String> {
 // gets imported, and a replaced program or a build we don't know is left alone.
 const RELEASES: &[(&str, &str)] = &[
     (
+        "v0.5.13",
+        include_str!("../../assets/manifests/v0.5.13.sha256"),
+    ),
+    (
+        "v0.5.12",
+        include_str!("../../assets/manifests/v0.5.12.sha256"),
+    ),
+    (
+        "v0.5.11",
+        include_str!("../../assets/manifests/v0.5.11.sha256"),
+    ),
+    (
         "v0.5.10",
         include_str!("../../assets/manifests/v0.5.10.sha256"),
     ),
@@ -1563,7 +1582,7 @@ mod tests {
             previous("v0.5.7", "camera"),
             Some("24a29eec8505dc4e21dc9c31e94e07ecd5ea2a14f181f2bfb43c6268bad4aa53")
         );
-        for patch in 4..=10 {
+        for patch in 4..=13 {
             let version = format!("v0.5.{patch}");
             assert_eq!(choose("camera", "", &version, &version), Folder);
             let hash = previous(&version, "camera").unwrap();

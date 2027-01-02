@@ -202,6 +202,7 @@ partial class Tool : Orbit
             }
             if(clock.ElapsedMilliseconds>VoiceRecorder.Limit*1000+1000)Stop();
             bubble.UpdateMeter(recording.Peak,recording.Milliseconds,false);
+            ReportCardReading(recording.Ending?-1:recording.Peak);
         }
     }
     internal static bool StopOnRelease(int mode,long elapsed)
@@ -293,6 +294,7 @@ partial class Tool : Orbit
             wave=capture.Result;
             cts.Token.ThrowIfCancellationRequested();
             recording=null;
+            ReportCardReading(-1);
             transcribing=true;
             UpdateUi();bubble.UpdateMeter(0,0,true);
             Report("Распознавание · "+(model==null?"Windows Speech":model.Title));
@@ -314,6 +316,7 @@ partial class Tool : Orbit
         finally
         {
             clock.Stop();
+            ReportCardReading(-1);
             if(wave!=null)Array.Clear(wave,0,wave.Length);
             target=window=IntPtr.Zero;
             held=transcribing=false;recording=null;operation=null;
@@ -501,7 +504,7 @@ static class VoiceTest
         if(LocalSpeech.Models.Select(m=>m.Name).Distinct().Count()!=LocalSpeech.Models.Length ||
            LocalSpeech.Models.Length<10 || !LocalSpeech.Models.Any(m=>m.Parakeet))
             throw new Exception("Missing catalog");
-        foreach(var m in LocalSpeech.Models.Where(m=>!m.Gigaam))
+        foreach(var m in LocalSpeech.Models.Where(m=>!m.Gigaam && !m.Ultra))
         {
             string cmd=LocalSpeech.Arguments(m,"ru");
             if(cmd.Contains("-otxt -of -")==m.Parakeet || !cmd.Contains("-f -") || m.Hash.Length!=64 ||

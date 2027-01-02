@@ -4,7 +4,12 @@
 use std::time::{Duration, Instant};
 use windows::Win32::{Devices::Display::*, Foundation::HANDLE};
 
-const LUMINANCE: u8 = 0x10;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Feature { Brightness, Contrast }
+impl Feature {
+    fn code(self) -> u8 { match self { Self::Brightness => 0x10, Self::Contrast => 0x12 } }
+    fn label(self) -> &'static str { match self { Self::Brightness => "яркости", Self::Contrast => "контрастности" } }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Channel {
@@ -38,7 +43,7 @@ trait Driver {
         std::thread::sleep(Duration::from_millis(ms))
     }
 }
-struct Physical(HANDLE);
+struct Physical(HANDLE, Feature);
 impl Driver for Physical {
     fn read(&mut self, kind: Channel) -> Option<Range> {
         let (mut low, mut now, mut high) = (0, 0, 0);
@@ -46,12 +51,14 @@ impl Driver for Physical {
         // Supply all output pointers, including the optional VCP code type.
         let result = unsafe {
             match kind {
+                Channel::Windows if self.1 == Feature::Contrast =>
+                    GetMonitorContrast(self.0, &mut low, &mut now, &mut high),
                 Channel::Windows => GetMonitorBrightness(self.0, &mut low, &mut now, &mut high),
                 Channel::Vcp => {
                     let mut code = MC_SET_PARAMETER;
                     GetVCPFeatureAndVCPFeatureReply(
                         self.0,
-                        LUMINANCE,
+                        self.1.code(),
                         Some(&mut code),
                         &mut now,
                         Some(&mut high),
@@ -65,8 +72,9 @@ impl Driver for Physical {
         // SAFETY: only called for an explicitly selected, revalidated monitor.
         unsafe {
             match kind {
+                Channel::Windows if self.1 == Feature::Contrast => SetMonitorContrast(self.0, value) != 0,
                 Channel::Windows => SetMonitorBrightness(self.0, value) != 0,
-                Channel::Vcp => SetVCPFeature(self.0, LUMINANCE, value) != 0,
+                Channel::Vcp => SetVCPFeature(self.0, self.1.code(), value) != 0,
             }
         }
     }
@@ -83,6 +91,7 @@ fn run<D: Driver>(
     requested: Option<i32>,
     end: Instant,
     mut still_current: impl FnMut() -> bool,
+    feature: Feature,
 ) -> Result<Option<i32>, String> {
     use Channel::*;
     // Some devices reply only to VCP, others only to GetMonitorBrightness.
@@ -151,20 +160,21 @@ fn run<D: Driver>(
                 return Ok(Some(pct));
             }
         }
-        return Err("Монитор не подтвердил новую яркость. Проверьте настройку DDC/CI.".into());
+        return Err(format!("Монитор не подтвердил изменение {}. Проверьте DDC/CI.", feature.label()));
     }
     match (requested, !refused.is_empty()) {
-        (Some(_), true) => Err("Монитор отклонил изменение яркости.".into()),
+        (Some(_), true) => Err(format!("Монитор отклонил изменение {}.",feature.label())),
         _ => Ok(None),
     }
 }
 pub(super) fn level(
     handle: HANDLE,
+    feature: Feature,
     requested: Option<i32>,
     end: Instant,
     still_current: impl FnMut() -> bool,
 ) -> Result<Option<i32>, String> {
-    run(&mut Physical(handle), requested, end, still_current)
+    run(&mut Physical(handle, feature), requested, end, still_current, feature)
 }
 
 #[cfg(test)]
@@ -189,6 +199,15 @@ mod tests {
             self.deny != Some(kind)
         }
         fn pause(&self, _: u64) {}
+    }
+    fn run<D: Driver>(driver: &mut D, requested: Option<i32>, end: Instant, still_current: impl FnMut() -> bool)
+        -> Result<Option<i32>, String> {
+        super::run(driver, requested, end, still_current, Feature::Brightness)
+    }
+    #[test]
+    fn ddc_feature_codes_differ() {
+        assert_eq!(Feature::Brightness.code(), 0x10);
+        assert_eq!(Feature::Contrast.code(), 0x12);
     }
     fn ok(low: u32, now: u32, high: u32) -> Option<Range> {
         Some(Range { low, now, high })

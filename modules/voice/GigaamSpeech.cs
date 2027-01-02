@@ -180,7 +180,12 @@ static class GigaamSpeech
     {
         Prepare(folder,stop);
         string work=Path.Combine(folder,CacheName);
-        var info=new ProcessStartInfo(Application.ExecutablePath,"--gigaam-asr") {
+        return RunWorker(work,"--gigaam-asr","GigaAM v3",wav,stop);
+    }
+
+    internal static string RunWorker(string work,string command,string title,byte[] wav,CancellationToken stop)
+    {
+        var info=new ProcessStartInfo(Application.ExecutablePath,command) {
             WorkingDirectory=work,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,
             StandardErrorEncoding=Encoding.UTF8
@@ -193,7 +198,7 @@ static class GigaamSpeech
             using(var child=Process.Start(info))
             using(timer.Token.Register(()=>Kill(child)))
             {
-                if(child==null)throw new IOException("Не удалось открыть процесс GigaAM.");
+                if(child==null)throw new IOException("Не удалось открыть процесс "+title+".");
                 try
                 {
                     var captured=child.StandardOutput.ReadToEndAsync();
@@ -207,10 +212,10 @@ static class GigaamSpeech
                     }
                     child.WaitForExit();
                     stop.ThrowIfCancellationRequested();
-                    if(timer.IsCancellationRequested)throw new TimeoutException("Время распознавания GigaAM истекло.");
+                    if(timer.IsCancellationRequested)throw new TimeoutException("Время распознавания "+title+" истекло.");
                     if(child.ExitCode!=0) {
                         var error=errors.GetAwaiter().GetResult().Trim();
-                        throw new IOException("Сбой GigaAM v3."+(error.Length>0?" "+error:""));
+                        throw new IOException("Сбой "+title+"."+(error.Length>0?" "+error:""));
                     }
                     return captured.GetAwaiter().GetResult().Trim();
                 }

@@ -71,7 +71,7 @@ namespace TimerApp
 
     internal sealed partial class TimerForm : Form
     {
-        private const int NormalLogicalWidth = 420;
+        private const int NormalLogicalWidth = 416;
         private const int NormalLogicalHeight = 720;
         private const int MiniLogicalWidth = 340;
         private const int MiniLogicalHeight = 74;
@@ -99,6 +99,7 @@ namespace TimerApp
 
         private bool _isReadyForPositionSave;
         private bool _allowRealExit;
+        private bool _closing;
         private bool _miniMode;
         private bool _normalTopMost;
         private string _currentTheme = "light";
@@ -117,7 +118,7 @@ namespace TimerApp
             _winSettings = LoadWindowSettings();
             _currentTheme = _winSettings.theme == "dark" ? "dark" : "light";
             _normalTopMost = _winSettings.topMost;
-            _miniMode = _winSettings.miniMode;
+            _miniMode = false;
 
             Text = "Трекер времени";
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -170,6 +171,7 @@ namespace TimerApp
                     return;
                 }
 
+                _closing = true;
                 SaveWindowSettings();
                 DisposeForkPanels();
                 CleanupTrayResources();
@@ -311,9 +313,11 @@ namespace TimerApp
             return false;
         }
 
+        private bool HasActiveRun { get { return _trayStatus == "running" || _trayStatus == "paused"; } }
+
         private void SetMiniMode(bool enable)
         {
-            if (_miniMode == enable) return;
+            if (_miniMode == enable || enable && !HasActiveRun) return;
 
             bool prevReady = _isReadyForPositionSave;
             _isReadyForPositionSave = false;
@@ -460,6 +464,7 @@ namespace TimerApp
 
             _menuStop.Enabled = _trayStatus == "running" || _trayStatus == "paused";
             _menuMiniMode.Checked = _miniMode;
+            _menuMiniMode.Enabled = _miniMode || HasActiveRun;
             _menuTopMost.Checked = TopMost;
         }
 
@@ -479,7 +484,8 @@ namespace TimerApp
         {
             _hideAfterWebView = true;
             Opacity = 0;
-            ShowInTaskbar = false;
+            // ShowInTaskbar recreates the WinForms HWND. Keep it stable while WebView2
+            // creates its controller, including an Open command received via stdin.
         }
 
         private void FinishStartingHidden()
@@ -488,7 +494,6 @@ namespace TimerApp
             _hideAfterWebView = false;
             Hide();
             Opacity = 1;
-            ShowInTaskbar = true;
         }
 
         private void HideToTray()
@@ -533,7 +538,7 @@ namespace TimerApp
             try
             {
                 var env = await CoreWebView2Environment.CreateAsync(null, _userDataDir);
-                if (Disposing || IsDisposed) return;
+                if (_closing || Disposing || IsDisposed) return;
                 for (int attempt = 0; ; attempt++)
                 {
                     _webView = new WebView2
@@ -550,15 +555,15 @@ namespace TimerApp
                     catch (Exception ex)
                     {
                         if (ex.HResult != WebViewAborted || attempt != 0) throw;
-                        if (Disposing || IsDisposed) return;
+                        if (_closing || Disposing || IsDisposed) return;
                         Controls.Remove(_webView);
                         _webView.Dispose();
                         _webView = null;
                         await Task.Delay(350);
-                        if (Disposing || IsDisposed) return;
+                        if (_closing || Disposing || IsDisposed) return;
                     }
                 }
-                if (Disposing || IsDisposed) return;
+                if (_closing || Disposing || IsDisposed) return;
 
                 var core = _webView.CoreWebView2;
                 core.Settings.AreDefaultContextMenusEnabled = false;
@@ -583,7 +588,7 @@ namespace TimerApp
             }
             catch (Exception ex)
             {
-                if (Disposing || IsDisposed) return;
+                if (_closing || Disposing || IsDisposed) return;
                 _pageError = "Не удалось инициализировать WebView2: " + ex.Message;
                 Console.Error.WriteLine(_pageError);
                 if (_webView != null)
@@ -613,6 +618,7 @@ namespace TimerApp
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
+            if (_closing || Disposing || IsDisposed) return;
             try
             {
                 if (!String.Equals(e.Source,"https://app.local/index.html",StringComparison.Ordinal)) return;
@@ -624,6 +630,14 @@ namespace TimerApp
                 {
                     case "openRing":
                         ShowForkRing();
+                        break;
+
+                    case "editPresets":
+                        EditForkPresets();
+                        break;
+
+                    case "savePresets":
+                        SaveForkPresets(msg["items"]);
                         break;
 
                     case "openCards":
@@ -732,6 +746,7 @@ namespace TimerApp
             progress = Math.Max(0.0, Math.Min(1.0, progress));
 
             _trayStatus = status;
+            if (!HasActiveRun && _miniMode) SetMiniMode(false);
 
             string safeTooltip = TruncateTrayTooltip(tooltip);
             if (_lastTrayTooltip != safeTooltip)
@@ -966,18 +981,14 @@ namespace TimerApp
             {
                 _hideAfterWebView = false;
                 Opacity = 1;
-                ShowInTaskbar = true;
             }
             if (WindowState == FormWindowState.Minimized)
             {
                 WindowState = FormWindowState.Normal;
             }
             Show();
-            bool prevTop = TopMost;
-            TopMost = true;
             BringToFront();
             Activate();
-            TopMost = prevTop;
         }
     }
 

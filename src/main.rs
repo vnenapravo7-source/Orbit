@@ -5,6 +5,7 @@ mod chrome;
 mod dashboard;
 mod maintenance;
 mod meters;
+mod module_faults;
 mod navigation;
 mod quick;
 mod quick_camera;
@@ -13,6 +14,7 @@ mod routing;
 mod shade;
 mod shortcuts;
 mod storage;
+mod theme_transition;
 
 use hub::core::*;
 use slint::{ComponentHandle, Model, VecModel};
@@ -23,7 +25,10 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+mod display_refresh;
 mod displays;
+mod app_icon;
+mod clicker_settings;
 mod effects;
 mod lighting;
 mod packages;
@@ -31,7 +36,7 @@ mod pets_runtime;
 mod platform;
 mod poll;
 mod webp;
-slint::slint! {export {Hub,BrightPanel,StorageRow} from "src/app.slint"; export {Card,Device,DisplayTile,RouteColumn,RouteRow,Shortcut} from "src/controls.slint";}
+slint::slint! {export {Hub,BrightPanel,StorageRow} from "src/app.slint"; export {Card,Device,DisplayTile,RouteColumn,RouteRow,Shortcut,Theme} from "src/controls.slint";}
 use packages::{installed, module};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -41,12 +46,14 @@ use std::sync::{
 type Status = Result<(), String>;
 enum Event {
     ChargeChanged,
+    Radial(u32, String),
+    CardReading(String, u32, i32),
     Driver(u64, Status),
     Routing(u64, hub::routes::Report),
     Update(Result<Option<maintenance::Update>, String>),
     OpenTimeout(String, u32),
     Stream(u64, Option<String>),
-    Read(String, Arc<AtomicBool>, poll::ReadKind, Output),
+    Read(String, Arc<AtomicBool>, poll::ReadKind, Result<Output, String>),
     Install(String),
     Installed(String, bool, bool),
     Progress(usize, usize, String),
@@ -58,6 +65,7 @@ struct Removal {
 }
 struct State {
     theme: packages::LiveTheme,
+    theme_transition: theme_transition::Transition,
     quick: quick::Snapshot,
     panel: dashboard::Panel,
     removal: Option<Removal>,
@@ -76,6 +84,9 @@ struct State {
     workers: HashMap<String, Child>,
     stopping: HashMap<String, std::thread::JoinHandle<()>>,
     installing: HashSet<String>,
+    failures: module_faults::Failures,
+    display_refresh: display_refresh::DisplayRefresh,
+    module_errors: HashMap<String, String>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     busy: HashMap<String, VecDeque<Request>>,
@@ -90,6 +101,10 @@ struct State {
     serial: u64,
     last_profile: Option<(String, String, std::time::Instant)>,
 }
+fn starts_in_background(id: &str) -> bool {
+    !matches!(id, "tasks" | "trace" | "desktop" | "cat" | "pets" | "wall")
+}
+
 fn native(id: &str) -> bool {
     matches!(id, "audio" | "battery" | "brightness")
 }
@@ -147,6 +162,8 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
         .map(|Item(key, title, level, muted)| {
             let endpoint=title.lines().nth(2).unwrap_or("");
             let session=key.starts_with("app:");
+            let pids: Vec<_> = if session { hub::routes::session_pids(key, title).collect() } else { Vec::new() };
+            let icon = if ui.get_page() == "audio" { pids.iter().find_map(|&pid| app_icon::for_process(pid)) } else { None };
             let app=hub::routes::application(title);
             let mic=endpoint.starts_with("in:");
             let group=app.as_ref().and_then(|name|plan.assignments.get(name).copied());
@@ -161,6 +178,7 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
                 title.as_str().into()
             },
             symbol: if battery { charge::icon(&db.0, key) } else { 0 },
+            virtual_endpoint: !session && hub::routes::virtual_id(title).is_some(),
             included: battery && charge::included(&db.0, key),
             name: if key.starts_with("app:") {
                 title.lines().next().unwrap_or(title)
@@ -168,14 +186,30 @@ fn rows(ui: &Hub, items: &[Item], db: &Store, manual: &HashSet<String>) {
                 hub::routes::endpoint_name(title)
             }
             .into(),
-            detail: title.lines().nth(1).unwrap_or("").into(),
+            detail: if session {
+                let name = title.lines().next().unwrap_or(title);
+                match pids.as_slice() {
+                    [] => "".into(),
+                    [pid] if name != format!("PID {pid}") => format!("PID {pid}").into(),
+                    [_] => "".into(),
+                    [first, rest @ ..] => format!("PID {first} +{}", rest.len()).into(),
+                }
+            } else {
+                title.lines().nth(1).unwrap_or("").into()
+            },
             endpoint: endpoint.into(),
+            has_icon: icon.is_some(),
+            icon: icon.unwrap_or_default(),
             channel,
             mapped: session && app.is_some(),
             assigned: app.as_ref().is_some_and(|name| {
                 if mic {plan.microphone_apps.contains(name)} else {group.is_some()}
             }),
-            primary: title.starts_with("Выход • основной") || title.starts_with("Вход • основной"),
+            primary: if hub::routes::virtual_id(title)==Some(1) {
+                title.starts_with("Выход • связь") || title.starts_with("Выход • основной и связь")
+            } else {
+                title.starts_with("Выход • основной") || title.starts_with("Вход • основной")
+            },
             level: *level,
             muted: *muted,
             manual: manual.contains(key),
@@ -234,10 +268,23 @@ fn preview_volume(ui: &Hub,key: &str,value: i32) {
     }
 }
 fn enqueue(q: &mut VecDeque<Request>, r: Request) {
-    if r.action == "set" || r.action == "prefer" {
+    if matches!(r.action.as_str(), "set" | "prefer" | "contrast-set" | "scan") {
         q.retain(|v| v.action != r.action || v.key != r.key);
     }
     q.push_back(r)
+}
+#[test]
+fn repeated_manual_scans_run_once_after_pending_display_writes() {
+    let mut pending = VecDeque::new();
+    for (action, key, value) in [("scan", "", 0), ("contrast-set", "ddc:test", 30),
+        ("contrast-set", "ddc:test", 70), ("scan", "", 0)]
+    {
+        enqueue(&mut pending, Request { action: action.into(), key: key.into(), value });
+    }
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].action, "contrast-set");
+    assert_eq!(pending[0].value, 70);
+    assert_eq!(pending[1].action, "scan");
 }
 fn low_batteries(low: &mut HashSet<String>, items: &[Item]) -> Vec<String> {
     let mut alerts = Vec::new();
@@ -306,6 +353,7 @@ impl State {
         }
     }
     fn launch(&mut self, ui: &Hub, id: &str) -> Status {
+        if !starts_in_background(id) && self.workers.contains_key(id) { return Ok(()); }
         if native(id) {
             if id == "battery" {
                 let tx = self.tx.clone();
@@ -329,7 +377,7 @@ impl State {
                     Err(e) => ui.set_status(e.into()),
                 }
             }
-            self.request(ui, id, Request::default());
+            if id != "brightness" { self.request(ui, id, Request::default()); }
         } else {
             let mut c = packages::start(
                 id,
@@ -345,9 +393,44 @@ impl State {
                     .insert(id.into(), std::thread::spawn(move || packages::stop(c)));
                 return Err(e);
             }
+            if matches!(id, "radial" | "history" | "voice" | "clicker" | "weather") {
+                use std::io::{BufRead, BufReader, Read};
+                let output = c.stdout.take().expect("piped module updates");
+                let pid = c.id();
+                let id = id.to_owned();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(output);
+                    loop {
+                        let mut line = String::new();
+                        match reader.by_ref().take(48).read_line(&mut line) {
+                            Ok(size) if size > 0 && line.ends_with('\n') => {
+                                let event = if id == "radial" {
+                                    Event::Radial(pid, line.trim().into())
+                                } else {
+                                    let Some(value) = line.trim().strip_prefix("card ").and_then(|v| v.parse::<i32>().ok()) else { continue; };
+                                    Event::CardReading(id.clone(), pid, value)
+                                };
+                                if tx.send(event).is_err() { break; }
+                            }
+                            _ => break,
+                        }
+                    }
+                });
+            }
             self.workers.insert(id.into(), c);
         }
         Ok(())
+    }
+    fn card_reading(ui: &Hub, id: &str, value: i32) {
+        match id {
+            "history" => ui.set_history_reading(value.clamp(-1, 100)),
+            "voice" => ui.set_voice_reading(value.clamp(-1, 100)),
+            "clicker" if value == -2 || value == -3 => ui.set_clicker_point(value == -2),
+            "clicker" => ui.set_clicker_reading(value.max(-1)),
+            "weather" => ui.set_weather_reading(value.clamp(-1, 180)),
+            _ => {}
+        }
     }
     fn guard(&mut self, ui: &Hub, on: bool) -> Status {
         if let Some(c) = self.workers.remove("audio") {
@@ -363,9 +446,18 @@ impl State {
         self.save("auto", on as i32)?;
         self.refresh_routes()
     }
+    fn refresh_displays_on_open(&mut self, ui: &Hub) {
+        if self.display_refresh.scan_on_open(std::time::Instant::now()) {
+            self.request(ui, "brightness", Request::default());
+        }
+    }
+
     fn request(&mut self, ui: &Hub, id: &str, mut r: Request) {
-        if !self.active(id) {
+        if !self.active(id) || self.failures.blocked(id, std::time::Instant::now()) {
             return;
+        }
+        if id == "brightness" && r.action.is_empty() {
+            r.action = "scan".into();
         }
         if let Some(pending) = self.busy.get_mut(id) {
             if !r.action.is_empty() {
@@ -373,9 +465,23 @@ impl State {
             }
             return;
         }
-        if id == "brightness" && r.action.is_empty() {
-            r.action = "scan".into();
+        if id == "audio" && matches!(r.action.as_str(), "prefer" | "prefer-calls" | "prefer-virtual") {
+            let items = self.cache.get("audio").map_or(&[][..], Vec::as_slice);
+            let keys = hub::routes::virtual_keys_by_bus(items);
+            let ready = |bus: usize| {
+                self.router.plan.virtual_devices && self.router.status.ready[bus]
+                    && self.router.plan.target(bus, items).as_deref() == Some(self.router.status.active[bus].as_str())
+            };
+            if r.action == "prefer-virtual" && !(0..3).all(|bus| keys[bus].is_some() && ready(bus)) {
+                self.audio_defaults_pending = self.router.plan.virtual_devices;
+                return;
+            }
+            if keys.iter().position(|key| *key == Some(r.key.as_str())).is_some_and(|bus| !ready(bus)) {
+                ui.set_status("Физический маршрут аудиоканала изменился. Дождитесь его готовности.".into());
+                return;
+            }
         }
+        let display_scan = id == "brightness" && r.action == "scan";
         if !self.cache.contains_key(id) && ui.get_page() == id {
             ui.set_status("Поиск устройств…  До 8 секунд".into())
         }
@@ -386,6 +492,8 @@ impl State {
             self.polling.remove(id);
             self.busy.remove(id);
             ui.set_status(format!("Не удалось опросить устройства · {e}").into());
+        } else if display_scan {
+            self.display_refresh.started(std::time::Instant::now());
         }
     }
     fn cleanup(&mut self, ui: &Hub, key: &str, component: bool) -> Status {
@@ -542,6 +650,99 @@ impl State {
             let _ = tx.send(Event::Install(msg));
         });
     }
+    fn disable_module(&mut self, ui: &Hub, key: &str) -> Status {
+        Self::card_reading(ui, key, -1);
+        if key == "clicker" {
+            ui.set_clicker_point(false);
+        }
+        self.db.set(key, false).map_err(err)?;
+        self.panel.detach(ui, key);
+        if let Some(c) = self.workers.remove(key) {
+            self.stopping.insert(
+                key.to_owned(),
+                std::thread::spawn(move || packages::stop(c)),
+            );
+        }
+        if key == "audio" {
+            self.manual.clear();
+            self.stop_stream(ui);
+            if let Some(voice) = self.workers.remove("voice") {
+                self.panel.detach(ui, "voice");
+                packages::stop(voice);
+                self.launch(ui, "voice")?;
+            }
+            self.stop_routing(ui);
+            shortcuts::unregister(ui);
+            ui.set_priorities(Default::default());
+            ui.set_assigned(Default::default());
+            ui.set_guarded(false)
+        }
+        if key == "battery" {
+            if let Some(c) = self.charge.take() {
+                c.hide();
+            }
+        }
+        if key == "brightness" {
+            self.display_refresh = Default::default();
+            self.shades.clear();
+            let _ = self.fly.hide();
+        }
+        self.cache.remove(key);
+        if let Some(token) = self.polling.remove(key) {
+            token.store(true, Ordering::Release);
+        }
+        self.busy.remove(key);
+        if let Some(probe) = self.probes.detach(key) {
+            // The hardware supervisor still owns the worker EXE
+            // until the in-flight system call and stop have ended.
+            let stop = match self.stopping.remove(key) {
+                None => probe,
+                Some(adapter) => std::thread::spawn(move || {
+                    let both = adapter.join().and(probe.join());
+                    if let Err(e) = both {
+                        std::panic::resume_unwind(e);
+                    }
+                }),
+            };
+            self.stopping.insert(key.to_owned(), stop);
+        }
+        if key == "battery" {
+            self.low.clear();
+        }
+        if key == "brightness" {
+            self.fly.set_screens(Default::default());
+        }
+        if native(key) && ui.get_page() == key {
+            rows(ui, &[], &self.db, &self.manual);
+        }
+        if key == "audio" {
+            self.eq.clear();
+            self.eq_saved.clear();
+            ui.set_peaks(Default::default());
+        }
+        self.catalog(ui);
+        if ui.get_page() == "settings" && ui.get_tab() == 3 {
+            storage::refresh(self, ui);
+        }
+        Ok(())
+    }
+
+    fn module_error(&mut self, ui: &Hub, id: &str, message: String) {
+        self.module_errors.insert(id.into(), message.clone());
+        if let Err(e) = self.db.0.execute(
+            "INSERT OR REPLACE INTO module_errors VALUES (?,?)",
+            rusqlite::params![id, message],
+        ) {
+            eprintln!("{id}: {e}");
+        }
+        if let Err(e) = self.disable_module(ui, id) {
+            ui.set_status(format!("{message} · {e}").into());
+        } else {
+            ui.set_status(message.into());
+        }
+        self.catalog(ui);
+    }
+
     fn enable_module(&mut self, ui: &Hub, id: &str) -> Status {
         if self.active(id) {
             return Ok(());
@@ -555,10 +756,12 @@ impl State {
         if platform::old_version() {
             return Err("Сначала выйдите из старой версии Orbit через её значок в трее.".into());
         }
+        self.db.0.execute("DELETE FROM module_errors WHERE id=?", [id]).map_err(err)?;
+        self.module_errors.remove(id);
+        self.failures.reset(id);
         self.db.set(id, true).map_err(err)?;
         if let Err(e) = self.launch(ui, id) {
-            self.db.set(id, false).map_err(err)?;
-            self.catalog(ui);
+            self.module_error(ui, id, e.clone());
             return Err(e);
         }
         self.catalog(ui);
@@ -585,7 +788,17 @@ impl State {
         if native(id) {
             return self.go(ui, id);
         }
+        if id=="clicker" {
+            self.go(ui, "")?;
+            return self.select_card(ui, id);
+        }
         self.enable_module(ui, id)?;
+        if !starts_in_background(id) && !self.workers.contains_key(id) {
+            if let Err(e) = self.launch(ui, id) {
+                self.module_error(ui, id, e.clone());
+                return Err(e);
+            }
+        }
         if id == "capture" {
             return self.panel.send(ui, id, "region");
         }
@@ -606,7 +819,7 @@ impl State {
         Ok(())
     }
     fn go(&mut self, ui: &Hub, id: &str) -> Status {
-        let id = match id { "tasks" => "history", "routing" => "audio", id => id };
+        let id = match id { "tasks" | "trace" => "history", "routing" => "audio", id => id };
         if id=="camera" && installed(id) {
             return self.show_camera(ui);
         }
@@ -651,7 +864,6 @@ impl State {
                     _ => "Каталог",
                 },
                 |m| match m.0 {
-                    "audio" => "Аудиохаб",
                     "brightness" => "Мониторы",
                     _ => m.1,
                 },
@@ -688,10 +900,30 @@ impl State {
             ui.set_capture_folder(path.into());
         }
     }
+    fn module_keys(&mut self, ui: &Hub, id: &str) -> Status {
+        let bindings = shortcuts::for_card(&self.db, id);
+        if bindings.is_empty() { return Err("Для этого модуля нет назначаемых клавиш".into()); }
+        ui.set_module_bindings(Rc::new(VecModel::from(bindings)).into());
+        ui.set_binding_module(id.into());
+        ui.set_selected_key(-1);
+        Ok(())
+    }
     fn action(&mut self, ui: &Hub, action: &str, key: &str, value: i32) -> Status {
         let page = ui.get_page();
         match action {
             "inspect" => self.select_card(ui, key)?,
+            "display-environment-changed" if self.active("brightness") => {
+                self.display_refresh.invalidate(std::time::Instant::now());
+            }
+            "monitor-rescan" => self.request(ui, "brightness", Request { action: "scan".into(), ..Default::default() }),
+            "module-keys" => self.module_keys(ui, key)?,
+            "module-keys-pid" => {
+                let id = self.workers.iter().find(|(_, worker)| worker.id() == value as u32)
+                    .map(|(id, _)| id.clone()).ok_or("Модуль завершился")?;
+                chrome::show(ui).map_err(err)?;
+                ui.window().set_minimized(false);
+                self.module_keys(ui, &id)?;
+            }
             "module-open" => self.open_module(ui, key)?,
             "timer-action" => {
                 self.enable_module(ui, "timer")?;
@@ -699,9 +931,11 @@ impl State {
             }
             "quick-camera" => self.panel.change(ui, key, value)?,
             "quick-action" => self.panel.send(ui, ui.get_selection().id.as_str(), key)?,
+            "clicker-setting" if ui.get_selection().id=="clicker" => clicker_settings::set(ui,key,value)?,
             "home-favorite" if ui.get_selection().id == "home" => {
                 self.panel.home_command(key, value)?
             }
+            "home-auth" if ui.get_selection().id == "home" => self.panel.home_auth(key, value == 1)?,
             "quick-set" | "quick-mute" | "quick-screen" | "quick-widget" => {
                 self.quick_command(ui, action, key, value)?
             }
@@ -882,6 +1116,7 @@ impl State {
             }
             "theme" => {
                 self.save("dark", i32::from(!ui.get_dark()))?;
+                self.theme_transition.begin(ui);
                 self.appearance(ui);
             }
             "install" => self.install(ui, key, HashSet::new()),
@@ -896,70 +1131,7 @@ impl State {
                 if on {
                     self.enable_module(ui, key)?;
                 } else {
-                    self.db.set(key, false).map_err(err)?;
-                    self.panel.detach(ui, key);
-                    if let Some(c) = self.workers.remove(key) {
-                        self.stopping.insert(
-                            key.to_owned(),
-                            std::thread::spawn(move || packages::stop(c)),
-                        );
-                    }
-                    if key == "audio" {
-                        self.manual.clear();
-                        self.stop_stream(ui);
-                        if let Some(voice) = self.workers.remove("voice") {
-                            self.panel.detach(ui, "voice");
-                            packages::stop(voice);
-                            self.launch(ui, "voice")?;
-                        }
-                        self.stop_routing(ui);
-                        shortcuts::unregister(ui);
-                        ui.set_priorities(Default::default());
-                        ui.set_assigned(Default::default());
-                        ui.set_guarded(false)
-                    }
-                    if key == "battery" {
-                        if let Some(c) = self.charge.take() {
-                            c.hide();
-                        }
-                    }
-                    if key == "brightness" {
-                        self.shades.clear();
-                        let _ = self.fly.hide();
-                    }
-                    self.cache.remove(key);
-                    if let Some(token) = self.polling.remove(key) {
-                        token.store(true, Ordering::Release);
-                    }
-                    self.busy.remove(key);
-                    if let Some(probe) = self.probes.detach(key) {
-                        // The hardware supervisor still owns the worker EXE
-                        // until the in-flight system call and stop have ended.
-                        let stop = match self.stopping.remove(key) {
-                            None => probe,
-                            Some(adapter) => std::thread::spawn(move || {
-                                let both = adapter.join().and(probe.join());
-                                if let Err(e) = both {
-                                    std::panic::resume_unwind(e);
-                                }
-                            }),
-                        };
-                        self.stopping.insert(key.to_owned(), stop);
-                    }
-                    if key == "battery" {
-                        self.low.clear();
-                    }
-                    if key == "brightness" {
-                        self.fly.set_screens(Default::default());
-                    }
-                    if native(key) && page == key {
-                        rows(ui, &[], &self.db, &self.manual);
-                    }
-                    if key == "audio" {
-                        self.eq.clear();
-                        self.eq_saved.clear();
-                        ui.set_peaks(Default::default());
-                    }
+                    self.disable_module(ui, key)?;
                 }
                 self.catalog(ui);
                 ui.set_status(
@@ -979,6 +1151,11 @@ impl State {
                     }
                     .into(),
                 );
+            }
+            "storage-disable" => {
+                if self.active(key) {
+                    self.disable_module(ui, key)?;
+                }
             }
             "remove" if !self.active(key) && available(key) => self.cleanup(ui, key, false)?,
             "guard" if self.active("audio") && !platform::old_version() => {
@@ -1169,10 +1346,35 @@ impl State {
                 }
             }
             "display-mode" => self.test_display_mode(ui, key)?,
+            "display-contrast" => {
+                let key = ui.get_display_id();
+                if key.starts_with("ddc:") && ui.get_display_contrast() >= 0 {
+                    self.request(ui, "brightness", Request { key: key.to_string(), value: value.clamp(0,100), action: "contrast-set".into() });
+                }
+            }
             "display-resolution" | "display-refresh" => self.select_display_mode(ui, key, action=="display-resolution")?,
             "display-move" => self.move_display(ui,key,value)?,
             "display-depth" => self.test_display_depth(ui, key)?,
             "display-mode-confirm" => self.end_display_mode(ui, value == 1)?,
+            "route-default" => {
+                let bus = (value.unsigned_abs() as usize).saturating_sub(1).min(2);
+                let items = self.cache.get("audio").ok_or("Список устройств ещё загружается")?;
+                let endpoint = if value > 0 {
+                    let current_target = self.router.plan.target(bus, items);
+                    if !self.router.plan.virtual_devices || !self.router.status.ready[bus]
+                        || current_target.as_deref() != Some(self.router.status.active[bus].as_str())
+                        || hub::routes::virtual_keys_by_bus(items)[bus] != Some(key) {
+                        return Err("Выберите физическое устройство и дождитесь готовности канала.".into());
+                    }
+                    key.to_owned()
+                }
+                    else { self.router.plan.target(bus, items).ok_or("Выберите физическое устройство")? };
+                self.request(ui, "audio", Request {
+                    action: if bus == 1 { "prefer-calls" } else { "prefer" }.into(),
+                    key: endpoint,
+                    ..Default::default()
+                });
+            }
             "prefer" if key.starts_with("out:") || key.starts_with("in:") => {
                 self.request(
                     ui,
@@ -1221,6 +1423,8 @@ impl State {
             Err(e) => e,
             Ok(()) if whole => match storage::forget(&self.db.0, &id) {
                 Ok(()) => {
+                    self.module_errors.remove(&id);
+                    self.failures.reset(&id);
                     shortcuts::refresh(ui, &self.db);
                     if id == "capture" {
                         self.read_capture_folder(ui);
@@ -1324,11 +1528,6 @@ impl State {
                 Event::Driver(generation, result) => {
                     ui.set_installing_driver(false);
                     if generation == self.router.generation && installed("audio") {
-                        if result.is_ok() {
-                            self.save("audio.default_after_install", 1)
-                                .unwrap_or_else(|e| eprintln!("{e}"));
-                            self.audio_defaults_pending = true;
-                        }
                         if let Err(message) = result.and_then(|_| {
                             if !self.active("audio") {
                                 let mut plan = routing::load(&self.db.0)?;
@@ -1345,6 +1544,9 @@ impl State {
                 Event::Routing(generation, report) => {
                     if self.router.generation == generation && self.active("audio") {
                         self.router.status = report;
+                        if self.audio_defaults_pending && self.router.status.attached {
+                            self.request(ui, "audio", Request::default());
+                        }
                         if ui.get_page() == "eq" && ui.get_mic_phase() == 0 {
                             self.eq_status(ui);
                         }
@@ -1376,6 +1578,31 @@ impl State {
                         );
                     }
                 }
+                Event::CardReading(id, pid, value) => {
+                    if self.workers.get(&id).is_some_and(|child| child.id() == pid) {
+                        Self::card_reading(ui, &id, value);
+                    }
+                }
+                Event::Radial(pid, command) => {
+                    if self.workers.get("radial").is_none_or(|child| child.id() != pid) { continue; }
+                    let action = match command.as_str() {
+                        "keys" => chrome::show(ui).map_err(err).and_then(|_| {
+                            self.edit_key(ui, "key-edit", shortcuts::first("radial").expect("radial shortcut"))
+                        }),
+                        "audio" | "camera" | "timer" | "capture" | "brightness" | "battery" | "studio" => {
+                            if native(&command) {
+                                let _ = chrome::show(ui);
+                                ui.window().set_minimized(false);
+                            }
+                            self.open_module(ui, &command)
+                        }
+                        "capture-window" | "capture-screen" => self.enable_module(ui, "capture").and_then(|_| {
+                            self.panel.send(ui, "capture", if command == "capture-window" { "window" } else { "screen" })
+                        }),
+                        _ => Err("Действие sTools недоступно.".into()),
+                    };
+                    if let Err(message) = action { ui.set_status(message.into()); }
+                }
                 Event::Installed(id, restart, success) => {
                     self.installing.remove(&id);
                     if restart && installed(&id) && !self.workers.contains_key(&id) {
@@ -1383,7 +1610,7 @@ impl State {
                             .db
                             .set(&id, true)
                             .map_err(err)
-                            .and_then(|_| self.launch(ui, &id));
+                            .and_then(|_| if starts_in_background(&id) { self.launch(ui, &id) } else { Ok(()) });
                         if let Err(e) = start {
                             if let Err(db_err) = self.db.set(&id, false) {
                                 eprintln!("Отключение модуля · {db_err}");
@@ -1465,6 +1692,33 @@ impl State {
                     self.polling.remove(&id);
                     let mut pending = self.busy.remove(&id).unwrap_or_default();
                     if !self.active(&id) {
+                        continue;
+                    }
+                    let res = match res {
+                        Ok(reply) => {
+                            self.failures.reset(&id);
+                            reply
+                        }
+                        Err(message) => {
+                            if self.failures.record_probe(&id, std::time::Instant::now()) {
+                                self.module_error(ui, &id, format!("Модуль отключён после трёх сбоев. {message}"));
+                                continue;
+                            }
+                            pending.clear();
+                            Err(message)
+                        }
+                    };
+                    if kind == poll::ReadKind::DisplayContrast {
+                        match res {
+                            Ok(items) => {
+                                if let Some(item) = items.iter().find(|item| item.0 == ui.get_display_id().as_str()) {
+                                    ui.set_display_contrast(item.2);
+                                }
+                            }
+                            Err(message) if ui.get_display_edit_open() => ui.set_status(message.into()),
+                            Err(_) => {}
+                        }
+                        for request in pending { self.request(ui, &id, request); }
                         continue;
                     }
                     let scan = kind == poll::ReadKind::DisplayScan;
@@ -1556,7 +1810,7 @@ impl State {
                                     _ => "Нет активных аудиоустройств.",
                                 }
                             } else {
-                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>if items.iter().any(|d|d.0.starts_with("shade:")){"Затемнение меняет изображение программно. Для управления подсветкой включите DDC/CI на мониторе."}else{"Управление подсветкой мониторов. Левый клик по значку в трее открывает ползунки."},_=>"«Приоритет» выбирает стандартный вход или выход и возвращает его при подключении. Для звонков действует выбор Windows."}
+                                match id.as_str(){"battery"=>"Windows и HID · обновление каждые 30 с. Данные Bluetooth могут быть устаревшими.","brightness"=>if items.iter().any(|d|d.0.starts_with("shade:")){"Затемнение меняет изображение программно. Для управления подсветкой включите DDC/CI на мониторе."}else{"Управление подсветкой мониторов. Левый клик по значку в трее открывает ползунки."},_=>""}
                             };
                             if id == "battery" {
                                 // Cache the original labels so clearing an alias is instant.
@@ -1576,7 +1830,7 @@ impl State {
                             }
                             if id == "audio" {
                                 if self.audio_defaults_pending
-                                    && self.router.plan.virtual_devices
+                                    && self.router.status.attached
                                     && hub::routes::virtual_endpoint_keys(&items).is_some()
                                 {
                                     pending.push_back(Request {
@@ -1663,6 +1917,7 @@ impl State {
                 if id == "router" {
                     self.router.control = None;
                     self.router.status.attached = false;
+                    self.router.status.ready = [false; 3];
                     self.route_view(ui);
                     if !status.success() {
                         ui.set_status(
@@ -1671,21 +1926,31 @@ impl State {
                     }
                     continue;
                 }
-                if id == "audio" {
+                let message = packages::exit_reason(&id, status);
+                if id == "audio" && status.success() {
                     ui.set_guarded(false);
                     let _ = self.save("auto", 0);
                     self.router.dsp_changed = true;
+                } else if status.success() {
+                    if let Err(e) = self.disable_module(ui, &id) {
+                        ui.set_status(e.into());
+                    }
                 } else {
-                    let _ = self.db.set(&id, false);
+                    if id == "audio" {
+                        let _ = self.save("auto", 0);
+                    }
+                    self.module_error(ui, &id, message);
+                    continue;
                 }
-                self.catalog(ui);
-                if id == "camera" && !status.success() {
-                    let _ = chrome::show(ui);
-                    ui.window().set_minimized(false);
-                }
-                ui.set_status(packages::exit_reason(&id, status).into());
+                ui.set_status(message.into());
             }
-            for (id, period) in [("audio", 20), ("brightness", 60), ("battery", 300)] {
+            let display_controls_visible = self.fly.window().is_visible()
+                || ui.window().is_visible() && !ui.window().is_minimized()
+                    && (ui.get_selection().id == "brightness" || ui.get_page() == "brightness");
+            if display_controls_visible && self.display_refresh.event_due(std::time::Instant::now()) {
+                self.request(ui, "brightness", Request::default());
+            }
+            for (id, period) in [("audio", 20), ("battery", 300)] {
                 if self.tick.is_multiple_of(period)
                     && (id != "audio"
                         || (matches!(ui.get_page().as_str(), "audio" | "routing")
@@ -1777,7 +2042,13 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     db.0.execute_batch(
         "CREATE TABLE IF NOT EXISTS hotkeys(action TEXT PRIMARY KEY,mods INTEGER,vk INTEGER)",
     )?;
+    db.0.execute_batch("CREATE TABLE IF NOT EXISTS module_errors(id TEXT PRIMARY KEY, message TEXT NOT NULL)")?;
     backup::recover()?;
+    let module_errors = {
+        let mut statement = db.0.prepare("SELECT id,message FROM module_errors")?;
+        let records = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        records.collect::<rusqlite::Result<HashMap<String, String>>>()?
+    };
     let mut backend = slint::BackendSelector::new().backend_name("winit".into());
     if software {
         backend = backend.renderer_name("software".into());
@@ -1812,6 +2083,7 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     displays::connect(&ui, &fly);
     let mut s = State {
         theme: packages::LiveTheme::new(),
+        theme_transition: Default::default(),
         quick: Default::default(),
         panel: Default::default(),
         removal: None,
@@ -1830,6 +2102,9 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
         workers: HashMap::new(),
         stopping: HashMap::new(),
         installing: HashSet::new(),
+        failures: module_faults::Failures::default(),
+        display_refresh: display_refresh::DisplayRefresh::default(),
+        module_errors,
         tx,
         rx,
         busy: HashMap::new(),
@@ -1883,11 +2158,9 @@ fn run_ui(software: bool, camera: bool) -> Result<(), Box<dyn std::error::Error>
     {
         let mut s = state.borrow_mut();
         for m in CATALOG {
-            if m.0 != "tasks" && s.active(m.0) && !platform::old_version() {
+            if starts_in_background(m.0) && s.active(m.0) && !platform::old_version() {
                 if let Err(e) = s.launch(&ui, m.0) {
-                    ui.set_status(e.into());
-                    s.db.set(m.0, false)?;
-                    s.catalog(&ui);
+                    s.module_error(&ui, m.0, e);
                 }
             }
         }

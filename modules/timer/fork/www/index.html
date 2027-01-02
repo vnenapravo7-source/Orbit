@@ -6,7 +6,39 @@
   <meta name="color-scheme" content="light dark">
   <title>Трекер времени</title>
   <link rel="stylesheet" href="styles.css?v=4">
-  <script src="app.js?v=stools-1" defer></script>
+  <style>
+    .window-options { position:relative; }
+    .window-options summary { display:grid; place-items:center; list-style:none; cursor:pointer; }
+    .window-options summary::-webkit-details-marker { display:none; }
+    .window-options .dropdown-menu { width:188px; z-index:12; }
+    .window-options .dropdown-item[aria-pressed=true] { color:var(--accent); }
+    .timer-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+    .timer-tools button { padding:5px 10px; }
+    .session-actions .timer-mini { min-width:32px; width:32px; height:32px; }
+    .preset-editor { box-sizing:border-box; width:min(354px,calc(100% - 34px)); max-height:calc(100% - 34px);
+      border:1px solid var(--divider); border-radius:21px; padding:19px; color:var(--text); background:var(--surface);
+      box-shadow:0 12px 32px rgb(0 0 0 / 28%); }
+    .preset-editor::backdrop { background:rgb(10 10 14 / 45%); }
+    .preset-editor header { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+    .preset-editor h2 { margin:0; font-size:17px; }
+    .preset-editor-list { background:var(--surface-inset); border-radius:14px; padding:5px;
+      display:grid; gap:2px; max-height:158px; overflow:auto; margin:0 0 13px; }
+    .preset-editor-list:empty { display:none; }
+    .preset-editor-list button { display:flex; justify-content:space-between; padding:7px 10px; }
+    .preset-editor-list button[aria-pressed=true] { background:var(--accent-soft); }
+    .preset-editor-fields { display:grid; grid-template-columns:minmax(0,1fr) 78px; align-items:start; gap:11px; }
+    .preset-editor-fields label { display:grid; gap:5px; font-size:12px; color:var(--text-muted); }
+    .preset-editor-fields input { box-sizing:border-box; width:100%; min-width:0; padding:8px 10px; border:1px solid var(--divider);
+      border-radius:12px; background:var(--surface-inset); color:var(--text); }
+    .preset-editor-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .preset-editor-actions button { padding:6px 12px; }
+    .preset-editor-feedback { margin:8px 0; min-height:17px; color:var(--accent); font-size:12px; }
+    .topbar-actions, .win-controls { flex-shrink:0; }
+    .status-pill { min-width:0; }
+    #status-text { overflow:hidden; text-overflow:ellipsis; }
+    .content { overflow-x:hidden; }
+  </style>
+  <script src="app.js?v=stools-2" defer></script>
 </head>
 <body>
   <div class="shell" id="app-shell">
@@ -18,60 +50,15 @@
       </div>
 
       <div class="topbar-actions">
-        <button
-          type="button"
-          id="theme-toggle"
-          class="theme-switch"
-          role="switch"
-          aria-checked="false"
-          aria-label="Переключить тему (светлая / тёмная)"
-          title="Сменить тему (T)"
-        >
-          <span class="theme-switch__thumb">
-            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="4"/>
-              <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"/>
-            </svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20.35 14.35A8.5 8.5 0 0 1 9.65 3.65a8.5 8.5 0 1 0 10.7 10.7Z"/>
-            </svg>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          id="mini-btn"
-          class="icon-btn"
-          aria-pressed="false"
-          aria-label="Мини-режим"
-          title="Мини-режим (M)"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="5" width="18" height="14" rx="3"/>
-            <rect x="11" y="11" width="7" height="5" rx="1.2" fill="currentColor" stroke="none"/>
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          id="pin-btn"
-          class="icon-btn"
-          aria-pressed="false"
-          aria-label="Поверх всех окон"
-          title="Поверх всех окон (P)"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 17v5M9 4h6l1 6 2 2v2H6v-2l2-2 1-6Z"/>
-          </svg>
-        </button>
-
-        <button class="icon-btn" type="button" id="fork-presets" aria-label="Круговое меню пресетов" title="Пресеты">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 12V4M12 12l7 4M12 12l-7 4"/></svg>
-        </button>
-        <button class="icon-btn" type="button" id="fork-cards" aria-label="Плавающие карточки задач" title="Карточки задач">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/></svg>
-        </button>
-
+        <details class="window-options" id="window-options">
+          <summary class="icon-btn" aria-label="Вид окна" title="Вид окна">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h14M9 4v4m6 2v4m-5 2v4"/></svg>
+          </summary>
+          <div class="dropdown-menu dropdown-menu--right">
+            <button type="button" class="dropdown-item" id="theme-toggle" role="switch" aria-checked="false">Тёмная тема</button>
+            <button type="button" class="dropdown-item" id="pin-btn" aria-pressed="false">Поверх окон</button>
+          </div>
+        </details>
         <div class="win-controls" id="win-controls" hidden>
           <button
             type="button"
@@ -218,6 +205,10 @@
 
         <!-- Настройки таймера (только в режиме «Таймер») -->
         <div id="timer-config" class="timer-config" hidden>
+          <div class="timer-tools">
+            <button type="button" class="preset-chip" id="fork-presets" title="Круговое меню пресетов">Пресеты</button>
+            <button type="button" class="preset-chip" id="fork-edit">Изменить пресеты</button>
+          </div>
           <div class="preset-row" id="preset-row" aria-label="Пресеты таймера">
             <button type="button" class="preset-chip" data-minutes="5">5м</button>
             <button type="button" class="preset-chip" data-minutes="15">15м</button>
@@ -243,6 +234,9 @@
           </div>
 
           <div class="session-actions">
+            <button type="button" class="icon-btn timer-mini" id="mini-btn" aria-label="Мини-режим" title="Мини-режим (M)" aria-pressed="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M13 13h5v3h-5z"/></svg>
+            </button>
             <button type="button" id="start-pause-btn" class="pill-btn pill-btn--primary">
               <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor" stroke="none"/>
@@ -280,6 +274,9 @@
         <div class="history-header">
           <h2 id="history-heading" class="history-title">История задач</h2>
           <div class="history-tools">
+            <button type="button" class="icon-btn" id="fork-cards" aria-label="Карточки задач" title="Карточки задач">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/></svg>
+            </button>
             <button
               type="button"
               id="sound-btn"
@@ -403,5 +400,26 @@
       </div>
     </section>
   </div>
+  <dialog class="preset-editor" id="preset-editor" aria-labelledby="preset-editor-title">
+    <form id="preset-editor-form">
+      <header>
+        <h2 id="preset-editor-title">Пресеты таймера</h2>
+        <button type="button" class="icon-btn" id="preset-editor-close" aria-label="Закрыть">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="preset-editor-list" id="preset-editor-list"></div>
+      <div class="preset-editor-fields" id="preset-editor-fields" hidden>
+        <label>Название<input id="preset-editor-name" required maxlength="32" autocomplete="off"></label>
+        <label>Минуты<input id="preset-editor-minutes" type="number" required min="1" max="240" step="1"></label>
+      </div>
+      <p class="preset-editor-feedback" id="preset-editor-feedback" role="status"></p>
+      <div class="preset-editor-actions">
+        <button type="button" class="preset-chip" id="preset-editor-add">Добавить</button>
+        <button type="button" class="preset-chip" id="preset-editor-delete">Удалить</button>
+        <button type="submit" class="preset-chip is-active">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

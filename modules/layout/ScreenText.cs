@@ -1,9 +1,11 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 partial class Tool
@@ -163,10 +165,17 @@ try {
         var path=Path.Combine(Path.GetTempPath(),"stools-ocr-"+Guid.NewGuid().ToString("N")+".png");
         try
         {
-            double ratio=Math.Min(1,3200.0/Math.Max(crop.Width,crop.Height));
-            using(var input=new Bitmap(crop,Math.Max(1,(int)(crop.Width*ratio)),Math.Max(1,(int)(crop.Height*ratio))))
+            double ratio=Math.Min(2,3200.0/Math.Max(crop.Width,crop.Height));
+            using(var input=new Bitmap(Math.Max(1,(int)(crop.Width*ratio)),Math.Max(1,(int)(crop.Height*ratio)),PixelFormat.Format32bppRgb))
             using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                using(var draw=Graphics.FromImage(input))
+                {
+                    draw.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    draw.DrawImage(crop,new Rectangle(Point.Empty,input.Size));
+                }
                 input.Save(file,ImageFormat.Png);
+            }
             var helper=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
             if(!File.Exists(helper)) throw new IOException("Для распознавания нужен Windows PowerShell и языковой пакет OCR.");
             var start=new ProcessStartInfo(helper,"-NoLogo -NoProfile -NonInteractive -EncodedCommand "+
@@ -187,9 +196,23 @@ try {
                 }
                 if(child.ExitCode==3) throw new IOException("Установите нужный язык распознавания текста в Windows.");
                 if(child.ExitCode!=0) throw new IOException("Ошибка распознавания Windows. "+error.GetAwaiter().GetResult().Trim());
-                return output.GetAwaiter().GetResult().Trim();
+                return RepairMixedOcr(output.GetAwaiter().GetResult().Trim());
             }
         }
         finally { if(File.Exists(path)) File.Delete(path); }
+    }
+
+    internal static string RepairMixedOcr(string text)
+    {
+        const string latin="ABCEHKMOPTXYacekopxy";
+        const string cyrillic="АВСЕНКМОРТХУасекорху";
+        return Regex.Replace(text,@"\S+",token=>{
+            string value=token.Value;
+            if(value.IndexOfAny(new[]{'/','@','_'})>=0 || Regex.IsMatch(value,@"[0-9]") ||
+                !Regex.IsMatch(value,"[бгдзийлпфцчшщъыьэюяё]",RegexOptions.IgnoreCase))return value;
+            int letters=Regex.Matches(value,@"\p{L}").Count;
+            if(Regex.Matches(value,"[а-яё]",RegexOptions.IgnoreCase).Count*2<letters)return value;
+            return Regex.Replace(value,"["+latin+"]",m=>cyrillic[latin.IndexOf(m.Value[0])].ToString());
+        });
     }
 }

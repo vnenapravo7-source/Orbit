@@ -127,14 +127,27 @@ partial class Tool : Orbit
     {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         StartQuickSnapshot();
-        if(Environment.OSVersion.Platform==PlatformID.Win32NT)Hotkey(Keys.H,ChooseScenario);
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT && !HomeSnapshotPipe())Hotkey(Keys.H,ChooseScenario);
         timer=Every(1000,RefreshWhenDue);
         RestoreToken();
     }
     protected override void CatalogAction(char action,int pid)
     {
         if(action=='J') { RunFavorite(TakeHomeSelection()); return; }
+        if(action=='K')
+        {
+            string input=TakeHomeToken();
+            if(input!=null && !busy && !stopping && ValidToken(input.Substring(1)))
+            {
+                if(connected)Logout();
+                remember.Checked=input[0]=='1';
+                token.Text=input.Substring(1);
+                Send(null);
+            }
+            return;
+        }
         if(action=='Q' && connected && data!=null && !stopping) {
+            if(HomeSnapshotPipe()){Send(null);return;}
             RefreshQuick();
             quick.Show(Cursor.Position);
         }
@@ -142,6 +155,7 @@ partial class Tool : Orbit
 
     protected override void Open()
     {
+        if(HomeSnapshotPipe())return;
         Reveal();
         if(!connected)token.Focus();
     }

@@ -17,10 +17,10 @@ sealed class ResourcePoint
         internal int Id;
         internal long Start,Memory;
         internal double Cpu,Gpu,Io;
-        internal string Name;
+        internal string Name,Trend;
         internal string[] Describe()
         {
-            return new[]{Name,Id.ToString(),Text(Cpu,0),Memory>0?Memory.ToString("N0"):"—",Text(Gpu,2),Text(Io,3)};
+            return new[]{Name,Id.ToString(),Text(Cpu,0),Memory>0?Memory.ToString("N0"):"—",Text(Gpu,2),Text(Io,3),Trend??"—"};
         }
         internal object Key(int index)
         {
@@ -36,14 +36,14 @@ sealed class ResourcePoint
         }
     }
     static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
-    internal const int MetricCount=6, Temperature=5;
+    internal const int MetricCount=8, Temperature=5;
     internal DateTime Time;
     internal double[] Values;
     string raw;
     internal static string Text(double v,int metric)
     {
         if(v<0)return "—";
-        if(metric==Temperature)return v.ToString("F1")+" °C";
+        if(metric>=Temperature)return v.ToString("F1")+" °C";
         return metric<3?v.ToString("F1")+"%":(v>0 && v<.01?"<0,01":v.ToString("F2"))+" МБ/с";
     }
     internal static string Label(int metric)
@@ -55,6 +55,8 @@ sealed class ResourcePoint
             case 2:return "Пик GPU";
             case 3:return "Диск";
             case Temperature:return "Термозоны";
+            case 6:return "Темп. ЦП";
+            case 7:return "Темп. GPU";
             default:return "Сеть";
         }
     }
@@ -80,8 +82,9 @@ sealed class ResourcePoint
                 .Append(Number(p.Cpu)).Append(',').Append(p.Memory).Append(',')
                 .Append(Number(p.Gpu)).Append(',').Append(Number(p.Io)).Append(',').Append(name);
         }
-        if(metrics.Length==MetricCount && metrics[Temperature]>=0)
-            row.Append("\tT=").Append(Number(metrics[Temperature]));
+        var thermal=metrics.Skip(Temperature).Take(MetricCount-Temperature).ToArray();
+        if(thermal.Any(value=>value>=0))
+            row.Append("\tT=").Append(String.Join(",",thermal.Select(Number)));
         return row.ToString();
     }
     internal static ResourcePoint Parse(string row)
@@ -95,13 +98,16 @@ sealed class ResourcePoint
         for(int i=0;i<Temperature;++i)
             if(!ReadNumber(fields[i+1],i<3,out values[i]))return null;
         string processes=fields.Length==7?fields[6]:"";
-        values[Temperature]=-1;
+        for(int i=Temperature;i<values.Length;i++)values[i]=-1;
         int token=processes.LastIndexOf('\t')+1;
         if(processes.IndexOf("T=",token,StringComparison.Ordinal)==token)
         {
-            string value=processes.Substring(token+2);
-            double degrees;
-            if(ReadNumber(value,false,out degrees) && degrees<=125)values[Temperature]=degrees;
+            string[] temperatures=processes.Substring(token+2).Split(',');
+            for(int i=0;i<Math.Min(temperatures.Length,MetricCount-Temperature);i++)
+            {
+                double degrees;
+                if(ReadNumber(temperatures[i],false,out degrees) && degrees<=125)values[Temperature+i]=degrees;
+            }
             processes=token==0?"":processes.Substring(0,token-1);
         }
         return new ResourcePoint { Time=time,Values=values,raw=processes };
@@ -210,210 +216,181 @@ partial class Tool
             });
         return ResourcePoint.Encode(now,metrics,picks);
     }
-    void Resources()
-    {
-        using(var form=new ResourceWindow(()=>Files("perf").ToArray(),period.SelectedIndex))
-        {
-            var answer=form.ShowDialog(this);
-            var member=form.Selected;
-            if(member==null)return;
-            if(answer==DialogResult.OK)
-            {
-                Jump(new Item { pid=member.Id, start=member.Start, name=member.Name });
-            }
-            else if(answer==DialogResult.Retry)
-            {
-                period.SelectedIndex=form.Range;
-                ReceiveProcess(member.Id,member.Start);
-            }
-        }
-    }
-
-    sealed class ResourceWindow : Orbit
+    sealed class ResourcePane : Panel
     {
         const int Buckets=ResourceSeries.Buckets;
-        readonly Table<ResourcePoint.Member> rows=new Table<ResourcePoint.Member>("Лидеры на выбранный момент",
-            new[]{"Программа","PID","ЦП","ОЗУ, МБ","GPU","Ввод-вывод"},new[]{32,10,12,14,12,20},
+        readonly Table<ResourcePoint.Member> rows=new Table<ResourcePoint.Member>("Процессы на выбранный момент",
+            new[]{"Программа","PID","ЦП","ОЗУ, МБ","GPU","Ввод-вывод","Тренд ЦП"},new[]{25,8,10,12,10,16,19},
             x=>x.Describe(),(a,b)=>a.Id==b.Id && a.Start==b.Start);
-        readonly Chart curve=new Chart { Dock=DockStyle.Top, Height=178, Cursor=Cursors.Cross, AccessibleName="История нагрузки" };
-        readonly MediaChoice period=new MediaChoice("Интервал",131,"15 минут","1 час","24 часа","7 дней");
-        readonly MediaChoice metric=new MediaChoice("Показатель",147,"ЦП","ОЗУ","Пик GPU","Диск","Сеть","Термозоны");
-        readonly int[] span={15,60,1440,10080};
-        readonly Func<FileInfo[]> files;
-        readonly Label readout=Caption(32), totals=Caption(32), hint=Caption(36);
-        readonly MediaButton go,events;
-        volatile int revision;
+        static readonly Color[] Colors={ Color.DeepSkyBlue,Color.MediumPurple,Color.HotPink,
+            Color.Goldenrod,Color.MediumSeaGreen,Color.Coral,Color.IndianRed,Color.Orange };
+        readonly Chart curve=new Chart { Dock=DockStyle.Fill, Cursor=Cursors.Cross, AccessibleName="История нагрузки" };
+        readonly MediaButton[] metrics=new MediaButton[ResourcePoint.MetricCount];
+        readonly Label readout=new Label { Dock=DockStyle.Bottom,Height=27,TextAlign=ContentAlignment.MiddleLeft,
+            ForeColor=MediaStyle.Sub,AutoEllipsis=true };
         ResourceSeries data;
-        int selected=-1,hover=-1,drag=-1,order=2;
+        double[] live;
+        int metric,selected=-1,hover=-1,order=2;
         bool ascending;
-        internal ResourcePoint.Member Selected { get { return rows.SelectedItem; } }
-        internal int Range { get { return period.SelectedIndex; } }
+        string search="";
+        internal Control TableView { get { return rows; } }
+        internal event Action<bool> SnapshotChanged;
 
-        static Label Caption(int height)
+        internal ResourcePane(Action<ResourcePoint.Member> onFocus,Action<ResourcePoint.Member> onJump)
         {
-            return new Label { Height=height,Dock=DockStyle.Top,TextAlign=ContentAlignment.MiddleLeft,
-                AutoEllipsis=true,UseMnemonic=false,ForeColor=MediaStyle.Sub };
-        }
-        internal ResourceWindow(Func<FileInfo[]> source,int range)
-        {
-            Text="sTools · Нагрузка в истории";
-            Size=new Size(927,585);
-            MinimumSize=new Size(756,473);
-            Padding=new Padding(17);
-            files=source;
-            period.SelectedIndex=range;
-            var top=MediaStyle.Row();
-            go=new MediaButton("К процессу",126,()=>DialogResult=DialogResult.OK) { Enabled=false };
-            events=new MediaButton("События",109,()=>DialogResult=DialogResult.Retry) { Enabled=false };
-            top.Controls.AddRange(new Control[]{period,metric,new MediaButton("Весь период",134,ResetRange),events,go});
-            totals.ForeColor=Ink;
-            hint.Text="Щелчок выбирает момент. Протяните, чтобы приблизить. ПКМ возвращает весь период.";
-            rows.Changed=delegate { go.Enabled=events.Enabled=Selected!=null; };
-            rows.Sort=col=>{ ascending=order==col?!ascending:col==0;order=col;RenderRows(); };
-            rows.DoubleClick+=delegate { if(Selected!=null)DialogResult=DialogResult.Retry; };
+            AutoSize=false;
+            BackColor=MediaStyle.Field;
+            Dock=DockStyle.Top;
+            Padding=new Padding(8,3,8,2);
+            var menu=new ContextMenuStrip();
+            menu.Items.Add("История этого процесса",null,(s,e)=>onFocus(rows.SelectedItem));
+            menu.Items.Add("К запущенному процессу",null,(s,e)=>onJump(rows.SelectedItem));
+            rows.Disposed+=(s,e)=>menu.Dispose();
+            rows.RowMenu=(item,location)=>menu.Show(rows,location);
+            rows.Sort=col=>{ if(col==6)col=2;ascending=order==col?!ascending:col==0;order=col;RenderRows(); };
+            rows.DoubleClick+=(s,e)=>{ if(rows.SelectedItem!=null)onFocus(rows.SelectedItem); };
             rows.Tint=(p,c)=>c==order?MediaStyle.Accent:Ink;
-            period.SelectedIndexChanged+=delegate { ResetRange(); };
-            metric.SelectedIndexChanged+=delegate {
-                order=new[]{2,3,4,5,2,2}[metric.SelectedIndex];
-                ascending=false;
-                hint.Text=metric.SelectedIndex>=3 ?
-                    "Диск и сеть показаны для всего ПК. В таблице — общий ввод-вывод процессов." :
-                    "Щелчок выбирает момент. Протяните, чтобы приблизить. ПКМ возвращает весь период.";
-                if(data!=null && selected>=0)
-                {
-                    int column=data.Nearest(metric.SelectedIndex,selected);
-                    if(column>=0) { selected=column;hover=-1;RenderRows();return; }
-                }
-                PickLast();
-            };
+            var top=new TableLayoutPanel { Dock=DockStyle.Top,Height=37,ColumnCount=metrics.Length,RowCount=1 };
+            for(int i=0;i<metrics.Length;i++)
+            {
+                int lane=i;
+                metrics[i]=new MediaButton(ResourcePoint.Label(i),82,()=>SelectMetric(lane),i==0)
+                    { Dock=DockStyle.Fill, Margin=new Padding(2,1,2,2) };
+                top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/metrics.Length));
+                top.Controls.Add(metrics[i],i,0);
+            }
             curve.Paint+=Draw;
-            curve.MouseDown+=(s,e)=> {
-                if(e.Button==MouseButtons.Right) { ResetRange();return; }
-                if(data!=null && e.Button==MouseButtons.Left) { drag=At(e.X);curve.Capture=true; }
+            curve.MouseMove+=(s,e)=>{
+                int next=data==null?-1:data.Nearest(metric,At(e.X));
+                if(next==hover)return;
+                hover=next;
+                RenderRows();
             };
-            curve.MouseMove+=(s,e)=> {
-                int next=At(e.X);
-                if(next!=hover) { hover=next;Describe();curve.Invalidate(); }
+            curve.MouseLeave+=(s,e)=>{ if(hover>=0){hover=-1;RenderRows();} };
+            curve.MouseDown+=(s,e)=>{
+                if(e.Button==MouseButtons.Right){Reset();return;}
+                if(data==null || e.Button!=MouseButtons.Left)return;
+                selected=data.Nearest(metric,At(e.X));
+                RenderRows();
             };
-            curve.MouseLeave+=delegate { if(drag<0) { hover=-1;Describe();curve.Invalidate(); } };
-            curve.MouseCaptureChanged+=delegate { if(!curve.Capture)drag=-1; };
-            curve.MouseUp+=(s,e)=> {
-                if(drag<0 || data==null || e.Button!=MouseButtons.Left)return;
-                int a=drag,b=At(e.X);
-                drag=-1;curve.Capture=false;
-                var from=data.Bound(Math.Min(a,b));
-                var until=data.Bound(Math.Max(a,b)+1);
-                if(Math.Abs(a-b)>=2 && (until-from).TotalSeconds>=25) LoadRange(from,until);
-                else { selected=data.Nearest(metric.SelectedIndex,b);hover=-1;RenderRows(); }
-            };
-            var body=new Panel { Dock=DockStyle.Fill };
-            body.Controls.AddRange(new Control[]{rows,totals,curve,readout,hint});
-            body.Resize+=delegate { curve.Height=Math.Max(4*Font.Height,Math.Min(11*Font.Height,body.Height/3)); };
-            Controls.AddRange(new Control[]{body,top});
-            KeyPreview=true;
-            KeyDown+=(s,e)=>{
-                if(e.KeyCode==Keys.Escape) { DialogResult=DialogResult.Cancel; return; }
-                if((e.KeyCode==Keys.Left || e.KeyCode==Keys.Right) && data!=null && e.Modifiers==Keys.None)
-                {
-                    int step=e.KeyCode==Keys.Left?-1:1;
-                    int col=data.Find(metric.SelectedIndex,selected+step,step);
-                    if(col>=0){selected=col;hover=-1;RenderRows();}
-                    e.SuppressKeyPress=true;
-                }
-            };
-            Shown+=delegate { ResetRange(); };
-            FormClosed+=delegate { revision++; };
+            Controls.AddRange(new Control[]{curve,readout,top});
         }
 
+        void SelectMetric(int lane)
+        {
+            metric=lane;
+            order=new[]{2,3,4,5,2,2}[metric];
+            ascending=false;
+            hover=-1;
+            if(data!=null)selected=data.Nearest(metric,selected);
+            RefreshLabels();
+            RenderRows();
+        }
+        internal void Live(double[] values)
+        {
+            live=values;
+            if(selected<0 && hover<0)RefreshLabels();
+        }
+        internal void SetSeries(ResourceSeries value)
+        {
+            var old=data==null?null:data.Get(metric,selected);
+            DateTime? pin=old==null?(DateTime?)null:old.Time;
+            data=value;
+            hover=selected=-1;
+            if(pin.HasValue && data!=null && data.Until>data.From && pin.Value>=data.From && pin.Value<=data.Until)
+                selected=data.Nearest(metric,Math.Min(Buckets-1,(int)((pin.Value-data.From).Ticks*Buckets/(data.Until-data.From).Ticks)));
+            RenderRows();
+        }
+        internal void Search(string value)
+        {
+            search=value;
+            if(hover>=0 || selected>=0)RenderRows();
+        }
+        internal void Reset()
+        {
+            selected=hover=-1;
+            RenderRows();
+        }
+        void RefreshLabels()
+        {
+            int column=hover<0?selected:hover;
+            var point=data==null?null:data.Get(metric,column);
+            double[] values=point==null?live:point.Values;
+            for(int i=0;i<metrics.Length;i++)
+            {
+                metrics[i].Highlighted=metric==i;
+                metrics[i].Text=ResourcePoint.Label(i)+"  "+ResourcePoint.Text(values==null?-1:values[i],i);
+            }
+            readout.Text=point==null ? "" : point.Time.ToLocalTime().ToString("dd.MM HH:mm:ss")+
+                (selected<0 ? "" : "   ·   ПКМ возвращает к текущим показаниям");
+        }
         int At(int x)
         {
             return Math.Max(0,Math.Min(Buckets-1,x*Buckets/Math.Max(1,curve.Width)));
         }
-        void ResetRange()
-        {
-            DateTime until=DateTime.UtcNow;
-            LoadRange(until.AddMinutes(-span[Range]),until);
-        }
-        async void LoadRange(DateTime from,DateTime until)
-        {
-            int epoch=++revision;
-            data=null;
-            selected=hover=drag=-1;
-            curve.Invalidate();
-            rows.Replace(new ResourcePoint.Member[0],"Читаю замеры…");
-            totals.Text=readout.Text="";
-            try
-            {
-                var ready=await Task.Run(()=>ResourceSeries.Scan(files(),from,until,()=>epoch!=revision));
-                if(IsDisposed || revision!=epoch || ready==null)return;
-                data=ready;
-                PickLast();
-            }
-            catch(Exception e)
-            {
-                if(revision==epoch && !IsDisposed)rows.Replace(new ResourcePoint.Member[0],"Не удалось прочитать замеры. "+e.Message);
-            }
-        }
-        void PickLast()
-        {
-            if(data==null)return;
-            selected=data.Find(metric.SelectedIndex,Buckets-1,-1);
-            hover=drag=-1;
-            RenderRows();
-        }
-        void Describe()
-        {
-            if(data==null)return;
-            int column=hover<0?selected:hover;
-            int mode=metric.SelectedIndex;
-            var point=data.Get(mode,column);
-            string range=data.From.ToLocalTime().ToString("dd.MM HH:mm:ss")+" — "+data.Until.ToLocalTime().ToString("dd.MM HH:mm:ss");
-            string label=point==null?"нет замера":point.Time.ToLocalTime().ToString("dd.MM HH:mm:ss")+"   ·   "+
-                ResourcePoint.Label(mode)+" "+ResourcePoint.Text(point.Values[mode],mode);
-            readout.Text=range+"      "+label;
-        }
         void RenderRows()
         {
-            if(data==null)return;
-            Describe();
+            RefreshLabels();
             curve.Invalidate();
-            var point=data.Get(metric.SelectedIndex,selected);
-            if(point==null)
+            var point=data==null?null:data.Get(metric,hover<0?selected:hover);
+            if(point!=null)
             {
-                rows.Replace(new ResourcePoint.Member[0],"За этот интервал нет замеров. Проверьте запись и выбранный показатель.");
-                totals.Text="";
-                return;
+                var list=point.Processes().Where(p=>p.Name.IndexOf(search,StringComparison.OrdinalIgnoreCase)>=0 ||
+                    p.Id.ToString().Contains(search)).ToArray();
+                int column=hover<0?selected:hover;
+                var snapshots=Enumerable.Range(Math.Max(0,column-11),Math.Min(12,column+1))
+                    .Select(i=>data.Get(0,i)).Select(sample=>sample==null
+                        ? new ResourcePoint.Member[0] : sample.Processes()).ToArray();
+                foreach(var member in list)
+                {
+                    var values=snapshots.Select(set=>set.FirstOrDefault(x=>x.Id==member.Id && x.Start==member.Start))
+                        .Select(x=>x==null?-1:x.Cpu).ToArray();
+                    double high=Math.Max(1,values.DefaultIfEmpty(-1).Max());
+                    const string blocks="▁▂▃▄▅▆▇█";
+                    member.Trend=new string(values.Select(value=>value<0?'·':blocks[(int)Math.Round(value/high*7)]).ToArray());
+                }
+                rows.Replace(ascending?list.OrderBy(x=>x.Key(order)):list.OrderByDescending(x=>x.Key(order)),
+                    "Нет сведений о программах для этого замера.",order,ascending);
             }
-            totals.Text=point.Time.ToLocalTime().ToString("HH:mm:ss")+"  ·  "+
-                String.Join("  ·  ",point.Values.Select((v,i)=>ResourcePoint.Label(i)+" "+ResourcePoint.Text(v,i)));
-            var list=point.Processes();
-            rows.Replace(ascending?list.OrderBy(x=>x.Key(order)):list.OrderByDescending(x=>x.Key(order)),
-                "Нет сведений о программах для этого замера.",order,ascending);
+            if(SnapshotChanged!=null)SnapshotChanged(point!=null);
         }
         void Draw(object sender,PaintEventArgs e)
         {
             var g=e.Graphics;
             int width=curve.Width,height=curve.Height-3;
             if(data==null || height<2 || width<Buckets)return;
-            int mode=metric.SelectedIndex;
+            int mode=metric;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             double top=mode<3?100:Math.Max(.01,Enumerable.Range(0,Buckets)
                 .Select(i=>data.Get(mode,i)).Where(p=>p!=null).Select(p=>p.Values[mode]).DefaultIfEmpty().Max());
             float step=width/(float)Buckets;
             using(var axis=new Pen(Color.FromArgb(42,Ink)))
-            using(var fill=new SolidBrush(Accent))
-            using(var selectedFill=new SolidBrush(MediaStyle.Dark?Color.Turquoise:Color.Teal))
-            using(var focus=new SolidBrush(Color.FromArgb(65,Accent)))
+            using(var line=new Pen(Colors[mode],1.6f))
+            using(var fill=new SolidBrush(Color.FromArgb(40,Colors[mode])))
+            using(var focus=new SolidBrush(Color.FromArgb(75,Colors[mode])))
             {
                 for(int i=1;i<=4;i++)g.DrawLine(axis,0,height*i/4,width,height*i/4);
+                PointF? previous=null;
                 for(int i=0;i<Buckets;++i)
                 {
                     float x=step*i;
-                    if(i==hover || i==selected || drag>=0 && i>=Math.Min(hover,drag) && i<=Math.Max(hover,drag))
-                        g.FillRectangle(focus,x,0,step,height);
+                    if(i==hover || i==selected)g.FillRectangle(focus,x,0,Math.Max(2,step),height);
                     var sample=data.Get(mode,i);
-                    if(sample==null)continue;
-                    float h=Math.Max(2,(float)(sample.Values[mode]/top*(height-1)));
-                    g.FillRectangle(i==selected?selectedFill:fill,x,height-h,Math.Max(1,step-1),h);
+                    if(sample==null)
+                    {
+                        previous=null;
+                        continue;
+                    }
+                    float y=height-1-(float)(sample.Values[mode]/top*(height-1));
+                    g.FillRectangle(fill,x,y,step,height-y);
+                    if(previous.HasValue)
+                    {
+                        var p=previous.Value;
+                        g.DrawLine(line,p.X,p.Y,x,p.Y);
+                        g.DrawLine(line,x,p.Y,x,y);
+                    }
+                    g.DrawLine(line,x,y,x+step,y);
+                    previous=new PointF(x+step,y);
                 }
             }
         }

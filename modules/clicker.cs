@@ -321,7 +321,7 @@ class Tool : Orbit
     Point target, targetClient;
     IntPtr targetWindow;
     uint targetThread, targetProcess, targetDpi;
-    bool chosen,picking,waiting,precise,disabled;
+    bool chosen,picking,waiting,precise,disabled,loadingSettings;
     ClickPlan plan;
     IntPtr focus, activationFrom;
     bool activationAfterRestore;
@@ -379,6 +379,7 @@ class Tool : Orbit
     }
     void LoadSettings()
     {
+        loadingSettings=true;
         try
         {
             if(File.Exists(settings))
@@ -397,9 +398,11 @@ class Tool : Orbit
             Hint();
         }
         catch(Exception e) { state.Text="Не удалось загрузить параметры. "+e.Message; }
+        finally { loadingSettings=false; }
     }
     void SaveSettings()
     {
+        if(loadingSettings)return;
         try
         {
             var prefs=new Preferences { Rate=rate.Value,Limit=limit.Value,Seconds=seconds.Value,
@@ -433,12 +436,12 @@ class Tool : Orbit
     {
         if(disabled)return;
         if(code=='X' && (plan!=null || picking))Stop("Остановлено");
-        if(code=='P' && plan==null && !picking){Reveal();Pick();}
+        if(code=='P' && plan==null && !picking)Pick();
+        if(code=='U' && plan==null && !picking){chosen=false;fixedPoint.Checked=false;ReportCardReading(-3);}
     }
     protected override void Open()
     {
-        if(plan!=null || picking) Stop("Остановлено");
-        Reveal();
+        LoadSettings();
     }
     void Pick()
     {
@@ -460,11 +463,13 @@ class Tool : Orbit
             Stop("Остановлено");
             if(same) return;
         }
+        LoadSettings();
         if(!ReleaseButton()) { state.Text="Windows отклонила отпускание кнопки."; return; }
         if(fixedPoint.Checked && !chosen) { Open(); state.Text="Сначала выберите точку."; return; }
         if(fixedPoint.Checked && !ValidPointWindow())
         {
             chosen=false;
+            ReportCardReading(-3);
             state.Text="Окно точки закрыто или недоступно. Выберите точку снова.";
             return;
         }
@@ -511,6 +516,7 @@ class Tool : Orbit
     }
     void Stop(string reason)
     {
+        ReportCardReading(-1);
         timer.Stop();
         clock.Stop();
         if(!ReleaseButton()) reason="Windows отклонила отпускание кнопки.";
@@ -570,6 +576,7 @@ class Tool : Orbit
             chosen=true;
             fixedPoint.Checked=true;
             Stop("Точка сохранена до выключения модуля.");
+            ReportCardReading(-2);
             return;
         }
         if(plan==null)
@@ -646,6 +653,7 @@ class Tool : Orbit
         plan.Count(ms);
         if(plan.Sent==1 || ms-shown>=200)
         {
+            ReportCardReading(plan.Sent);
             state.Text=(down==2 ? "ЛКМ" : "ПКМ")+"   ·   "+plan.Sent+"   ·   "+ms/1000+" с";
             shown=(int)ms;
         }

@@ -35,7 +35,11 @@ voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4
 voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/run.mjs	1965	1d001e21dc9de1ab7130e382ad9fdc2c5462946f2be930c8bbaac6d8422cddad	-
 voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/worker/translator-worker.js	17282	124c4bf163151a19223b6613e9f1b40315a940437c699a768e6100c558abcb4b	-
 voice	translation-ru-en	Перевод RU ↔ EN	translation-models/bergamot-0.4.9/LICENSE-Bergamot	16725	1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5	-
-desktop	smooth	Smooth 0.6.0	Smooth/0.6.0/smooth.exe	4145664	bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8	-
+desktop	smooth-legacy	Smooth 0.6.0	Smooth/0.6.0/smooth.exe	4145664	bf679294d0c67624f6a3b18cb7696f0d0abe8dab573194613a09f0adfe42cfc8	-
+desktop	smooth-package	Виджеты Smooth 1.6.4 · архив	Smooth/1.6.4/windows-all-in-one-utility-1.6.4-portable.zip	10520595	fda1f2b3e6b328d27aa85fd14b0d84531544343ccc9154f03eeca497e722ca39	-
+desktop	smooth	Виджеты Smooth 1.6.4	Smooth/1.6.4/windows-all-in-one-utility-1.6.4-portable/utility-widgets.exe	4685312	bdbde063af618f84d26538cc253601a205bc6c773776d4c323a4298529756b79	-
+desktop	smooth-license	Виджеты Smooth · GPL-3.0	Smooth/1.6.4/windows-all-in-one-utility-1.6.4-portable/WIDGETS-LICENSE.txt	35149	3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986	-
+desktop	smooth-readme	Виджеты Smooth · сведения	Smooth/1.6.4/windows-all-in-one-utility-1.6.4-portable/WIDGETS-README.txt	1072	c911da9fd99cee2cb2d869dd93478871a9d73cb2de6a45a41aea9f0868fc3afe	-
 cat	sphynx-legacy	KuroCat Sphynx r5 · прежний архив	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64.zip	12457493	be61cacba4fd848b339ecde8d2644ebb1be909172994bd25288393b382d239dd	KuroCat/sphynx-5.2.5-r5/app
 cat	sphynx-legacy	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-selected.zip	10446485	edf0b366b835ad2599aa10eaa7923c4cf3b507a459c3e7d179faa1daa7dbb564	KuroCat/sphynx-5.2.5-r5/app
 cat	sphynx	KuroCat Sphynx r5	KuroCat/sphynx-5.2.5-r5/KuroCat-Sphynx-Windows-x64-2d.zip	8529535	207201ad594e9da415e113108616c8505ebc449f9b73de7c5ad548e247d912b6	KuroCat/sphynx-5.2.5-r5/app
@@ -76,3 +80,5 @@ retired	retired	Устаревшие модели	camera-models/intel-raisr-2x.b
 retired	retired	Устаревшие модели	camera-models/real_esrgan_x2.onnx	69552244	5be2d62ab3b0357986efb20a19638334c0e7a2a055ccbc52c77063da0482b3bb	-
 retired	retired	Устаревшие модели	camera-models/swin2SR-classical-sr-x2-64.onnx	54428699	6dde3fe2440543ccae7c40d175609f83c18aeaa3d8456745c4329ef97ae744bd	-
 retired	retired	Устаревшие модели	camera-models/swin2SR-lightweight-x2-64.onnx	8078888	c2abbfe0cc8e685b5e11964970f8ebe3d24072e904fd5545a30ac31ec1e110db	-
+voice	parakeet-ultra	Parakeet Ultra · Q4_K_M	voice-models/parakeet-ultra-Q4_K_M.gguf	486280096	c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9	-
+voice	transcribe-cpp	Движок transcribe.cpp	voice-models/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz	18044508	d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f	-

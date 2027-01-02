@@ -69,6 +69,19 @@ use windows::core::Result as Win;
 fn pct(v: f32) -> i32 {
     (v * 100.).round() as i32
 }
+struct AppMixer {
+    label: String,
+    endpoint: String,
+    endpoint_name: String,
+    rank: u8,
+    pids: std::collections::BTreeSet<u32>,
+    volumes: Vec<ISimpleAudioVolume>,
+}
+
+fn app_identity(app: &str, pid: u32) -> String {
+    hub::routes::application(app).unwrap_or_else(|| format!("pid:{pid}"))
+}
+
 unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
     let mut rows = vec![];
     let gain = r.value.clamp(0, 100) as f32 / 100.;
@@ -78,7 +91,10 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
             .and_then(|d| d.GetId())
             .map(|p| owned(p))
             .unwrap_or_default();
+        let calls = e.GetDefaultAudioEndpoint(flow, eCommunications)
+            .and_then(|d| d.GetId()).map(|p| owned(p)).unwrap_or_default();
         let all = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+        let mut apps = std::collections::BTreeMap::<String, AppMixer>::new();
         for i in 0..all.GetCount()? {
             let Ok(d) = all.Item(i) else { continue };
             let Ok(raw_id) = d.GetId() else { continue };
@@ -87,8 +103,12 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
             let name = identity::label(e, &d).unwrap_or_else(|_| format!("{label} {}", i + 1));
             let title = format!(
                 "{} · {name}",
-                if id == default {
+                if id == default && id == calls {
+                    format!("{label} • основной и связь")
+                } else if id == default {
                     format!("{label} • основной")
+                } else if id == calls {
+                    format!("{label} • связь")
                 } else {
                     label.into()
                 }
@@ -113,33 +133,73 @@ unsafe fn enumerate(e: &IMMDeviceEnumerator, r: &Request) -> Win<Vec<Item>> {
                 (-1, false)
             };
             rows.push(Item(key.clone(), title, level, muted));
-            let endpoint = key;
-            let Ok(sessions) = sessions(&d, &endpoint) else { continue };
-            for (key, vol, _, pid) in sessions {
+            let Ok(sessions) = sessions(&d, &key) else { continue };
+            let rank = if hub::routes::virtual_id(&name).is_some() {
+                2
+            } else {
+                u8::from(id == default || id == calls)
+            };
+            for (_, volume, _, pid) in sessions {
                 if our_stream(pid) {
                     continue;
                 }
-                if r.key == key {
-                    match r.action.as_str() {
-                        "mute" => vol.SetMute(!vol.GetMute()?.as_bool(), null())?,
-                        "set" => vol.SetMasterVolume(gain, null())?,
-                        _ => {}
-                    }
+                let app = if pid == 0 { "Системные звуки".into() } else { process_name(pid) };
+                let group = app_identity(&app, pid);
+                let mixer = apps.entry(group).or_insert_with(|| AppMixer {
+                    label: app,
+                    endpoint: key.clone(),
+                    endpoint_name: name.clone(),
+                    rank,
+                    pids: Default::default(),
+                    volumes: Vec::new(),
+                });
+                if rank > mixer.rank || rank == mixer.rank && key < mixer.endpoint {
+                    mixer.endpoint.clone_from(&key);
+                    mixer.endpoint_name.clone_from(&name);
+                    mixer.rank = rank;
                 }
-                let app = if pid == 0 {
-                    "Системные звуки".into()
-                } else {
-                    process_name(pid)
-                };
-                if let (Ok(level), Ok(mute)) = (vol.GetMasterVolume(), vol.GetMute()) {
-                    rows.push(Item(
-                        key,
-                        format!("{app}\n{name}\n{endpoint}"),
-                        pct(level),
-                        mute.as_bool(),
-                    ));
+                if pid != 0 {
+                    mixer.pids.insert(pid);
+                }
+                mixer.volumes.push(volume);
+            }
+        }
+        for (group, mixer) in apps {
+            let key = app_group_key(prefix, &group);
+            let mut readings = mixer.volumes.iter().filter_map(|v| {
+                Some((v.GetMasterVolume().ok()?, v.GetMute().ok()?.as_bool()))
+            }).peekable();
+            if readings.peek().is_none() {
+                continue;
+            }
+            let (mut gain_read, mut muted) = readings.fold(
+                (0.0_f32, true),
+                |(max_gain, all_muted), (gain, muted)| (max_gain.max(gain), all_muted && muted),
+            );
+            if r.key == key {
+                match r.action.as_str() {
+                    "mute" => {
+                        muted = !muted;
+                        for volume in &mixer.volumes {
+                            volume.SetMute(muted, null())?;
+                        }
+                    }
+                    "set" => {
+                        for volume in &mixer.volumes {
+                            volume.SetMasterVolume(gain, null())?;
+                        }
+                        gain_read = gain;
+                    }
+                    _ => {}
                 }
             }
+            let pids = mixer.pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            rows.push(Item(
+                key,
+                format!("{}\n{}\n{}\n{pids}", mixer.label, mixer.endpoint_name, mixer.endpoint),
+                pct(gain_read),
+                muted,
+            ));
         }
     }
     Ok(rows)
@@ -152,6 +212,9 @@ type Session = (
 );
 fn session_key(endpoint: &str, instance: &str, pid: u32) -> String {
     format!("app:{}:{endpoint}{instance}|{pid}", endpoint.len())
+}
+fn app_group_key(direction: &str, group: &str) -> String {
+    format!("app:mixer:{direction}:{group}")
 }
 
 unsafe fn sessions(d: &IMMDevice, endpoint: &str) -> Win<Vec<Session>> {
@@ -262,8 +325,16 @@ unsafe fn guard(e: &IMMDeviceEnumerator, mut cap: f32) -> Win<()> {
                     // A missing meter only disables automatic limiting.
                     // Such sessions are still adjustable in the mixer.
                     let Some(meter) = meter else { continue };
-                    if manual.contains(&key) || our_stream(pid) {
+                    if our_stream(pid) || manual.contains(&key) {
                         continue;
+                    }
+                    if !manual.is_empty() {
+                        let group = if pid == 0 { "pid:0".into() } else {
+                            app_identity(&process_name(pid), pid)
+                        };
+                        if manual.contains(&app_group_key("out", &group)) {
+                            continue;
+                        }
                     }
                     let Ok(base) = vol.GetMasterVolume() else {
                         continue;
@@ -322,6 +393,9 @@ fn session_controls_do_not_share_keys_between_endpoints() {
     assert_ne!(session_key("out:gaming", "session", 18), session_key("in:mic", "session", 18));
     assert_ne!(session_key("out:gaming", "session", 18), session_key("out:chat", "session", 18));
     assert!(session_key("out:game", "session", 18).ends_with("|18"));
+    assert_ne!(app_group_key("out", "discord.exe"), app_group_key("in", "discord.exe"));
+    assert_eq!(app_group_key("out", &app_identity("Discord.exe", 18)), app_group_key("out", &app_identity("DISCORD.EXE", 21)));
+    assert_ne!(app_group_key("out", "discord.exe"), app_group_key("out", "sample.exe"));
 }
 unsafe fn run(r: Request) -> Win<Vec<Item>> {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -647,27 +721,28 @@ unsafe fn select(e: &IMMDeviceEnumerator, key: &str, calls: bool) -> Win<()> {
         return Err(Error::from_hresult(E_INVALIDARG));
     }
     let policy = policy_config()?;
-    let old = e.GetDefaultAudioEndpoint(flow, eMultimedia)?;
-    if old
-        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?
-        .GetMute()?
-        .as_bool()
-    {
-        endpoint
-            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?
-            .SetMute(true, null())?;
-    }
-    let set = |role| {
-        (policy.vtable().set)(policy.as_raw(), windows::core::PCWSTR(new.as_ptr()), role).ok()
-    };
-    let role = if calls { eCommunications } else { eMultimedia };
-    set(role)?;
-    if !calls {
-        set(eConsole)?;
-    }
-    if owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?) != id {
-        return Err(Error::from_hresult(E_FAIL));
-    }
+    let roles = if calls { &[eCommunications][..] } else if flow == eCapture {
+        &[eMultimedia, eConsole, eCommunications][..]
+    } else { &[eMultimedia, eConsole][..] };
+    let changes = roles.iter().map(|&role| {
+        let old = owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?);
+        Ok((role, old, id.to_owned()))
+    }).collect::<Win<Vec<_>>>()?;
+    apply_defaults(&changes, |role, expected, target, restoring| {
+        let current = owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?);
+        if current == target || restoring && current != expected {
+            return Ok(());
+        }
+        if current != expected {
+            return Err(Error::new(E_FAIL, "Устройство по умолчанию изменилось в Windows."));
+        }
+        let target = HSTRING::from(target);
+        (policy.vtable().set)(policy.as_raw(), windows::core::PCWSTR(target.as_ptr()), role).ok()?;
+        if owned(e.GetDefaultAudioEndpoint(flow, role)?.GetId()?) != target.to_string_lossy() {
+            return Err(Error::new(E_FAIL, "Windows не подтвердила выбор звукового устройства."));
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 

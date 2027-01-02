@@ -19,6 +19,7 @@ partial class Tool
     IntPtr layoutHook;
     KeyboardEvent layoutCallback;
     bool layoutQueued;
+    Task<Target> layoutSnapshot;
 
     void WatchLayout(bool on)
     {
@@ -69,11 +70,15 @@ partial class Tool
             // Give the focused editor time to insert the delimiter.
             await Task.Delay(45);
             if(stopping || !autoLayout || running || window!=GetForegroundWindow()) return;
-            var target=await Task.Run(delegate {
-                var candidate=ReadTarget(window,true,false);
-                return candidate!=null && candidate.writable && (candidate.plain?candidate.selection==candidate.selectionEnd:candidate.selection==0) && candidate.text.EndsWith(" ",StringComparison.Ordinal) &&
-                    SpellingCorrection(candidate.text) ? candidate : null;
-            });
+            if(layoutSnapshot!=null && !layoutSnapshot.IsCompleted)return;
+            if(layoutSnapshot!=null && layoutSnapshot.IsFaulted)
+                System.Diagnostics.Trace.TraceWarning("UI Automation: "+layoutSnapshot.Exception.GetBaseException().Message);
+            layoutSnapshot=Task.Run(()=>ReadTarget(window,true,false));
+            if(await Task.WhenAny(layoutSnapshot,Task.Delay(900))!=layoutSnapshot)return;
+            var target=await layoutSnapshot;
+            if(target==null || !target.writable ||
+                (target.plain?target.selection!=target.selectionEnd:target.selection!=0) ||
+                !target.text.EndsWith(" ",StringComparison.Ordinal) || !SpellingCorrection(target.text))return;
             if(!stopping && !running && target!=null)
             {
                 running=true;
@@ -110,7 +115,9 @@ partial class Tool
 
     static bool LanguageRequest(Target target,IntPtr layout)
     {
-        return layout!=IntPtr.Zero && PostMessage(target.handle,0x0050,IntPtr.Zero,layout);
+        if(layout==IntPtr.Zero || GetForegroundWindow()!=target.window)return false;
+        // Rich desktop/web editors do not necessarily forward the message from a render child.
+        return PostMessage(target.plain?target.handle:target.window,0x0050,IntPtr.Zero,layout);
     }
 
     async Task CorrectLayout(Target candidate)

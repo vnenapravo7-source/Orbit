@@ -49,7 +49,7 @@ fn main() {
     if let Some(directory) = env::var_os("STOOLS_BUNDLED_DIR").map(PathBuf::from) {
         for id in [
             "audio","battery","brightness","camera","capture","clicker","convert","cooling",
-            "history","home","preview","studio","timer","trace","voice",
+            "history","home","preview","radial","studio","timer","trace","voice","weather",
         ] {
             let path = bundled_path(directory.join(format!("{id}.exe.gz")));
             bundles.push_str(&format!("{id:?} => Some(include_bytes!({path:?})),\n"));

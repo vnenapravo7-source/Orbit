@@ -1,6 +1,6 @@
-# sTools 0.5.13 · Windows 11 x64
+# sTools 0.5.14 · Windows 11 x64
 
-[Скачать sTools.exe](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.13/sTools.exe) · [Что умеют 19 модулей и сколько весит](MODULES.md) · [SHA-256](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.13/SHA256SUMS)
+[Скачать sTools.exe](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.14/sTools.exe) · [Что умеют модули и сколько весит](MODULES.md) · [SHA-256](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.14/SHA256SUMS)
 
 Запустите один EXE. Встроенные модули доступны из карточек сразу. Панель, Сфинкс, Codex Pets, обои и дополнительные модели и кодеки загружаются по запросу. Открытие окна включает модуль. Переключатель на карточке позволяет его отключить. В предварительной версии у EXE нет цифровой подписи sTools.
 
@@ -26,7 +26,7 @@
 
 ## Где лежат данные и как их удалить
 
-Перейдите в **Настройки → Хранилище → Открыть папку**. Корень данных — `%LOCALAPPDATA%\sTools`, база — `sTools.db`, исполняемые файлы модулей — `v0.5.13`. Размер в каталоге показывает объём загрузки. Распакованный пакет может занимать больше места.
+Перейдите в **Настройки → Хранилище → Открыть папку**. Корень данных — `%LOCALAPPDATA%\sTools`, база — `sTools.db`, исполняемые файлы модулей — `v0.5.14`. Размер в каталоге показывает объём загрузки. Распакованный пакет может занимать больше места.
 
 | Что нужно сделать | Действие |
 | --- | --- |
@@ -66,4 +66,4 @@
 
 Для сборки обновления используйте `./build.ps1 -Test -Release`. Этот EXE умеет скачивать недостающие модули с GitHub и проверяет каждый по встроенной контрольной сумме. Перед публикацией записи о релизе положите `dist/sTools.exe`, `dist/SHA256SUMS` и файлы из `dist/compressed` в корень ветки `packages-<версия>`.
 
-Версия 0.5.13 для GitHub собрана кросс-компиляцией Rust MinGW и Mono C# 5 по эталонным библиотекам .NET Framework 4.8. Поставляемые бинарные файлы могут отличаться от локально собранных. [Изменения графического компонента](vendor/i-slint-backend-winit/STOOLS.md) и [зависимости](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.13/ThirdParty.txt). Лицензии отдельных компонентов хранятся в [assets/licenses](assets/licenses). Другие программы и модели применяют собственные условия.
+Версия 0.5.14 для GitHub собрана кросс-компиляцией Rust MinGW и Mono C# 5 по эталонным библиотекам .NET Framework 4.8. Поставляемые бинарные файлы могут отличаться от локально собранных. [Изменения графического компонента](vendor/i-slint-backend-winit/STOOLS.md) и [зависимости](https://raw.githubusercontent.com/vnenapravo7-source/Orbit/packages-0.5.14/ThirdParty.txt). Лицензии отдельных компонентов хранятся в [assets/licenses](assets/licenses). Другие программы и модели применяют собственные условия.

@@ -231,6 +231,8 @@ partial class Tool
         Check(TargetLanguage("auto","hello!")=="ru","auto EN→RU");
         Check(TargetLanguage("de","привет")=="de","explicit language");
         Check(!new TranslationOptions().PreviewSelection,"selection is replaced by default");
+        Check(Tool.RepairMixedOcr("вepнуть цвет Microsoft RTX5080 @channel")==
+            "вернуть цвет Microsoft RTX5080 @channel","OCR repairs lookalikes in Cyrillic words only");
         foreach (var value in new[]{"ghbdtn","ghbdtn ","ghbdtn   "})
         {
             string input="test "+value;

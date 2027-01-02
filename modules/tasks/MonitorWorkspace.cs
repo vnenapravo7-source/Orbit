@@ -247,6 +247,7 @@ abstract class MonitorWorkspace : Orbit
         readonly List<T> rows=new List<T>();
         internal Action<int> Sort {get;set;}
         internal Action Changed;
+        internal Action<T,Point> RowMenu;
         internal Func<T,int,Color> Tint;
         int offset,hover=-1,drag,held,sortColumn=-1,selection=-1;
         string empty;
@@ -410,6 +411,15 @@ abstract class MonitorWorkspace : Orbit
         {
             base.OnMouseDown(e);
             Focus();
+            if(e.Button==MouseButtons.Right && RowMenu!=null)
+            {
+                if(e.Y>=RowHeight && e.X<Width-ScrollWidth-4)
+                {
+                    SelectRow(At(e.Y),false);
+                    if(SelectedItem!=null)RowMenu(SelectedItem,e.Location);
+                }
+                return;
+            }
             if(e.Button!=MouseButtons.Left) return;
             if(e.Y<RowHeight)
             {
